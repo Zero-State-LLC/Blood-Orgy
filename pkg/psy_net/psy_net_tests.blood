@@ -247,6 +247,23 @@ test "check_host_allowed enforces loopback plus bind_host and rejects malformed 
     assert !check_host_allowed(mk_host_req("localhost\r\nX-Injected: 1"), "127.0.0.1")
 }
 
+test "check_host_allowed_with_origins accepts explicit allowed_origins hosts for tailscale serve" {
+    let origins: Vec<str> = ["https://box-a.tail1234.ts.net"]
+    assert check_host_allowed_with_origins(mk_host_req("127.0.0.1:8790"), "127.0.0.1", origins)
+    assert !check_host_allowed_with_origins(mk_host_req("box-a.tail1234.ts.net"), "127.0.0.1", [])
+    assert check_host_allowed_with_origins(mk_host_req("box-a.tail1234.ts.net"), "127.0.0.1", origins)
+    assert check_host_allowed_with_origins(mk_host_req("box-a.tail1234.ts.net:443"), "127.0.0.1", origins)
+    assert !check_host_allowed_with_origins(mk_host_req("evil.tail1234.ts.net"), "127.0.0.1", origins)
+    assert !check_host_allowed_with_origins(mk_host_req("evil.com"), "127.0.0.1", origins)
+    let bad_origins: Vec<str> = [
+        "https://*.ts.net",
+        "https://user:pass@box-b.tail1234.ts.net",
+        "https://box-c.tail1234.ts.net/extra",
+    ]
+    assert !check_host_allowed_with_origins(mk_host_req("box-b.tail1234.ts.net"), "127.0.0.1", bad_origins)
+    assert !check_host_allowed_with_origins(mk_host_req("box-c.tail1234.ts.net"), "127.0.0.1", bad_origins)
+}
+
 test "validate_http_header rejects CRLF and control bytes" {
     let bad_val = try { validate_http_header("X-Test", "ok\r\nInjected: 1")?; false } catch { psy_types.PsyError { .. } => true }
     let bad_name = try { validate_http_header("X-Bad\nName", "ok")?; false } catch { psy_types.PsyError { .. } => true }

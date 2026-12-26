@@ -894,3 +894,23 @@ test "watch HTML includes LiveFrames after=/X-Frame, No live picture, and zero u
     assert re_comp.contains("const tail = 'ok';")
     assert re_comp.contains("const keep = 42;")
 }
+
+test "is_tailscale_host matches WireGuard ranges and MagicDNS with strict guards" {
+    assert is_tailscale_host("100.64.0.1")
+    assert is_tailscale_host("100.100.100.100")
+    assert is_tailscale_host("100.127.255.254")
+    assert !is_tailscale_host("100.63.255.255")
+    assert !is_tailscale_host("100.128.0.0")
+    assert !is_tailscale_host("192.168.1.10")
+    assert is_tailscale_host("fd7a:115c:a1e0::1")
+    assert is_tailscale_host("[fd7a:115c:a1e0::cafe]")
+    assert !is_tailscale_host("fd00::1")
+    assert is_tailscale_host("worker-01.tail1234.ts.net")
+    assert is_tailscale_host("worker-01.tail1234.ts.net.")
+    assert !is_tailscale_host("ts.net")
+    assert !is_tailscale_host(".ts.net")
+    assert !is_tailscale_host("evil-ts.net")
+    assert !is_tailscale_host("100.64.0.1@evil.com")
+    assert !is_tailscale_host("100.64.0.1/path")
+    assert !is_tailscale_host("worker.tail1234.ts.net\r\nX-Test: 1")
+}

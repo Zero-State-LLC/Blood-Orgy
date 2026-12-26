@@ -572,7 +572,7 @@ priv fn handle_single_http_request(
     }
 
     // 3. Host & Origin allowlist guard (mitigates DNS rebinding and CSWSH/CSRF).
-    if !psy_net.check_host_allowed(req, cfg.host) {
+    if !psy_net.check_host_allowed_with_origins(req, cfg.host, cfg.allowed_origins) {
         let resp = psy_net.HttpResponse.error_json(403, "forbidden: Host header not allowed")
         return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }

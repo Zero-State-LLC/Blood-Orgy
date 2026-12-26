@@ -1136,6 +1136,139 @@ pub fn check_host_allowed(req: HttpRequest, bind_host: str) -> bool {
     false
 }
 
+/// Extract normalized hostname from an explicit `http://` or `https://` origin entry.
+/// Ignores malformed, wildcard, non-HTTP(S), path-bearing, or userinfo-bearing origins.
+fn extract_origin_host_only(origin: str) -> Option<str> {
+    let cleaned = origin.trim()
+    if cleaned.is_empty() || cleaned.contains("*") || cleaned.contains("\\") {
+        return .None
+    }
+    for i in 0..cleaned.len() {
+        let b = cleaned.byte(i)
+        if b <= 32 || b >= 127 {
+            return .None
+        }
+    }
+    let scheme = psy_domain.extract_url_scheme(cleaned)
+    if scheme != "http" && scheme != "https" {
+        return .None
+    }
+    if !cleaned.contains("://") {
+        return .None
+    }
+    let sep = cleaned.find("://") catch { NotFound => return .None }
+    let after = cleaned[(sep + 3)..cleaned.len()].clone()
+    let auth_end = after.len()
+    for i in 0..after.len() {
+        let b = after.byte(i)
+        if b == 47 {
+            // Allow only bare trailing slash.
+            if i + 1 < after.len() {
+                return .None
+            }
+            auth_end = i
+            break
+        }
+        if b == 63 || b == 35 || b == 64 {
+            return .None
+        }
+    }
+    let host = psy_domain.extract_url_host(cleaned)
+    if host.is_empty() || auth_end == 0 {
+        return .None
+    }
+    while host.ends_with(".") {
+        host = host[0..(host.len() - 1)].clone()
+    }
+    if host.is_empty() {
+        return .None
+    }
+    .Some(host)
+}
+
+/// Validate the HTTP `Host` header against loopback hosts, `bind_host`, and explicit
+/// `allowed_origins` hostnames (enabling `tailscale serve` without weakening DNS-rebinding defense).
+pub fn check_host_allowed_with_origins(req: HttpRequest, bind_host: str, allowed_origins: Vec<str>) -> bool {
+    if check_host_allowed(req, bind_host) {
+        return true
+    }
+    if allowed_origins.len() == 0 {
+        return false
+    }
+    let found: Option<str> = .None
+    for i in 0..req.headers.len() {
+        if psy_domain.ascii_lower(req.headers[i].name.trim()) == "host" {
+            if found.is_some() {
+                return false
+            }
+            found = .Some(req.headers[i].value.clone())
+        }
+    }
+    let raw = match found {
+        .Some(v) => v.trim(),
+        .None => return false,
+    }
+    if raw.is_empty() {
+        return false
+    }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b >= 127 || b == 64 || b == 47 || b == 92 || b == 63 || b == 35 {
+            return false
+        }
+    }
+    let host = ""
+    let port_str = ""
+    if raw.byte(0) == 91 {
+        let close = raw.find("]") catch { NotFound => return false }
+        host = raw[1..close].clone()
+        if close + 1 < raw.len() {
+            if raw.byte(close + 1) != 58 {
+                return false
+            }
+            port_str = raw[(close + 2)..raw.len()].clone()
+            if port_str.is_empty() {
+                return false
+            }
+        }
+    } else {
+        let colon = raw.find(":") catch { NotFound => raw.len() }
+        if colon < raw.len() {
+            host = raw[0..colon].clone()
+            port_str = raw[(colon + 1)..raw.len()].clone()
+            if port_str.is_empty() || port_str.contains(":") {
+                return false
+            }
+        } else {
+            host = raw
+        }
+    }
+    if !port_str.is_empty() {
+        let pv = std.text.parse_u64(port_str) catch {
+            std.Malformed { .. } => return false,
+            std.Overflow { .. } => return false,
+        }
+        if pv == 0 || pv > 65535 {
+            return false
+        }
+    }
+    let h = psy_domain.ascii_lower(host)
+    while h.ends_with(".") {
+        h = h[0..(h.len() - 1)].clone()
+    }
+    if h.is_empty() {
+        return false
+    }
+    for i in 0..allowed_origins.len() {
+        if extract_origin_host_only(allowed_origins[i]) is .Some(oh) {
+            if h == oh {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// Check whether an HTTP request's `Origin` header is permitted.
 /// Requests without an `Origin` header (non-browser CLI/MCP clients) are allowed.
 /// Rejects `Origin: null`, empty `Origin`, CRLF/control/non-ASCII bytes, and userinfo.

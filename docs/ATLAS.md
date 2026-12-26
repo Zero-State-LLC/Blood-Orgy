@@ -76,7 +76,7 @@ flowchart TB
 
 - **Onboarding & invariants:** [`README.md`](../README.md) · [`AGENTS.md`](../AGENTS.md) · [`CODING_STANDARDS.md`](../CODING_STANDARDS.md)
 - **Domain vocabulary:** [`GLOSSARY.md`](../GLOSSARY.md)
-- **Architecture & MCP surface:** [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) · [`docs/MCP_TOOLS.md`](./MCP_TOOLS.md)
+- **Architecture & MCP surface:** [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) · [`docs/MCP_TOOLS.md`](./MCP_TOOLS.md) · [`docs/REMOTE_SEATS_AND_TAILSCALE.md`](./REMOTE_SEATS_AND_TAILSCALE.md)
 - **Measured benchmarks:** [`docs/BENCHMARKS.md`](./BENCHMARKS.md)
 - **Contracts & decisions:** [`docs/adr/`](./adr/) · [`docs/specs/`](./specs/)
 - **Ratchet debt log:** [`PAWL_DEBT.md`](../PAWL_DEBT.md)
