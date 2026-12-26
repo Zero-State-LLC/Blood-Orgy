@@ -433,7 +433,7 @@ priv fn call_daemon_tool(
 
 priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     if opts.sub_args.is_empty() {
-        std.sys.Stdio.eprintln("usage: psycursis do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|run|eval|goal|stop>")
+        std.sys.Stdio.eprintln("usage: psycursis do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|run|eval|goal|conformance|stop>")
         return 2
     }
     let action = psy_domain.ascii_lower(opts.sub_args[0].trim())
@@ -561,6 +561,13 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         }
         stdout_println("{\"status\":\"running\",\"pid\":$pid_u32,\"host\":\"${psy_domain.escape_json_str(host)}\",\"port\":$port,\"backend\":\"${psy_domain.escape_json_str(be)}\"}")
         return 0
+    }
+
+    if action == "conformance" {
+        let fpath = if pos.len() > 0 { pos[0] } else { "tests/fixtures/desktop_replay_fixtures.jsonl" }
+        let report = psy_backends.run_surface_conformance_json(fpath)
+        stdout_println(report)
+        return if report.contains("\"ok\":true") { 0 } else { 1 }
     }
 
     if action == "run" || action == "eval" || action == "goal" {

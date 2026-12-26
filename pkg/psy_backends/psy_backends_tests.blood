@@ -700,3 +700,86 @@ test "WindowsDesktopUiaAdapter persists bounds, prefers ValuePattern, and report
     assert restore_s.contains("Get-Content")
     assert restore_s.contains("SetWindowPos")
 }
+
+test "universal_surface linear handles, wayland discovery, errors, and zero wrappers" {
+    let wl = WaylandPortalPipeWireAdapter { display: "wayland-0", refresh_hz: 120.0 }
+    // Strict discovery order: ext-image-copy-capture-v1 + libei first
+    let d1 = WaylandPortalPipeWireAdapter.discover(WaylandProbeState {
+        has_ext_image_copy_capture: true, has_libei: true, portal_allowed: true, has_pipewire: true, has_dmabuf: true, eis_connected: true,
+    })
+    assert d1 is .Ok(r1) && r1.capture_protocol == "ext-image-copy-capture-v1" && r1.input_protocol == "libei" && r1.zero_subprocess_wrappers
+
+    // Portal + PipeWire wl_shm fallback
+    let d2 = WaylandPortalPipeWireAdapter.discover(WaylandProbeState {
+        has_ext_image_copy_capture: false, has_libei: false, portal_allowed: true, has_pipewire: true, has_dmabuf: false, eis_connected: true,
+    })
+    assert d2 is .Ok(r2) && r2.capture_protocol == "xdg_portal_screencast_pipewire" && r2.buffer_kind == "wl_shm"
+
+    // Error taxonomy
+    let e_portal = WaylandPortalPipeWireAdapter.discover(WaylandProbeState {
+        has_ext_image_copy_capture: false, has_libei: false, portal_allowed: false, has_pipewire: true, has_dmabuf: true, eis_connected: true,
+    })
+    assert e_portal == .Err(.PortalDenied) && wayland_surface_error_tag(.PortalDenied) == "portal_denied"
+
+    let e_pw = WaylandPortalPipeWireAdapter.discover(WaylandProbeState {
+        has_ext_image_copy_capture: false, has_libei: false, portal_allowed: true, has_pipewire: false, has_dmabuf: false, eis_connected: true,
+    })
+    assert e_pw == .Err(.PipeWireUnavailable) && wayland_surface_error_tag(.PipeWireUnavailable) == "pipewire_unavailable"
+
+    let e_eis = WaylandPortalPipeWireAdapter.discover(WaylandProbeState {
+        has_ext_image_copy_capture: true, has_libei: true, portal_allowed: true, has_pipewire: true, has_dmabuf: true, eis_connected: false,
+    })
+    assert e_eis == .Err(.EisDisconnected) && wayland_surface_error_tag(.EisDisconnected) == "eis_disconnected"
+    assert wayland_surface_error_tag(.CompositorUnsupported) == "compositor_unsupported"
+
+    // Forbidden wrapper detection
+    assert uses_forbidden_wayland_wrapper("grim")
+    assert uses_forbidden_wayland_wrapper("/usr/bin/wtype")
+    assert uses_forbidden_wayland_wrapper("xdotool click 1")
+    assert !uses_forbidden_wayland_wrapper("psycursis")
+
+    // All 4 linear OS handles opened and explicitly closed
+    let s1 = wl.open_session("ext-image-copy-capture-v1")
+    WaylandSurfaceSession.close(move s1)
+    let s2 = WaylandPortalPipeWireAdapter.open_pipewire(42, true)
+    PipeWireCaptureStream.close(move s2)
+    let s3 = WaylandPortalPipeWireAdapter.open_eis("/run/user/1000/eis", "seat0")
+    EisInputSession.close(move s3)
+    let s4 = WindowsWgcUiaAdapter.open_capture(99, true)
+    WgcCaptureSession.close(move s4)
+}
+
+test "universal_surface bwrap isolation, windows elevated refusal, macos permissions, and replay suite" {
+    let bw = BwrapHeadlessWaylandSeatAdapter {
+        compositor: "weston",
+        runtime_dir: "/tmp/psy-run",
+        wayland_display: "wayland-9",
+        unshare_net: true,
+        http_proxy: "http://127.0.0.1:8888",
+    }
+    let argv = bw.build_argv()?
+    let joined = std.text.join(argv, " ")
+    assert joined.contains("--unshare-all") && joined.contains("--unshare-net")
+    assert joined.contains("HTTP_PROXY") && joined.contains("weston --backend=headless")
+
+    let win = WindowsWgcUiaAdapter { wgc_available: true }
+    assert win.preflight_window(true, false) == .Err("elevated_window_refused")
+    assert win.preflight_window(false, false) == .Ok("wgc_d3d11")
+    let win_fb = WindowsWgcUiaAdapter { wgc_available: false }
+    assert win_fb.preflight_window(false, false) == .Ok("print_window_bitblt")
+
+    let mac_deny = MacOsScreenCaptureKitAdapter { screen_capture_ok: false, ax_trusted: true }
+    assert mac_deny.preflight() == .Err("permission_missing")
+    let mac_ok = MacOsScreenCaptureKitAdapter { screen_capture_ok: true, ax_trusted: true }
+    assert mac_ok.preflight() == .Ok("screencapturekit_ax_ready")
+
+    // Full 7-fault DesktopReplayAdapter suite + JSONL round-trip
+    let rep = DesktopReplayAdapter { records: default_replay_fixtures() }
+    let rr = rep.run()
+    assert rr.1 == 7 && rr.0 == 7
+
+    let sample_jsonl = "{\"frame_seq\":1,\"rgba_or_png_ref\":\"f1.png\",\"damage_rects\":[],\"injected_fault\":\"none\",\"expected_outcome\":\"applied\"}\n{\"frame_seq\":2,\"rgba_or_png_ref\":\"f2.png\",\"damage_rects\":[[10,10,8,8]],\"ignore_rects\":[[10,10,8,8]],\"injected_fault\":\"animated_noise\",\"expected_outcome\":\"applied\"}\n"
+    let parsed = parse_replay_jsonl(sample_jsonl)?
+    assert parsed.len() == 2
+    assert (DesktopReplayAdapter { records: parsed }).run().0 == 2
+}
