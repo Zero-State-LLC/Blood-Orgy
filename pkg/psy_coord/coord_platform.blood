@@ -89,6 +89,10 @@ pub fn parse_seat_provider(raw: str) -> psy_domain.SeatProviderKind {
     let p = psy_domain.ascii_lower(raw.trim())
     if p == "docker_headed" || p == "docker" {
         .DockerHeaded
+    } else if p == "bwrap" || p == "bwrap-overlay" || p == "bwrap_overlay" {
+        .BwrapOverlay
+    } else if p == "cloud-hypervisor" || p == "cloud_hypervisor" {
+        .CloudHypervisor
     } else if p == "micro_vm" || p == "microvm" || p == "vm" {
         .MicroVm
     } else if p == "noca" {
@@ -609,7 +613,14 @@ pub fn handle_fleet_platform_action(
         }
         let op = psy_domain.ascii_lower(json_str(args, "op", "join"))
         let platform_name = json_str(args, "platform", "linux")
-        let probe = psy_domain.unavailable_host_av_pipe(platform_name)
+        let pipe_name = psy_domain.ascii_lower(json_str(args, "av_pipe", "host"))
+        let probe = if pipe_name == "webrtc_browser" {
+            psy_domain.webrtc_browser_av_probe()
+        } else if pipe_name == "pipewire" || pipe_name == "pipewire_userspace" {
+            psy_domain.pipewire_userspace_av_probe(false)
+        } else {
+            psy_domain.unavailable_host_av_pipe(platform_name)
+        }
         let now_ms = psy_storage.wall_timestamp_ms()
         if op == "leave" {
             let updated = psy_domain.colleague_leave_call(c.platform.colleagues[idx], now_ms)

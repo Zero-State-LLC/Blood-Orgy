@@ -5,7 +5,9 @@ namespace psy_domain
 pub enum SeatProviderKind {
     InMemory,
     DockerHeaded,
+    BwrapOverlay,
     MicroVm,
+    CloudHypervisor,
     Noca,
     RemoteMesh,
 }
@@ -52,7 +54,9 @@ pub fn seat_provider_tag(provider: SeatProviderKind) -> str {
     match provider {
         .InMemory => "in_memory",
         .DockerHeaded => "docker_headed",
+        .BwrapOverlay => "bwrap_overlay",
         .MicroVm => "micro_vm",
+        .CloudHypervisor => "cloud_hypervisor",
         .Noca => "noca",
         .RemoteMesh => "remote_mesh",
     }
@@ -306,4 +310,56 @@ pub fn build_guest_delta_json(
     let ratio = round_dec(std.f64.clamp(ratio_raw, 0.0, 1.0), 4u64)
     let caged_str = if pawl_caged { "true" } else { "false" }
     "{\"seat_id\":\"${safe_id}\",\"tile_count\":${tile_count},\"token_ratio\":${ratio},\"ax_delta_count\":${ax_delta_count},\"pawl_caged\":${caged_str}}"
+}
+
+/// Build a pure JSON descriptor for a rootless Bubblewrap + OverlayFS Seat.
+pub fn build_bwrap_overlay_json(
+    seat_id: str,
+    base_dir: str,
+    upper_dir: str,
+    work_dir: str,
+    display: str,
+    isolate_net: bool,
+) -> str {
+    let sid = escape_json_str(seat_id)
+    let lo = escape_json_str(base_dir)
+    let up = escape_json_str(upper_dir)
+    let wk = escape_json_str(work_dir)
+    let disp = escape_json_str(display)
+    let net_flag = if isolate_net { "--unshare-net" } else { "--share-net" }
+    "{\"provider\":\"bwrap_overlay\",\"seat_id\":\"${sid}\",\"overlay_src\":\"${lo}\",\"upper_dir\":\"${up}\",\"work_dir\":\"${wk}\",\"display\":\"${disp}\",\"net_flag\":\"${net_flag}\",\"docker_required\":false}"
+}
+
+/// Build Firecracker `PUT /snapshot/create` JSON payload.
+pub fn build_firecracker_snapshot_json(
+    snapshot_path: str,
+    mem_file_path: str,
+    diff_mode: bool,
+) -> str {
+    let sp = escape_json_str(snapshot_path)
+    let mp = escape_json_str(mem_file_path)
+    let kind = if diff_mode { "Diff" } else { "Full" }
+    "{\"snapshot_type\":\"${kind}\",\"snapshot_path\":\"${sp}\",\"mem_file_path\":\"${mp}\"}"
+}
+
+/// Build Firecracker `PUT /snapshot/load` JSON payload.
+pub fn build_firecracker_load_json(
+    snapshot_path: str,
+    mem_file_path: str,
+) -> str {
+    let sp = escape_json_str(snapshot_path)
+    let mp = escape_json_str(mem_file_path)
+    "{\"snapshot_path\":\"${sp}\",\"mem_file_path\":\"${mp}\",\"enable_diff_snapshots\":true,\"resume_vm\":true}"
+}
+
+/// Build Cloud Hypervisor `PUT /api/v1/vm.snapshot` JSON payload.
+pub fn build_cloud_hypervisor_snapshot_json(dest_url: str) -> str {
+    let url = escape_json_str(dest_url)
+    "{\"destination_url\":\"${url}\"}"
+}
+
+/// Build Cloud Hypervisor `PUT /api/v1/vm.restore` JSON payload.
+pub fn build_cloud_hypervisor_restore_json(source_url: str) -> str {
+    let url = escape_json_str(source_url)
+    "{\"source_url\":\"${url}\"}"
 }

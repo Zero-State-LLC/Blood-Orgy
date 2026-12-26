@@ -269,3 +269,32 @@ test "taint firewall nist sha256 vectors and receipt chain tamper detection" {
     tampered_seq.records[0].seq = 99u64
     assert verify_receipt_chain(tampered_seq) is .Err(_)
 }
+
+test "zero-Docker bwrap, Cloud Hypervisor, Firecracker builders and userspace A/V probes" {
+    assert seat_provider_tag(.BwrapOverlay) == "bwrap_overlay"
+    assert seat_provider_tag(.CloudHypervisor) == "cloud_hypervisor"
+
+    let bwrap_json = build_bwrap_overlay_json("s-b1", "/base", "/up", "/wk", ":55", true)
+    assert bwrap_json.contains("\"provider\":\"bwrap_overlay\"")
+    assert bwrap_json.contains("\"--unshare-net\"")
+    assert bwrap_json.contains("\"docker_required\":false")
+
+    let fc_snap = build_firecracker_snapshot_json("/s.vmstate", "/s.mem", true)
+    assert fc_snap.contains("\"snapshot_type\":\"Diff\"")
+    let fc_load = build_firecracker_load_json("/s.vmstate", "/s.mem")
+    assert fc_load.contains("\"resume_vm\":true")
+
+    let ch_snap = build_cloud_hypervisor_snapshot_json("file:///tmp/ch")
+    assert ch_snap.contains("\"destination_url\":\"file:///tmp/ch\"")
+    let ch_rest = build_cloud_hypervisor_restore_json("file:///tmp/ch")
+    assert ch_rest.contains("\"source_url\":\"file:///tmp/ch\"")
+
+    assert av_pipe_kind_tag(.WebRtcBrowser) == "webrtc_browser"
+    assert av_pipe_kind_tag(.PipeWireUserspace) == "pipewire_userspace"
+    let wr = webrtc_browser_av_probe()
+    assert wr.available && wr.video_device == "canvas.captureStream"
+    let pw_off = pipewire_userspace_av_probe(false)
+    assert !pw_off.available && pw_off.status == "pipewire_unavailable"
+    let pw_on = pipewire_userspace_av_probe(true)
+    assert pw_on.available && pw_on.status == "ok"
+}
