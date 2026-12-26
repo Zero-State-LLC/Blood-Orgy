@@ -21,6 +21,7 @@ pub struct CapabilityManifest {
     pub max_parallel_fanout: u32,
     pub allow_tainted_privileged_sink: bool,
     pub require_human_approval_classes: Vec<str>,
+    pub allowed_apps: Vec<str> = [],
 }
 
 /// Decision emitted by `evaluate_firewall` before executing an action.
@@ -91,17 +92,171 @@ pub fn is_privileged_sink(action_class: str) -> bool {
         || ac == "credentials"
         || ac == "iam"
         || ac == "outbound_send"
+        || ac == "send"
+        || ac == "post"
+        || ac == "submit"
+        || ac == "delete"
+        || ac == "purchase"
+        || ac == "transfer"
+        || ac == "exec"
+        || ac == "eval"
+        || ac == "upload"
+        || ac == "download"
+        || ac == "auth"
+        || ac == "login"
+        || ac == "seat_provision"
+        || ac == "seat_retire"
+        || ac == "export_proof"
+}
+
+priv fn tf_has_ctl_or_backslash(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= 32u8 || b == 127u8 || b == 92u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn tf_strip_trailing_dots(host: str) -> str {
+    let end = host.len()
+    while end > 0u64 && host.byte(end - 1u64) == 46u8 {
+        end -= 1u64
+    }
+    host[0..end].clone()
+}
+
+/// Strictly parse an origin or host pattern into `(scheme, host, port)`.
+/// Rejects `\`, control characters, whitespace, userinfo (`@` in authority),
+/// and non-`http(s)` schemes. Normalizes default ports (`:80`, `:443`) and trailing `.`.
+/// Returns `.None` if malformed.
+priv fn tf_parse_origin(raw: str) -> Option<(str, str, str)> {
+    let s = ascii_lower(raw.trim())
+    if s.is_empty() || tf_has_ctl_or_backslash(s) {
+        return .None
+    }
+    let scheme = ""
+    let rest = s.clone()
+    if s.contains("://") {
+        let sidx = s.find("://") catch { NotFound => return .None }
+        scheme = s[0..sidx].clone()
+        if scheme != "http" && scheme != "https" {
+            return .None
+        }
+        rest = s[(sidx + 3u64)..s.len()].clone()
+    } else if s.contains(":/") {
+        return .None
+    }
+    let auth_end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            auth_end = i
+            break
+        }
+    }
+    let auth = rest[0..auth_end].clone()
+    if auth.is_empty() || auth.contains("@") {
+        return .None
+    }
+    let host = ""
+    let port = ""
+    if auth.byte(0u64) == 91u8 {
+        let close = auth.find("]") catch { NotFound => return .None }
+        host = auth[1u64..close].clone()
+        if close + 1u64 < auth.len() {
+            if auth.byte(close + 1u64) != 58u8 {
+                return .None
+            }
+            port = auth[(close + 2u64)..auth.len()].clone()
+        }
+    } else {
+        let colon_opt: Option<u64> = .None
+        for i in 0..auth.len() {
+            if auth.byte(i) == 58u8 {
+                if colon_opt.is_some() {
+                    return .None
+                }
+                colon_opt = .Some(i)
+            }
+        }
+        if colon_opt is .Some(ci) {
+            host = auth[0..ci].clone()
+            port = auth[(ci + 1u64)..auth.len()].clone()
+        } else {
+            host = auth
+        }
+    }
+    if !port.is_empty() {
+        for i in 0..port.len() {
+            let b = port.byte(i)
+            if b < 48u8 || b > 57u8 {
+                return .None
+            }
+        }
+    }
+    host = tf_strip_trailing_dots(host)
+    if host.is_empty() {
+        return .None
+    }
+    if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+        port = ""
+    }
+    .Some((scheme, host, port))
 }
 
 priv fn tf_origin_matches(origin_lower: str, pattern: str) -> bool {
-    let p = ascii_lower(pattern.trim())
-    if p.is_empty() || origin_lower.is_empty() {
+    let orig = match tf_parse_origin(origin_lower) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    let pat_raw = ascii_lower(pattern.trim())
+    if pat_raw.is_empty() || tf_has_ctl_or_backslash(pat_raw) {
         return false
     }
-    if p.starts_with(".") {
-        origin_lower.ends_with(p)
+    let pat_scheme = ""
+    let pat_rest = pat_raw.clone()
+    if pat_raw.contains("://") {
+        let sidx = pat_raw.find("://") catch { NotFound => return false }
+        pat_scheme = pat_raw[0..sidx].clone()
+        if pat_scheme != "http" && pat_scheme != "https" {
+            return false
+        }
+        pat_rest = pat_raw[(sidx + 3u64)..pat_raw.len()].clone()
+    }
+    let wildcard = false
+    if pat_rest.starts_with("*.") {
+        wildcard = true
+        pat_rest = pat_rest[2u64..pat_rest.len()].clone()
+    } else if pat_rest.starts_with(".") {
+        wildcard = true
+        pat_rest = pat_rest[1u64..pat_rest.len()].clone()
+    }
+    let pat_in = if pat_scheme.is_empty() { pat_rest } else { "${pat_scheme}://${pat_rest}" }
+    let pat = match tf_parse_origin(pat_in) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    if !pat.0.is_empty() && !orig.0.is_empty() && orig.0 != pat.0 {
+        return false
+    }
+    if !pat.0.is_empty() && orig.0.is_empty() {
+        return false
+    }
+    if !pat.2.is_empty() && orig.2 != pat.2 {
+        return false
+    }
+    if pat.2.is_empty() && !orig.2.is_empty() {
+        // Allow scheme-less bare wildcard/host pattern without port to match any port
+        if !pat.0.is_empty() {
+            return false
+        }
+    }
+    if wildcard {
+        orig.1.ends_with(".${pat.1}")
     } else {
-        origin_lower == p
+        orig.1 == pat.1
     }
 }
 
@@ -114,22 +269,32 @@ priv fn tf_list_contains_lower(items: [str], needle_lower: str) -> bool {
     false
 }
 
-/// Evaluate the Taint Firewall for a candidate action against a `CapabilityManifest`.
-/// Blocks untrusted/external taint into privileged sinks (`shell`, `payment`,
-/// `credentials`, `iam`, `outbound_send`) and trips Pawl Catch on taint, denied origin,
-/// rate-limit, or parallel-fanout breaches.
-pub fn evaluate_firewall(
+/// Evaluate the Taint Firewall including optional `target_app` allowlist check.
+pub fn evaluate_firewall_with_app(
     manifest: CapabilityManifest,
     action_class: str,
     target_origin: str,
+    target_app: str,
     input_trust: TrustLevel,
     recent_count: u32,
     parallel_fanout: u32,
 ) -> FirewallDecision {
     let ac = ascii_lower(action_class.trim())
     let orig = ascii_lower(target_origin.trim())
+    let app = ascii_lower(target_app.trim())
     let privileged = is_privileged_sink(ac)
     let clearance = if privileged || ac == "network" { "NET" } else { "PAGE" }
+
+    // 0. Reject malformed non-empty origins (backslash, userinfo, control chars, non-http(s) scheme).
+    if !orig.is_empty() && tf_parse_origin(orig).is_none() {
+        return FirewallDecision {
+            allowed: false,
+            reason: "invalid_origin",
+            taint_violation: false,
+            trigger_pawl_catch: true,
+            required_clearance: clearance,
+        }
+    }
 
     // 1. Explicit denied origins trip Pawl Catch.
     for i in 0..manifest.denied_origins.len() {
@@ -144,7 +309,7 @@ pub fn evaluate_firewall(
         }
     }
 
-    // 2. Non-empty allowed origin list enforces allowlisting (reject empty/omitted origins).
+    // 2. Non-empty allowed origin list enforces allowlisting (fail closed on empty/omitted origins).
     if !manifest.allowed_origins.is_empty() {
         let ok = false
         if !orig.is_empty() {
@@ -159,6 +324,19 @@ pub fn evaluate_firewall(
             return FirewallDecision {
                 allowed: false,
                 reason: "origin_not_allowed",
+                taint_violation: false,
+                trigger_pawl_catch: false,
+                required_clearance: clearance,
+            }
+        }
+    }
+
+    // 2b. Non-empty allowed app list enforces fail-closed app allowlisting.
+    if !manifest.allowed_apps.is_empty() {
+        if app.is_empty() || !tf_list_contains_lower(manifest.allowed_apps.view_of(), app) {
+            return FirewallDecision {
+                allowed: false,
+                reason: "app_not_allowed",
                 taint_violation: false,
                 trigger_pawl_catch: false,
                 required_clearance: clearance,
@@ -229,6 +407,28 @@ pub fn evaluate_firewall(
         trigger_pawl_catch: false,
         required_clearance: clearance,
     }
+}
+
+/// Evaluate the Taint Firewall for a candidate action against a `CapabilityManifest`.
+/// Blocks untrusted/external taint into privileged sinks and trips Pawl Catch on taint,
+/// invalid/denied origin, rate-limit, or parallel-fanout breaches.
+pub fn evaluate_firewall(
+    manifest: CapabilityManifest,
+    action_class: str,
+    target_origin: str,
+    input_trust: TrustLevel,
+    recent_count: u32,
+    parallel_fanout: u32,
+) -> FirewallDecision {
+    evaluate_firewall_with_app(
+        manifest,
+        action_class,
+        target_origin,
+        "",
+        input_trust,
+        recent_count,
+        parallel_fanout,
+    )
 }
 
 priv fn compute_receipt_hash(

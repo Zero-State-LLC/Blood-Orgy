@@ -74,11 +74,14 @@ test "2027 HTTP rooms, receipts, colleagues, seats, guest routes enforce Bearer 
                     out.push(http_call_raw("GET", "$base/rooms", auth_hdr, ""))
                     // 3. POST /rooms
                     out.push(http_call_raw("POST", "$base/rooms", json_hdr, r#"{"room_id":"alpha","title":"Alpha Room"}"#))
-                    // 4. POST /rooms/alpha/presence
-                    out.push(http_call_raw("POST", "$base/rooms/alpha/presence", json_hdr, r#"{"human_id":"h1","display_name":"Ada","role":"operator","x":40,"y":50,"radius":30}"#))
+                    // 4. POST /rooms/alpha/presence (register both h1 operator and h2 reviewer)
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/presence", json_hdr, r#"{"human_id":"h1","display_name":"Ada","role":"operator","cursor_x":40,"cursor_y":50,"bubble_radius":30}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/presence", json_hdr, r#"{"human_id":"h2","display_name":"Grace","role":"reviewer","x":60,"y":70,"radius":25}"#))
                     // 5. POST /rooms/alpha/takeover (operator acquire)
                     out.push(http_call_raw("POST", "$base/rooms/alpha/takeover", json_hdr, r#"{"cursor_id":"c1","human_id":"h1","role":"operator","op":"request","ttl_ms":30000}"#))
-                    // 6. POST /rooms/alpha/approve (1st signer pending, 2nd signer approved)
+                    // 6. POST /rooms/alpha/approve: reject missing esc_id, explicit create, 1st pending, 2nd approved
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", json_hdr, r#"{"human_id":"h1","summary":"deploy"}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", json_hdr, r#"{"action":"create","esc_id":"e1","human_id":"h1","summary":"deploy","required_k":2}"#))
                     out.push(http_call_raw("POST", "$base/rooms/alpha/approve", json_hdr, r#"{"esc_id":"e1","human_id":"h1","role":"operator","summary":"deploy","required_k":2}"#))
                     out.push(http_call_raw("POST", "$base/rooms/alpha/approve", json_hdr, r#"{"esc_id":"e1","human_id":"h2","role":"reviewer","summary":"deploy","required_k":2}"#))
                     // 7. POST /control/colleagues & GET /control/colleagues
@@ -88,36 +91,39 @@ test "2027 HTTP rooms, receipts, colleagues, seats, guest routes enforce Bearer 
                     out.push(http_call_raw("GET", "$base/control/receipts", auth_hdr, ""))
                     // 9. GET /guest/delta
                     out.push(http_call_raw("GET", "$base/guest/delta?seat_id=s-1", auth_hdr, ""))
-                    // 10. POST /guest/act blocks untrusted taint into privileged shell sink with 403
-                    out.push(http_call_raw("POST", "$base/guest/act", json_hdr, r#"{"seat_id":"s-1","action_class":"shell","input_trust":"untrusted_web"}"#))
+                    // 10. POST /guest/act blocks privileged shell sink even if caller spoofs input_trust=trusted_local
+                    out.push(http_call_raw("POST", "$base/guest/act", json_hdr, r#"{"seat_id":"s-1","action_class":"shell","input_trust":"trusted_local"}"#))
                     out
                 }
-                serve_n_reqs_with_token(listener, root, token, 12u64)
+                serve_n_reqs_with_token(listener, root, token, 15u64)
                 results = cli.join_ok()
             }
-            assert results.len() == 12u64
+            assert results.len() == 15u64
             // 1. ?token= rejected with 401
             assert results[0].0 == 401u16
             // 2. GET /rooms 200
             assert results[1].0 == 200u16 && results[1].1.contains("\"rooms\"")
             // 3. POST /rooms 200
             assert results[2].0 == 200u16 && results[2].1.contains("\"room_id\":\"alpha\"")
-            // 4. POST /rooms/alpha/presence 200
+            // 4. POST /rooms/alpha/presence 200 (h1 + h2)
             assert results[3].0 == 200u16 && results[3].1.contains("\"display_name\":\"Ada\"")
+            assert results[4].0 == 200u16 && results[4].1.contains("\"display_name\":\"Grace\"")
             // 5. POST /rooms/alpha/takeover 200
-            assert results[4].0 == 200u16 && results[4].1.contains("\"holder_id\":\"h1\"")
-            // 6. POST /rooms/alpha/approve 1-of-2 pending, 2-of-2 approved
-            assert results[5].0 == 200u16 && results[5].1.contains("\"status\":\"pending\"")
-            assert results[6].0 == 200u16 && results[6].1.contains("\"status\":\"approved\"")
+            assert results[5].0 == 200u16 && results[5].1.contains("\"holder_id\":\"h1\"")
+            // 6. POST /rooms/alpha/approve: missing esc_id 400, create 200, 1-of-2 pending, 2-of-2 approved
+            assert results[6].0 == 400u16
+            assert results[7].0 == 200u16
+            assert results[8].0 == 200u16 && results[8].1.contains("\"status\":\"pending\"")
+            assert results[9].0 == 200u16 && results[9].1.contains("\"status\":\"approved\"")
             // 7. POST/GET /control/colleagues
-            assert results[7].0 == 200u16 && results[7].1.contains("\"colleague_id\":\"c-ada\"")
-            assert results[8].0 == 200u16 && results[8].1.contains("\"count\":1")
+            assert results[10].0 == 200u16 && results[10].1.contains("\"colleague_id\":\"c-ada\"")
+            assert results[11].0 == 200u16 && results[11].1.contains("\"count\":1")
             // 8. GET /control/receipts verified true
-            assert results[9].0 == 200u16 && results[9].1.contains("\"verified\":true")
+            assert results[12].0 == 200u16 && results[12].1.contains("\"verified\":true")
             // 9. GET /guest/delta
-            assert results[10].0 == 200u16 && results[10].1.contains("\"seat_id\":\"s-1\"") && results[10].1.contains("\"tile_count\":")
+            assert results[13].0 == 200u16 && results[13].1.contains("\"seat_id\":\"s-1\"") && results[13].1.contains("\"tile_count\":")
             // 10. POST /guest/act blocks taint with 403
-            assert results[11].0 == 403u16 && results[11].1.contains("\"taint_violation\":true")
+            assert results[14].0 == 403u16 && results[14].1.contains("\"taint_violation\":true")
         }?
     }
 }
@@ -231,6 +237,77 @@ test "2027 HTTP /guest/act enforces tracked sliding rate limit and fanout" {
             assert results[1].0 == 403u16 && results[1].1.contains("parallel_fanout_exceeded")
             assert results[2].0 == 200u16 && results[2].1.contains("\"allowed\":true")
             assert results[3].0 == 403u16 && results[3].1.contains("rate_limit_exceeded")
+        }?
+    }
+}
+
+test "2027 HTTP /watch sends framing headers and profile gates block /rooms and /control/* on Core" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 8 },
+        ) catch { _ => { assert false; return } }
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener) catch {
+            _ => { assert false; return }
+        }
+        std.test.with_temp_dir("psy_mcp_2027_http_gates_") { root =>
+            let base = "http://127.0.0.1:$port"
+            let xfo: Option<str> = .None
+            let csp: Option<str> = .None
+            let statuses: Vec<u16> = []
+            scope {
+                let cli = fork {
+                    let wr = try psy_net.http_request("GET", "$base/watch", [], [], 3000)
+                    let x: Option<str> = .None
+                    let c: Option<str> = .None
+                    if wr is .Ok(resp) {
+                        x = resp.header("x-frame-options")
+                        c = resp.header("content-security-policy")
+                    }
+                    let st: Vec<u16> = []
+                    st.push(http_call_raw("GET", "$base/rooms", [], "").0)
+                    st.push(http_call_raw("GET", "$base/control/receipts", [], "").0)
+                    st.push(http_call_raw("GET", "$base/control/colleagues", [], "").0)
+                    st.push(http_call_raw("GET", "$base/control/seats", [], "").0)
+                    st.push(http_call_raw("GET", "$base/guest/delta", [], "").0)
+                    (x, c, st)
+                }
+                let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+                let cfg = McpServerConfig {
+                    tool_profile: .Core,
+                    host: "127.0.0.1",
+                    port: 0u16,
+                    auth_token: .None,
+                    allowed_origins: [],
+                    serve_decks: false,
+                    decks_dir: "assets/decks",
+                    decks_port: 8789u16,
+                    allow_insecure_remote: false,
+                }
+                let sessions: Set<str> = Set.new()
+                let sid_seq: u64 = 0
+                let watch_bytes = std.bytes.of_str(psy_domain.render_watch_html())
+                for _ in 0..6u64 {
+                    let conn = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => break }
+                    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move conn); break } }
+                    handle_http_connection(move conn, mut c, cfg, mut sessions, mut sid_seq, watch_bytes.view_of(), mut poller)
+                    let _ = try std.sys.Poll.close(mut poller)
+                }
+                c.close()
+                let joined = cli.join_ok()
+                xfo = joined.0
+                csp = joined.1
+                statuses = joined.2
+            }
+            assert xfo == .Some("DENY")
+            assert csp == .Some("frame-ancestors 'none'")
+            assert statuses.len() == 5u64
+            assert statuses[0] == 403u16
+            assert statuses[1] == 403u16
+            assert statuses[2] == 403u16
+            assert statuses[3] == 403u16
+            assert statuses[4] == 200u16
         }?
     }
 }

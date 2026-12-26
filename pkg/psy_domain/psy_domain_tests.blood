@@ -93,6 +93,30 @@ test "policy url allowlist and ssrf fleet guard" {
 
     let allow_http = SecurityPolicy { allow_insecure_remote_http: true }
     assert validate_fleet_url("http://remote.example.com:8787", allow_http, true)? == "http://remote.example.com:8787"
+
+    // is_local_host must match loopback only (NOT RFC 1918 LAN).
+    assert is_local_host("127.0.0.1")
+    assert is_local_host("127.12.34.56")
+    assert is_local_host("0.0.0.0")
+    assert is_local_host("localhost")
+    assert is_local_host("::1")
+    assert is_local_host("[::1]")
+    assert is_local_host("::ffff:127.0.0.1")
+    assert !is_local_host("10.0.0.1")
+    assert !is_local_host("192.168.1.10")
+    assert !is_local_host("172.16.0.1")
+    assert !is_local_host("172.31.255.255")
+    assert !is_local_host("169.254.169.254")
+
+    // Metadata, link-local, and IPv6 ULA must be blocked when allowlist is empty.
+    let bad_meta = try { let _ = validate_fleet_url("http://169.254.169.254/latest/meta-data/", pol, false)?; false } catch { psy_types.PsyError { kind, .. } => kind == .PolicyBlocked }
+    let bad_ll6 = try { let _ = validate_fleet_url("http://[fe80::1]:8787/", pol, false)?; false } catch { psy_types.PsyError { kind, .. } => kind == .PolicyBlocked }
+    let bad_ula6 = try { let _ = validate_fleet_url("http://[fd00::1]:8787/", pol, false)?; false } catch { psy_types.PsyError { kind, .. } => kind == .PolicyBlocked }
+    let bad_mapped_meta = try { let _ = validate_fleet_url("http://[::ffff:169.254.169.254]/", pol, false)?; false } catch { psy_types.PsyError { kind, .. } => kind == .PolicyBlocked }
+    let bad_gmeta = try { let _ = validate_fleet_url("http://metadata.google.internal/", pol, false)?; false } catch { psy_types.PsyError { kind, .. } => kind == .PolicyBlocked }
+    let bad_lan_tok = try { let _ = validate_fleet_url("http://192.168.1.10:8787/", pol, true)?; false } catch { psy_types.PsyError { kind, .. } => kind == .PolicyBlocked }
+    assert bad_meta && bad_ll6 && bad_ula6 && bad_mapped_meta && bad_gmeta && bad_lan_tok
+    assert validate_fleet_url("http://[::ffff:127.0.0.1]:8787/", pol, true)? == "http://[::ffff:127.0.0.1]:8787"
 }
 
 test "policy secret redaction destructive and sanitize" {
@@ -370,6 +394,17 @@ test "ag_ui sse round trip and pawl normalizer" {
     assert pv_block.ratchet_state == "blocked" && pv_block.blocked && pv_block.rules.len() == 1
     let pv_tamper = normalize_pawl_report("{\"schema_version\":1,\"kind\":\"guard\",\"exit_code\":2,\"tamper\":true}", "c3", 103)?
     assert pv_tamper.ratchet_state == "tamper" && pv_tamper.blocked
+
+    // SSE payload_lit must strip CR/LF so callers cannot inject arbitrary SSE frames.
+    let inj = AgUiEvent {
+        event_type: "CUSTOM",
+        name: "safe",
+        timestamp_ms: 1,
+        payload_json: "{}\r\n\r\ndata: {\"type\":\"RUN_ERROR\"}",
+    }
+    let inj_frame = encode_ag_ui_sse(inj)
+    let inner = inj_frame[0..(inj_frame.len() - 2)].clone()
+    assert !inner.contains("\n") && !inner.contains("\r")
 }
 
 test "overlay js compactor and watch ui zero unsafe sinks" {
@@ -842,6 +877,20 @@ test "watch HTML includes LiveFrames after=/X-Frame, No live picture, and zero u
     assert html.contains("?after=")
     assert html.contains("x-frame")
     assert html.contains("No live picture")
+    assert !html.contains("/rooms/default/")
+    assert html.contains("room_id: 'default'")
+    assert html.contains("participants")
+    assert html.contains("messages")
+    assert html.contains("ttl_s")
+    assert html.contains("esc_id")
+    assert html.contains("required_k")
     let sinks = verify_no_unsafe_dom_sinks(html)
     assert sinks.is_empty()
+
+    let re_src = "const r = /https?:\\/\\//g; /* drop */ const tail = 'ok';\nconst q = /a'b/;\nconst keep = 42;\n"
+    let re_comp = compact_js_module(re_src)
+    assert re_comp.contains("/https?:\\/\\//g")
+    assert !re_comp.contains("drop")
+    assert re_comp.contains("const tail = 'ok';")
+    assert re_comp.contains("const keep = 42;")
 }

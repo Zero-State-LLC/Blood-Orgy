@@ -69,8 +69,24 @@ pub fn encode_ws_frame(
     out.into_vec()
 }
 
+/// Return true if `opcode` is a valid RFC 6455 control frame opcode.
+pub fn is_ws_control_opcode(opcode: u8) -> bool {
+    opcode == WS_OP_CLOSE || opcode == WS_OP_PING || opcode == WS_OP_PONG
+}
+
+/// Return true if `opcode` is a defined RFC 6455 opcode (rejecting reserved 3-7 and 11-15).
+pub fn is_valid_ws_opcode(opcode: u8) -> bool {
+    opcode == WS_OP_CONT
+        || opcode == WS_OP_TEXT
+        || opcode == WS_OP_BIN
+        || opcode == WS_OP_CLOSE
+        || opcode == WS_OP_PING
+        || opcode == WS_OP_PONG
+}
+
 /// Decode an RFC 6455 frame header from `buf`.
-/// Returns `.None` if more header bytes are needed, or fails on invalid MSB / oversized frames.
+/// Returns `.None` if more header bytes are needed, or fails on invalid RSV/opcode,
+/// fragmented or oversized control frames, invalid MSB, or oversized frames.
 pub fn decode_ws_frame_header(
     buf: [u8],
     max_frame_bytes: u64,
@@ -80,18 +96,38 @@ pub fn decode_ws_frame_header(
     }
     let b0 = buf[0]
     let b1 = buf[1]
+    // RFC 6455 §5.2: RSV1-3 MUST be 0 when no extension is negotiated.
+    if (b0 & 0x70u8) != 0 {
+        fail psy_types.PsyError.protocol("reserved WebSocket RSV bits set")
+    }
     let fin = (b0 & 0x80u8) != 0
     let opcode = b0 & 0x0Fu8
+    if !is_valid_ws_opcode(opcode) {
+        fail psy_types.PsyError.protocol("reserved WebSocket opcode: $opcode")
+    }
     let masked = (b1 & 0x80u8) != 0
     let short_len = (b1 & 0x7Fu8).to_u64()
     let payload_len = short_len
     let off: u64 = 2
+
+    if is_ws_control_opcode(opcode) {
+        // RFC 6455 §5.5: control frames MUST NOT be fragmented and payload MUST be <= 125 bytes.
+        if !fin {
+            fail psy_types.PsyError.protocol("fragmented WebSocket control frame")
+        }
+        if short_len > 125 {
+            fail psy_types.PsyError.protocol("WebSocket control frame payload exceeds 125 bytes")
+        }
+    }
 
     if short_len == 126 {
         if buf.len() < 4 {
             return .None
         }
         payload_len = (buf[2].to_u64() << 8) | buf[3].to_u64()
+        if payload_len < 126 {
+            fail psy_types.PsyError.protocol("non-minimal 16-bit WebSocket payload length")
+        }
         off = 4
     } else if short_len == 127 {
         if buf.len() < 10 {
@@ -104,6 +140,9 @@ pub fn decode_ws_frame_header(
         let acc: u64 = 0
         for i in 0..8 {
             acc = (acc << 8) | buf[2 + i].to_u64()
+        }
+        if acc < 65536 {
+            fail psy_types.PsyError.protocol("non-minimal 64-bit WebSocket payload length")
         }
         payload_len = acc
         off = 10
@@ -244,7 +283,7 @@ pub fn WsClient.connect(
             break
         }
     }
-    if got_accept != expected_accept {
+    if !constant_time_eq(got_accept, expected_accept) {
         std.sys.Net.close_quiet(move fd)
         fail psy_types.PsyError.protocol("WebSocket Sec-WebSocket-Accept mismatch")
     }
@@ -297,6 +336,12 @@ pub fn WsClient.send_frame(
     opcode: u8,
     payload: [u8],
 ) needs { std.sys.Net, std.sys.Random } fails { psy_types.PsyError } {
+    if !is_valid_ws_opcode(opcode) {
+        fail psy_types.PsyError.invalid("invalid WebSocket opcode: $opcode")
+    }
+    if is_ws_control_opcode(opcode) && payload.len() > 125 {
+        fail psy_types.PsyError.invalid("WebSocket control frame payload exceeds 125 bytes")
+    }
     let mask = random_mask_key()?
     let wire = encode_ws_frame(opcode, payload, mask, true, true)
     send_all_bytes(ws.fd, wire.view_of())?
@@ -335,6 +380,9 @@ pub fn WsClient.recv_text(
             hdr_opt = decode_ws_frame_header(ws.rx_buf.view_of(), ws.max_frame_bytes)?
         }
         let .Some(hdr) = hdr_opt else { continue }
+        if hdr.payload_len > std.u64.MAX - hdr.header_len {
+            fail psy_types.PsyError.protocol("WebSocket frame length overflow")
+        }
         let frame_total = hdr.header_len + hdr.payload_len
         ensure_rx_bytes(mut ws, frame_total)?
 
@@ -360,23 +408,24 @@ pub fn WsClient.recv_text(
         }
 
         if hdr.opcode == WS_OP_TEXT {
-            if hdr.fin && !assembling {
+            if assembling {
+                fail psy_types.PsyError.protocol("unexpected WebSocket text frame during fragmented message")
+            }
+            if hdr.fin {
                 return std.text.from_utf8(payload) catch {
                     std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in WebSocket text frame")
                 }
             }
             assembling = true
             fragments = payload
-            if hdr.fin {
-                return std.text.from_utf8(fragments) catch {
-                    std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in WebSocket text frame")
-                }
-            }
             continue
         }
 
-        if hdr.opcode == WS_OP_CONT && assembling {
-            if fragments.len() + payload.len() > ws.max_frame_bytes {
+        if hdr.opcode == WS_OP_CONT {
+            if !assembling {
+                fail psy_types.PsyError.protocol("unexpected WebSocket continuation frame without start frame")
+            }
+            if payload.len() > ws.max_frame_bytes || payload.len() > ws.max_frame_bytes - fragments.len() {
                 fail psy_types.PsyError.protocol(
                     "WebSocket reassembled message exceeds max_frame_bytes (${ws.max_frame_bytes})"
                 )
@@ -388,6 +437,10 @@ pub fn WsClient.recv_text(
                 }
             }
             continue
+        }
+
+        if hdr.opcode == WS_OP_BIN {
+            fail psy_types.PsyError.protocol("unexpected binary WebSocket frame while awaiting text")
         }
     }
     ""
@@ -468,6 +521,9 @@ pub fn WsClient.recv_text_timeout(
             hdr_opt = decode_ws_frame_header(ws.rx_buf.view_of(), ws.max_frame_bytes)?
         }
         let .Some(hdr) = hdr_opt else { continue }
+        if hdr.payload_len > std.u64.MAX - hdr.header_len {
+            fail psy_types.PsyError.protocol("WebSocket frame length overflow")
+        }
         let frame_total = hdr.header_len + hdr.payload_len
         if ws.rx_buf.len() < frame_total {
             let got_body = ensure_rx_bytes_timeout(mut ws, frame_total, step_deadline)?
@@ -497,23 +553,24 @@ pub fn WsClient.recv_text_timeout(
         }
 
         if hdr.opcode == WS_OP_TEXT {
-            if hdr.fin && !assembling {
+            if assembling {
+                fail psy_types.PsyError.protocol("unexpected WebSocket text frame during fragmented message")
+            }
+            if hdr.fin {
                 return .Some(std.text.from_utf8(payload) catch {
                     std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in WebSocket text frame")
                 })
             }
             assembling = true
             fragments = payload
-            if hdr.fin {
-                return .Some(std.text.from_utf8(fragments) catch {
-                    std.Malformed { .. } => fail psy_types.PsyError.protocol("invalid UTF-8 in WebSocket text frame")
-                })
-            }
             continue
         }
 
-        if hdr.opcode == WS_OP_CONT && assembling {
-            if fragments.len() + payload.len() > ws.max_frame_bytes {
+        if hdr.opcode == WS_OP_CONT {
+            if !assembling {
+                fail psy_types.PsyError.protocol("unexpected WebSocket continuation frame without start frame")
+            }
+            if payload.len() > ws.max_frame_bytes || payload.len() > ws.max_frame_bytes - fragments.len() {
                 fail psy_types.PsyError.protocol(
                     "WebSocket reassembled message exceeds max_frame_bytes (${ws.max_frame_bytes})"
                 )
@@ -525,6 +582,10 @@ pub fn WsClient.recv_text_timeout(
                 })
             }
             continue
+        }
+
+        if hdr.opcode == WS_OP_BIN {
+            fail psy_types.PsyError.protocol("unexpected binary WebSocket frame while awaiting text")
         }
     }
     .None

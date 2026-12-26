@@ -239,10 +239,73 @@ test "2027 review polish: taint_enforcement=false scoping, sliding rate limit, r
                 assert platform_room_approve(mut c, "missing", "e1", "h1", "operator", "sum", 2u64) is .Err(_)
                 let _ = platform_create_room(mut c, "r1", "Room 1")
                 let _ = platform_set_room_human_bubble(mut c, "r1", "obs-1", "Eve", "observer", "#888888", 10.0, 10.0, 20.0, true)
+                // Canonical room JSON keys emitted
+                let rooms_j = encode_rooms_list_json(c)
+                assert rooms_j.contains("\"participants\"") && rooms_j.contains("\"cursor_x\"") && rooms_j.contains("\"bubble_radius\"") && rooms_j.contains("\"messages\"")
+                // Presence never escalates existing participant role
+                let _ = platform_set_room_human_bubble(mut c, "r1", "obs-1", "Eve", "operator", "#888888", 10.0, 10.0, 20.0, true)
                 let spoof_to = platform_room_takeover(mut c, "r1", "c1", "obs-1", "operator", "request", 5000)
                 assert spoof_to is .Err(e) && e.kind == .PermissionDenied
                 let spoof_ap = platform_room_approve(mut c, "r1", "e1", "obs-1", "operator", "sum", 2u64)
                 assert spoof_ap is .Err(e) && e.kind == .PermissionDenied
+                // Unregistered user rejected with 403 PermissionDenied
+                let unreg_to = platform_room_takeover(mut c, "r1", "c1", "ghost", "operator", "request", 5000)
+                assert unreg_to is .Err(e) && e.kind == .PermissionDenied
+                // Explicit create + approve flow (no auto-create)
+                let _ = platform_set_room_human_bubble(mut c, "r1", "op-1", "Ada", "operator", "#1d4ed8", 0.0, 0.0, 30.0, true)
+                assert platform_room_approve(mut c, "r1", "no-such-esc", "op-1", "operator", "sum", 1u64) is .Err(e) && e.kind == .NotFound
+                assert platform_room_create_escalation(mut c, "r1", "e-real", "op-1", "deploy", 1u64) is .Ok(_)
+                let ok_ap = platform_room_approve(mut c, "r1", "e-real", "op-1", "operator", "deploy", 1u64)
+                assert ok_ap is .Ok(j) && j.contains("\"status\":\"approved\"")
+                // Path confinement rejects traversal and absolute escapes
+                assert (try confine_artifact_path(root, "../escape.json")) is .Err(_)
+                assert (try confine_artifact_path(root, "/etc/passwd")) is .Err(_)
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "2027 audit hardening: pawl cage blocks mutating tools, manifest auto-enables taint, provider config, pipewire flag" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_2027_audit_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                // Manifest without explicit taint_enforcement auto-enables taint_enabled
+                c.platform.taint_enabled = false
+                let _ = dispatch_tool(mut c, "policy_set", r#"{"capability_manifest":{"manifest_id":"auto-te","require_human_approval_classes":["iam"],"max_actions_per_min":9999999999999}}"#)?
+                assert c.platform.taint_enabled
+                assert c.platform.manifest.max_actions_per_min == 4294967295u32
+
+                // Provider config emitted for bwrap_overlay and cloud_hypervisor
+                let bw = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_provision","seat_id":"bw-1","provider":"bwrap_overlay"}"#)?
+                assert bw.contains("\"provider_config\"") && bw.contains("--unshare-net")
+                let ch = dispatch_tool(mut c, "fleet_manage", r#"{"action":"seat_provision","seat_id":"ch-1","provider":"cloud_hypervisor"}"#)?
+                assert ch.contains("\"provider_config\"") && ch.contains("\"destination_url\"")
+
+                // PipeWire probe honors pipewire_available flag
+                let _ = dispatch_tool(mut c, "fleet_manage", r#"{"action":"colleague_create","colleague_id":"c-pw","name":"PW","role":"qa","seat_id":"bw-1"}"#)?
+                let jc = dispatch_tool(mut c, "fleet_manage", r#"{"action":"colleague_call","colleague_id":"c-pw","op":"join","call_id":"call-pw","av_pipe":"pipewire","pipewire_available":true}"#)?
+                assert jc.contains("\"pipewiresink\"") && jc.contains("\"available\":true")
+
+                // Pawl cage blocks subsequent mutating tools until swarm_resume clears it
+                c.platform.pawl_caged = true
+                let caged_err = try {
+                    let _ = dispatch_tool(mut c, "cursor_click", r#"{"cursor_id":"c1","x":10,"y":10}"#)?
+                    false
+                } catch {
+                    psy_types.PsyError { kind, message } => kind == .PolicyBlocked && message.contains("pawl_caged"),
+                }
+                assert caged_err
+                let _ = dispatch_tool(mut c, "swarm_resume", r#"{"cursor_id":"c1","decision":"approve"}"#)?
+                assert !c.platform.pawl_caged
+
+                // desktop_sort rejects escaping store_dir and path-traversal plan_id
+                let ds_esc = dispatch_tool(mut c, "cursor_batch", r#"{"actions":[{"action":"desktop_sort","mode":"clear","store_dir":"/tmp/evil_dir"}]}"#)?
+                assert ds_esc.contains("\"ok\":false")
+                let ds_trav = dispatch_tool(mut c, "cursor_batch", r#"{"actions":[{"action":"desktop_sort","mode":"apply","plan_id":"../../etc/passwd"}]}"#)?
+                assert ds_trav.contains("\"ok\":false")
             }
             c.close()
             r?

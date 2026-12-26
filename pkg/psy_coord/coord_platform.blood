@@ -41,6 +41,287 @@ pub struct PlatformState {
     pub active_parallel_fanout: u32,
 }
 
+pub const MAX_ROOMS: u64 = 256u64
+pub const MAX_ROOM_BUBBLES: u64 = 128u64
+pub const MAX_ROOM_MESSAGES: u64 = 500u64
+pub const MAX_ROOM_TAKEOVERS: u64 = 256u64
+pub const MAX_ROOM_ESCALATIONS: u64 = 256u64
+pub const MAX_SHADOW_EVENTS: u64 = 10_000u64
+pub const MAX_DAGGER_ENTRIES: u64 = 10_000u64
+pub const MAX_RECENT_TIMESTAMPS: u64 = 4096u64
+pub const MAX_TAKEOVER_TTL_MS: i64 = 300_000i64
+
+priv fn clamp_u32(v: u64) -> u32 {
+    if v > 4294967295u64 { 4294967295u32 } else { v.to_u32() }
+}
+
+priv fn cp_is_finite(v: f64) -> bool {
+    v == v && v != 1.0 / 0.0 && v != -1.0 / 0.0
+}
+
+priv fn cp_finite_or_zero(v: f64) -> f64 {
+    if cp_is_finite(v) { v } else { 0.0 }
+}
+
+priv fn cp_has_bad_path_bytes_ex(s: str, allow_backslash: bool) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 0u8 || b < 32u8 || b == 127u8 || (!allow_backslash && b == 92u8) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cp_is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn cp_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn cp_is_win_drive_abs(s: str) -> bool {
+    if s.len() < 3 {
+        return false
+    }
+    let b0 = s.byte(0)
+    let b1 = s.byte(1)
+    let b2 = s.byte(2)
+    cp_is_ascii_alpha(b0) && b1 == 58u8 && (b2 == 47u8 || b2 == 92u8)
+}
+
+priv fn cp_normalize_win_slashes(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 92u8 { out.push(47u8) } else { out.push(b) }
+    }
+    let ns = std.text.from_utf8_lossy(out)
+    let stripped = if ns.starts_with("//?/") && ns.len() >= 7 {
+        ns[4..ns.len()].clone()
+    } else {
+        ns
+    }
+    if stripped.len() >= 3 && cp_is_ascii_alpha(stripped.byte(0)) && stripped.byte(1) == 58u8 && stripped.byte(2) == 47u8 {
+        let lb: Vec<u8> = [cp_ascii_lower_byte(stripped.byte(0))]
+        let rest = stripped[1..stripped.len()].clone()
+        "${std.text.from_utf8_lossy(lb)}$rest"
+    } else {
+        stripped
+    }
+}
+
+priv fn cp_normalize_abs_path_win(raw: str) -> Option<str> {
+    if raw.is_empty() || cp_has_bad_path_bytes_ex(raw, true) {
+        return .None
+    }
+    let ns = cp_normalize_win_slashes(raw)
+    if !cp_is_win_drive_abs(ns) {
+        return .None
+    }
+    let drive = ns[0..2].clone()
+    let tail = ns[2..ns.len()].clone()
+    let segs = tail.split("/")
+    let clean: Vec<str> = []
+    for i in 0..segs.len() {
+        let seg = segs[i]
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            return .None
+        }
+        clean.push(seg.clone())
+    }
+    if clean.is_empty() {
+        return .Some("${drive}/")
+    }
+    .Some("${drive}/${std.text.join(clean, "/")}")
+}
+
+priv fn cp_normalize_abs_path(raw: str) -> Option<str> {
+    if raw.is_empty() || !raw.starts_with("/") || cp_has_bad_path_bytes_ex(raw, false) {
+        return .None
+    }
+    let segs = raw.split("/")
+    let clean: Vec<str> = []
+    for i in 0..segs.len() {
+        let seg = segs[i]
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            return .None
+        }
+        clean.push(seg.clone())
+    }
+    if clean.is_empty() {
+        return .Some("/")
+    }
+    .Some("/${std.text.join(clean, "/")}")
+}
+
+/// Strictly confine `raw_path` under `base_root`, rejecting null bytes, control chars,
+/// backslashes (on POSIX), `..` traversal, escapes outside `base_root`, and existing symlink components.
+pub fn confine_artifact_path(
+    base_root: str,
+    raw_path: str,
+) -> str needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let rp = raw_path.trim()
+    if rp.is_empty() {
+        fail psy_types.PsyError.invalid("path must not be empty")
+    }
+    let base_trimmed = base_root.trim()
+    if base_trimmed.is_empty() {
+        fail psy_types.PsyError.invalid("artifact root must be a valid non-empty directory")
+    }
+    let win_mode = cp_is_win_drive_abs(base_trimmed)
+    if cp_has_bad_path_bytes_ex(rp, win_mode) {
+        fail psy_types.PsyError.permission("path contains disallowed control char, null byte, or backslash")
+    }
+    if cp_has_bad_path_bytes_ex(base_trimmed, win_mode) {
+        fail psy_types.PsyError.invalid("artifact root must be a valid non-empty directory")
+    }
+    if win_mode {
+        let norm_rp = cp_normalize_win_slashes(rp)
+        if norm_rp.starts_with("//") {
+            fail psy_types.PsyError.permission("UNC paths are not allowed")
+        }
+        if norm_rp.len() >= 2 && cp_is_ascii_alpha(norm_rp.byte(0)) && norm_rp.byte(1) == 58u8 && !cp_is_win_drive_abs(norm_rp) {
+            fail psy_types.PsyError.permission("drive-relative paths are not allowed")
+        }
+        let segs_raw = norm_rp.split("/")
+        for i in 0..segs_raw.len() {
+            if segs_raw[i] == ".." {
+                fail psy_types.PsyError.permission("path traversal '..' is not allowed")
+            }
+        }
+        let norm_base = match cp_normalize_abs_path_win(base_trimmed) {
+            .Some(nb) => nb,
+            .None => fail psy_types.PsyError.invalid("artifact root must be a valid drive-absolute path"),
+        }
+        if norm_base.len() <= 3 {
+            fail psy_types.PsyError.invalid("artifact root must not be a bare drive root")
+        }
+        let joined = if cp_is_win_drive_abs(norm_rp) {
+            norm_rp.clone()
+        } else if norm_rp.starts_with("/") {
+            fail psy_types.PsyError.permission("path escapes artifact root")
+        } else {
+            "${norm_base}/${norm_rp}"
+        }
+        let norm_cand = match cp_normalize_abs_path_win(joined) {
+            .Some(nc) => nc,
+            .None => fail psy_types.PsyError.permission("path escapes artifact root or contains '..'"),
+        }
+        let prefix = "${norm_base}/"
+        if norm_cand != norm_base && !norm_cand.starts_with(prefix) {
+            fail psy_types.PsyError.permission("path escapes artifact root '$norm_base'")
+        }
+        if (try std.sys.Fs.lstat(norm_base)) is .Ok(bst) {
+            if bst.kind == .Symlink {
+                fail psy_types.PsyError.permission("artifact root must not be a symlink")
+            }
+        }
+        let canon_base = match try std.sys.Fs.resolve(norm_base) {
+            .Ok(cb) => cp_normalize_win_slashes(cb),
+            .Err(_) => norm_base.clone(),
+        }
+        if canon_base.len() <= 3 {
+            fail psy_types.PsyError.invalid("artifact root must not resolve to a bare drive root")
+        }
+        let canon_prefix = if canon_base.ends_with("/") { canon_base.clone() } else { "${canon_base}/" }
+        let resolved_cand = canon_base.clone()
+        if norm_cand != norm_base {
+            let rel = norm_cand[prefix.len()..norm_cand.len()].clone()
+            resolved_cand = "${canon_prefix}${rel}"
+            let rel_segs = rel.split("/")
+            let cur = canon_base.clone()
+            for i in 0..rel_segs.len() {
+                let s = rel_segs[i]
+                if s.is_empty() { continue }
+                cur = "${cur}/${s}"
+                if (try std.sys.Fs.lstat(cur)) is .Ok(st) {
+                    if st.kind == .Symlink {
+                        fail psy_types.PsyError.permission("symlink component not allowed in artifact path: '${cur}'")
+                    }
+                }
+                if (try std.sys.Fs.resolve(cur)) is .Ok(rc_raw) {
+                    let rc = cp_normalize_win_slashes(rc_raw)
+                    if rc != canon_base && !rc.starts_with(canon_prefix) {
+                        fail psy_types.PsyError.permission("path resolves outside artifact root '${canon_base}'")
+                    }
+                }
+            }
+        }
+        return resolved_cand
+    }
+    let segs_raw = rp.split("/")
+    for i in 0..segs_raw.len() {
+        if segs_raw[i] == ".." {
+            fail psy_types.PsyError.permission("path traversal '..' is not allowed")
+        }
+    }
+    let norm_base = match cp_normalize_abs_path(base_trimmed) {
+        .Some(nb) => nb,
+        .None => fail psy_types.PsyError.invalid("artifact root must be an absolute path without '..'"),
+    }
+    if norm_base == "/" {
+        fail psy_types.PsyError.invalid("artifact root must not be '/'")
+    }
+    let joined = if rp.starts_with("/") {
+        rp.clone()
+    } else {
+        psy_storage.join_path(norm_base, rp)
+    }
+    let norm_cand = match cp_normalize_abs_path(joined) {
+        .Some(nc) => nc,
+        .None => fail psy_types.PsyError.permission("path escapes artifact root or contains '..'"),
+    }
+    let prefix = "${norm_base}/"
+    if norm_cand != norm_base && !norm_cand.starts_with(prefix) {
+        fail psy_types.PsyError.permission("path escapes artifact root '$norm_base'")
+    }
+    // Check base_root with lstat (does not follow symlinks) and resolve canonically when it exists.
+    if (try std.sys.Fs.lstat(norm_base)) is .Ok(bst) {
+        if bst.kind == .Symlink {
+            fail psy_types.PsyError.permission("artifact root must not be a symlink")
+        }
+    }
+    let canon_base = match try std.sys.Fs.resolve(norm_base) {
+        .Ok(cb) => cb,
+        .Err(_) => norm_base.clone(),
+    }
+    if canon_base == "/" {
+        fail psy_types.PsyError.invalid("artifact root must not resolve to '/'")
+    }
+    let canon_prefix = if canon_base.ends_with("/") { canon_base.clone() } else { "${canon_base}/" }
+    let resolved_cand = canon_base.clone()
+    if norm_cand != norm_base {
+        let rel = norm_cand[prefix.len()..norm_cand.len()].clone()
+        resolved_cand = "${canon_prefix}${rel}"
+        let rel_segs = rel.split("/")
+        let cur = canon_base.clone()
+        for i in 0..rel_segs.len() {
+            let s = rel_segs[i]
+            if s.is_empty() { continue }
+            cur = "${cur}/${s}"
+            if (try std.sys.Fs.lstat(cur)) is .Ok(st) {
+                if st.kind == .Symlink {
+                    fail psy_types.PsyError.permission("symlink component not allowed in artifact path: '${cur}'")
+                }
+            }
+            if (try std.sys.Fs.resolve(cur)) is .Ok(rc) {
+                if rc != canon_base && !rc.starts_with(canon_prefix) {
+                    fail psy_types.PsyError.permission("path resolves outside artifact root '${canon_base}'")
+                }
+            }
+        }
+    }
+    resolved_cand
+}
+
 /// Construct the default fail-closed `CapabilityManifest` blocking tainted privileged sinks.
 pub fn default_capability_manifest() -> psy_domain.CapabilityManifest {
     psy_domain.CapabilityManifest {
@@ -52,6 +333,7 @@ pub fn default_capability_manifest() -> psy_domain.CapabilityManifest {
         max_parallel_fanout: 0u32,
         allow_tainted_privileged_sink: false,
         require_human_approval_classes: [],
+        allowed_apps: [],
     }
 }
 
@@ -141,7 +423,23 @@ pub fn encode_colleague_json(col: psy_domain.ColleagueSeat) -> str {
 }
 
 priv fn encode_bubble_json(b: psy_domain.RoomHumanBubble) -> str {
-    "{\"human_id\":\"${psy_domain.escape_json_str(b.human_id)}\",\"display_name\":\"${psy_domain.escape_json_str(b.display_name)}\",\"color\":\"${psy_domain.escape_json_str(b.color)}\",\"x\":${b.x},\"y\":${b.y},\"radius\":${b.radius},\"active\":${b.active},\"role\":\"${psy_domain.human_role_tag(b.role)}\"}"
+    let bx = cp_finite_or_zero(b.x)
+    let by = cp_finite_or_zero(b.y)
+    let br = cp_finite_or_zero(b.radius)
+    let safe_r = if br < 0.0 { 0.0 } else { br }
+    "{\"human_id\":\"${psy_domain.escape_json_str(b.human_id)}\",\"display_name\":\"${psy_domain.escape_json_str(b.display_name)}\",\"color\":\"${psy_domain.escape_json_str(b.color)}\",\"cursor_x\":${bx},\"cursor_y\":${by},\"bubble_radius\":${safe_r},\"active\":${b.active},\"role\":\"${psy_domain.human_role_tag(b.role)}\"}"
+}
+
+priv fn encode_spatial_message_json(m: psy_domain.SpatialMessage) -> str {
+    let x_json = match m.x {
+        .Some(v) => "${cp_finite_or_zero(v)}",
+        .None => "null",
+    }
+    let y_json = match m.y {
+        .Some(v) => "${cp_finite_or_zero(v)}",
+        .None => "null",
+    }
+    "{\"msg_id\":\"${psy_domain.escape_json_str(m.msg_id)}\",\"author_id\":\"${psy_domain.escape_json_str(m.author_id)}\",\"author_kind\":\"${psy_domain.escape_json_str(m.author_kind)}\",\"text\":\"${psy_domain.escape_json_str(m.text)}\",\"x\":${x_json},\"y\":${y_json},\"ref\":\"${psy_domain.escape_json_str(m.ref_id)}\",\"cursor_id\":\"${psy_domain.escape_json_str(m.cursor_id)}\",\"ts_ms\":${m.ts_ms}}"
 }
 
 pub fn encode_room_json(r: RoomState) -> str {
@@ -152,8 +450,8 @@ pub fn encode_room_json(r: RoomState) -> str {
     let e_parts: Vec<str> = []
     for i in 0..r.escalations.len() { e_parts.push(std.json.encode(r.escalations[i])) }
     let m_parts: Vec<str> = []
-    for i in 0..r.thread.len() { m_parts.push(std.json.encode(r.thread[i])) }
-    "{\"room_id\":\"${psy_domain.escape_json_str(r.room_id)}\",\"title\":\"${psy_domain.escape_json_str(r.title)}\",\"presence\":[${std.text.join(b_parts, ",")}],\"takeovers\":[${std.text.join(t_parts, ",")}],\"escalations\":[${std.text.join(e_parts, ",")}],\"thread\":[${std.text.join(m_parts, ",")}]}"
+    for i in 0..r.thread.len() { m_parts.push(encode_spatial_message_json(r.thread[i])) }
+    "{\"room_id\":\"${psy_domain.escape_json_str(r.room_id)}\",\"title\":\"${psy_domain.escape_json_str(r.title)}\",\"participants\":[${std.text.join(b_parts, ",")}],\"takeovers\":[${std.text.join(t_parts, ",")}],\"escalations\":[${std.text.join(e_parts, ",")}],\"messages\":[${std.text.join(m_parts, ",")}]}"
 }
 
 pub fn encode_seats_list_json(c: Coordinator) -> str {
@@ -202,7 +500,7 @@ pub fn encode_receipts_json(c: Coordinator) -> str {
 
 pub fn platform_manifest_digest(c: Coordinator) -> str {
     let m = c.platform.manifest
-    let raw = "${m.manifest_id}|${c.platform.taint_enabled}|${m.allow_tainted_privileged_sink}|${m.max_actions_per_min}|${m.max_parallel_fanout}|${std.text.join(m.allowed_origins, ",")}|${std.text.join(m.denied_origins, ",")}|${std.text.join(m.allowed_action_classes, ",")}"
+    let raw = "${m.manifest_id}|${c.platform.taint_enabled}|${m.allow_tainted_privileged_sink}|${m.max_actions_per_min}|${m.max_parallel_fanout}|${std.text.join(m.allowed_origins, ",")}|${std.text.join(m.denied_origins, ",")}|${std.text.join(m.allowed_action_classes, ",")}|${std.text.join(m.require_human_approval_classes, ",")}|${std.text.join(m.allowed_apps, ",")}"
     psy_domain.sha256_hex(raw)
 }
 
@@ -269,15 +567,24 @@ priv fn platform_prune_recent_actions(mut c: Coordinator, now_ms: i64) -> u32 {
             kept.push(ts)
         }
     }
-    c.platform.recent_action_timestamps_ms = kept
-    c.platform.recent_action_timestamps_ms.len().to_u32()
+    if kept.len() > MAX_RECENT_TIMESTAMPS {
+        let trimmed: Vec<i64> = []
+        let start = kept.len() - MAX_RECENT_TIMESTAMPS
+        for i in start..kept.len() {
+            trimmed.push(kept[i])
+        }
+        c.platform.recent_action_timestamps_ms = trimmed
+    } else {
+        c.platform.recent_action_timestamps_ms = kept
+    }
+    clamp_u32(c.platform.recent_action_timestamps_ms.len())
 }
 
 pub fn platform_current_fanout(c: Coordinator) -> u32 {
     if c.platform.active_parallel_fanout > 0u32 {
         c.platform.active_parallel_fanout
     } else if c.cursors.len() > 0u64 {
-        c.cursors.len().to_u32()
+        clamp_u32(c.cursors.len())
     } else {
         1u32
     }
@@ -298,6 +605,13 @@ pub fn platform_eval_firewall_tracked(
     }
     let dec = platform_eval_firewall(mut c, action_class, target_origin, input_trust, recent_count, parallel_fanout)
     if dec.allowed {
+        if c.platform.recent_action_timestamps_ms.len() >= MAX_RECENT_TIMESTAMPS {
+            let trimmed: Vec<i64> = []
+            for i in 1..c.platform.recent_action_timestamps_ms.len() {
+                trimmed.push(c.platform.recent_action_timestamps_ms[i])
+            }
+            c.platform.recent_action_timestamps_ms = trimmed
+        }
         c.platform.recent_action_timestamps_ms.push(now_ms)
     }
     dec
@@ -328,23 +642,130 @@ pub fn room_exists(c: Coordinator, room_id: str) -> bool {
     find_room_idx(c, room_id).is_some()
 }
 
-/// Resolve the effective `HumanRole` for `human_id` in `room`: if the participant
-/// is already registered in `room.bubbles`, always return their registered role so
-/// an `.Observer` cannot spoof `role="operator"` via request payload.
-priv fn resolve_room_role(room: RoomState, human_id: str, fallback_role_raw: str) -> psy_domain.HumanRole {
+/// Look up the registered `HumanRole` for `human_id` in `room`.
+/// Returns `.None` if the participant is not registered in `room.bubbles` so callers
+/// never fall back to caller-supplied roles for privilege checks.
+priv fn find_registered_room_role(room: RoomState, human_id: str) -> Option<psy_domain.HumanRole> {
     let hid = human_id.trim()
+    if hid.is_empty() {
+        return .None
+    }
     for i in 0..room.bubbles.len() {
         if room.bubbles[i].human_id == hid {
-            return room.bubbles[i].role
+            return .Some(room.bubbles[i].role)
         }
     }
-    psy_domain.parse_human_role(fallback_role_raw)
+    .None
+}
+
+priv fn cp_clone_opt_f64(opt: Option<f64>) -> Option<f64> {
+    match opt { .Some(v) => .Some(v), .None => .None }
+}
+
+priv fn cp_clone_spatial_msg(m: psy_domain.SpatialMessage) -> psy_domain.SpatialMessage {
+    psy_domain.SpatialMessage {
+        msg_id: m.msg_id.clone(),
+        author_id: m.author_id.clone(),
+        author_kind: m.author_kind.clone(),
+        text: m.text.clone(),
+        x: cp_clone_opt_f64(m.x),
+        y: cp_clone_opt_f64(m.y),
+        ref_id: m.ref_id.clone(),
+        cursor_id: m.cursor_id.clone(),
+        ts_ms: m.ts_ms,
+    }
+}
+
+priv fn cp_clone_str_vec(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..xs.len() { out.push(xs[i].clone()) }
+    out
+}
+
+priv fn cp_clone_room_state(r: RoomState) -> RoomState {
+    let bubbles: Vec<psy_domain.RoomHumanBubble> = []
+    for i in 0..r.bubbles.len() {
+        let b = r.bubbles[i]
+        bubbles.push(psy_domain.RoomHumanBubble {
+            human_id: b.human_id.clone(),
+            display_name: b.display_name.clone(),
+            color: b.color.clone(),
+            x: b.x,
+            y: b.y,
+            radius: b.radius,
+            active: b.active,
+            role: b.role,
+        })
+    }
+    let takeovers: Vec<psy_domain.TakeoverState> = []
+    for i in 0..r.takeovers.len() {
+        let t = r.takeovers[i]
+        takeovers.push(psy_domain.TakeoverState {
+            cursor_id: t.cursor_id.clone(),
+            holder_id: t.holder_id.clone(),
+            expires_at_ms: t.expires_at_ms,
+            active: t.active,
+        })
+    }
+    let escalations: Vec<psy_domain.MultiSigEscalation> = []
+    for i in 0..r.escalations.len() {
+        let e = r.escalations[i]
+        escalations.push(psy_domain.MultiSigEscalation {
+            esc_id: e.esc_id.clone(),
+            summary: e.summary.clone(),
+            required_k: e.required_k,
+            approvals: cp_clone_str_vec(e.approvals),
+            status: e.status.clone(),
+        })
+    }
+    let thread: Vec<psy_domain.SpatialMessage> = []
+    for i in 0..r.thread.len() {
+        thread.push(cp_clone_spatial_msg(r.thread[i]))
+    }
+    RoomState {
+        room_id: r.room_id.clone(),
+        title: r.title.clone(),
+        bubbles,
+        takeovers,
+        escalations,
+        thread,
+    }
+}
+
+priv fn cp_clone_shadow_event(ev: psy_domain.ShadowEvent) -> psy_domain.ShadowEvent {
+    psy_domain.ShadowEvent {
+        app: ev.app.clone(),
+        origin: ev.origin.clone(),
+        action_kind: ev.action_kind.clone(),
+        target_fp: ev.target_fp.clone(),
+        value: ev.value.clone(),
+        expect_hint: ev.expect_hint.clone(),
+        ssim: ev.ssim,
+        ts_ms: ev.ts_ms,
+    }
+}
+
+priv fn cp_clone_dagger_entry(d: psy_domain.DaggerEntry) -> psy_domain.DaggerEntry {
+    psy_domain.DaggerEntry {
+        state_sig: d.state_sig.clone(),
+        agent_candidates: cp_clone_str_vec(d.agent_candidates),
+        human_action: d.human_action.clone(),
+        post_state_verified: d.post_state_verified,
+        note: d.note.clone(),
+    }
 }
 
 priv fn ensure_room_idx(mut c: Coordinator, room_id: str, title: str) -> u64 {
     let id = if room_id.trim().is_empty() { "default" } else { room_id.trim() }
     if find_room_idx(c, id) is .Some(idx) {
         return idx
+    }
+    if c.platform.rooms.len() >= MAX_ROOMS {
+        let kept: Vec<RoomState> = []
+        for i in 1..c.platform.rooms.len() {
+            kept.push(cp_clone_room_state(c.platform.rooms[i]))
+        }
+        c.platform.rooms = kept
     }
     let label = if title.trim().is_empty() { id.clone() } else { title.trim() }
     let idx = c.platform.rooms.len()
@@ -360,10 +781,15 @@ priv fn ensure_room_idx(mut c: Coordinator, room_id: str, title: str) -> u64 {
 }
 
 pub fn platform_apply_policy(mut c: Coordinator, args: str) {
-    if json_bool_opt(args, "taint_enforcement") is .Some(te) {
+    let explicit_te = json_bool_opt(args, "taint_enforcement")
+    if explicit_te is .Some(te) {
         c.platform.taint_enabled = te
     }
     if json_field_raw(args, "capability_manifest") is .Some(mraw) {
+        // Auto-enable taint enforcement when a manifest is supplied unless explicitly disabled.
+        if explicit_te is .None {
+            c.platform.taint_enabled = true
+        }
         let cur = c.platform.manifest
         let manifest_id = json_str(mraw, "manifest_id", cur.manifest_id)
         let allowed_origins = if json_field_raw(mraw, "allowed_origins").is_some() {
@@ -382,12 +808,12 @@ pub fn platform_apply_policy(mut c: Coordinator, args: str) {
             cur.allowed_action_classes
         }
         let max_actions_per_min = if json_field_raw(mraw, "max_actions_per_min").is_some() {
-            json_u64(mraw, "max_actions_per_min", cur.max_actions_per_min.to_u64()).to_u32()
+            clamp_u32(json_u64(mraw, "max_actions_per_min", cur.max_actions_per_min.to_u64()))
         } else {
             cur.max_actions_per_min
         }
         let max_parallel_fanout = if json_field_raw(mraw, "max_parallel_fanout").is_some() {
-            json_u64(mraw, "max_parallel_fanout", cur.max_parallel_fanout.to_u64()).to_u32()
+            clamp_u32(json_u64(mraw, "max_parallel_fanout", cur.max_parallel_fanout.to_u64()))
         } else {
             cur.max_parallel_fanout
         }
@@ -401,6 +827,11 @@ pub fn platform_apply_policy(mut c: Coordinator, args: str) {
         } else {
             cur.require_human_approval_classes
         }
+        let allowed_apps = if json_field_raw(mraw, "allowed_apps").is_some() {
+            json_str_array(mraw, "allowed_apps")
+        } else {
+            cur.allowed_apps
+        }
         c.platform.manifest = psy_domain.CapabilityManifest {
             manifest_id,
             allowed_origins,
@@ -410,6 +841,7 @@ pub fn platform_apply_policy(mut c: Coordinator, args: str) {
             max_parallel_fanout,
             allow_tainted_privileged_sink: allow_tainted,
             require_human_approval_classes: req_human,
+            allowed_apps,
         }
     }
 }
@@ -452,9 +884,28 @@ pub fn handle_fleet_platform_action(
         let res = psy_domain.provision_seat(mut c.platform.seat_fabric, sid, prov, disp, cdp_u, guest_u)
         return .Some(match res {
             .Ok(seat) => {
+                let prov_cfg = match prov {
+                    .BwrapOverlay => {
+                        let base_d = json_str(args, "base_dir", psy_storage.join_path(c.state_dir, "seats/base"))
+                        let upper_d = json_str(args, "upper_dir", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/upper"))
+                        let work_d = json_str(args, "work_dir", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/work"))
+                        let isolate_net = json_bool(args, "isolate_net", true)
+                        psy_domain.build_bwrap_overlay_json(seat.seat_id, base_d, upper_d, work_d, disp, isolate_net)
+                    },
+                    .CloudHypervisor => {
+                        let snap_url = json_str(args, "snapshot_url", "file://${psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/snapshot")}")
+                        "{\"provider\":\"cloud_hypervisor\",\"snapshot\":${psy_domain.build_cloud_hypervisor_snapshot_json(snap_url)},\"restore\":${psy_domain.build_cloud_hypervisor_restore_json(snap_url)}}"
+                    },
+                    .MicroVm => {
+                        let vm_state = json_str(args, "snapshot_path", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/vm.state"))
+                        let vm_mem = json_str(args, "mem_file_path", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/vm.mem"))
+                        "{\"provider\":\"micro_vm\",\"snapshot\":${psy_domain.build_firecracker_snapshot_json(vm_state, vm_mem, true)}}"
+                    },
+                    _ => "null",
+                }
                 let rec = platform_record_receipt(mut c, "operator", "seat_provision", "provision ${seat.seat_id}", "none", "ready:${seat.seat_id}", true)
                 emit_event(mut c, "seat_provision", .None, encode_seat_json(seat))
-                .Ok("{\"ok\":true,\"action\":\"seat_provision\",\"seat\":${encode_seat_json(seat)},\"receipt_hash\":\"${rec.receipt_hash}\"}")
+                .Ok("{\"ok\":true,\"action\":\"seat_provision\",\"seat\":${encode_seat_json(seat)},\"provider_config\":$prov_cfg,\"receipt_hash\":\"${rec.receipt_hash}\"}")
             },
             .Err(e) => .Err(psy_types.PsyError.invalid(e)),
         })
@@ -555,7 +1006,7 @@ pub fn handle_fleet_platform_action(
             let orig = json_str(args, "origin", "")
             let trust = parse_trust_level(json_str(args, "input_trust", "trusted_local"))
             let fo_opt: Option<u32> = if json_field_raw(args, "parallel_fanout").is_some() {
-                .Some(json_u64(args, "parallel_fanout", 1u64).to_u32())
+                .Some(clamp_u32(json_u64(args, "parallel_fanout", 1u64)))
             } else {
                 .None
             }
@@ -614,10 +1065,11 @@ pub fn handle_fleet_platform_action(
         let op = psy_domain.ascii_lower(json_str(args, "op", "join"))
         let platform_name = json_str(args, "platform", "linux")
         let pipe_name = psy_domain.ascii_lower(json_str(args, "av_pipe", "host"))
+        let pw_avail = json_bool(args, "pipewire_available", false)
         let probe = if pipe_name == "webrtc_browser" {
             psy_domain.webrtc_browser_av_probe()
         } else if pipe_name == "pipewire" || pipe_name == "pipewire_userspace" {
-            psy_domain.pipewire_userspace_av_probe(false)
+            psy_domain.pipewire_userspace_av_probe(pw_avail)
         } else {
             psy_domain.unavailable_host_av_pipe(platform_name)
         }
@@ -651,7 +1103,7 @@ pub fn handle_trace_platform_action(
             let orig = json_str(args, "origin", "")
             let trust = parse_trust_level(json_str(args, "input_trust", "untrusted_web"))
             let fo_opt: Option<u32> = if json_field_raw(args, "parallel_fanout").is_some() {
-                .Some(json_u64(args, "parallel_fanout", 1u64).to_u32())
+                .Some(clamp_u32(json_u64(args, "parallel_fanout", 1u64)))
             } else {
                 .None
             }
@@ -676,10 +1128,13 @@ pub fn handle_trace_platform_action(
         if json_str_opt(args, "path") is .Some(raw_path) {
             let p = raw_path.trim()
             if !p.is_empty() {
-                if (try psy_storage.atomic_write_text(p, bundle)) is .Err(e) {
+                let safe_p = confine_artifact_path(c.state_dir, p) catch {
+                    e => return .Some(.Err(e)),
+                }
+                if (try psy_storage.atomic_write_text(safe_p, bundle)) is .Err(e) {
                     return .Some(.Err(e))
                 }
-                return .Some(.Ok("{\"ok\":true,\"action\":\"export_proof\",\"exported\":true,\"path\":\"${psy_domain.escape_json_str(p)}\",\"proof\":$payload}"))
+                return .Some(.Ok("{\"ok\":true,\"action\":\"export_proof\",\"exported\":true,\"path\":\"${psy_domain.escape_json_str(safe_p)}\",\"proof\":$payload}"))
             }
         }
         return .Some(.Ok(bundle))
@@ -720,6 +1175,13 @@ pub fn handle_trace_platform_action(
         return .Some(match filtered {
             .Some(kept) => {
                 let enc = std.json.encode(kept)
+                if c.platform.shadow_events.len() >= MAX_SHADOW_EVENTS {
+                    let trimmed: Vec<psy_domain.ShadowEvent> = []
+                    for i in 1..c.platform.shadow_events.len() {
+                        trimmed.push(cp_clone_shadow_event(c.platform.shadow_events[i]))
+                    }
+                    c.platform.shadow_events = trimmed
+                }
                 c.platform.shadow_events.push(kept)
                 .Ok("{\"ok\":true,\"action\":\"shadow_event\",\"accepted\":true,\"event_count\":${c.platform.shadow_events.len()},\"event\":$enc}")
             },
@@ -759,6 +1221,13 @@ pub fn handle_trace_platform_action(
         }
         let fmt = json_str(args, "format", "sft")
         let entry_json = psy_domain.format_dagger_jsonl(entry, fmt)
+        if c.platform.dagger_entries.len() >= MAX_DAGGER_ENTRIES {
+            let trimmed: Vec<psy_domain.DaggerEntry> = []
+            for i in 1..c.platform.dagger_entries.len() {
+                trimmed.push(cp_clone_dagger_entry(c.platform.dagger_entries[i]))
+            }
+            c.platform.dagger_entries = trimmed
+        }
         c.platform.dagger_entries.push(entry)
         return .Some(.Ok("{\"ok\":true,\"action\":\"dagger_record\",\"count\":${c.platform.dagger_entries.len()},\"entry\":$entry_json}"))
     }
@@ -814,33 +1283,53 @@ pub fn platform_set_room_human_bubble(
     radius: f64,
     active: bool,
 ) -> str {
+    let hid = human_id.trim()
+    if hid.is_empty() {
+        return "{\"ok\":false,\"error\":\"human_id must be non-empty\"}"
+    }
     let ridx = ensure_room_idx(mut c, room_id, room_id)
-    let hid = if human_id.trim().is_empty() { "human-1" } else { human_id.trim() }
     let dname = if display_name.trim().is_empty() { hid.clone() } else { display_name.trim() }
     let col = if color.trim().is_empty() { "#1d4ed8" } else { color.trim() }
-    let role = psy_domain.parse_human_role(role_raw)
-    let bubble = psy_domain.RoomHumanBubble {
-        human_id: hid.clone(),
-        display_name: dname,
-        color: col,
-        x,
-        y,
-        radius,
-        active,
-        role,
-    }
+    let cx = cp_finite_or_zero(x)
+    let cy = cp_finite_or_zero(y)
+    let cr_raw = cp_finite_or_zero(radius)
+    let cr = if cr_raw < 0.0 { 0.0 } else { cr_raw }
     let found = false
     for i in 0..c.platform.rooms[ridx].bubbles.len() {
         if c.platform.rooms[ridx].bubbles[i].human_id == hid {
-            c.platform.rooms[ridx].bubbles[i] = bubble.clone()
+            // NEVER overwrite or escalate an existing participant's stored role.
+            let existing_role = c.platform.rooms[ridx].bubbles[i].role
+            c.platform.rooms[ridx].bubbles[i] = psy_domain.RoomHumanBubble {
+                human_id: hid.clone(),
+                display_name: dname.clone(),
+                color: col.clone(),
+                x: cx,
+                y: cy,
+                radius: cr,
+                active,
+                role: existing_role,
+            }
             found = true
             break
         }
     }
     if !found {
-        c.platform.rooms[ridx].bubbles.push(bubble)
+        if c.platform.rooms[ridx].bubbles.len() >= MAX_ROOM_BUBBLES {
+            return "{\"ok\":false,\"error\":\"room participant limit reached\"}"
+        }
+        let role = psy_domain.parse_human_role(role_raw)
+        c.platform.rooms[ridx].bubbles.push(psy_domain.RoomHumanBubble {
+            human_id: hid.clone(),
+            display_name: dname.clone(),
+            color: col.clone(),
+            x: cx,
+            y: cy,
+            radius: cr,
+            active,
+            role,
+        })
     }
-    let (dx, dy) = psy_domain.deflect_point_multi_bubble(x, y, c.platform.rooms[ridx].bubbles.view_of())
+    let (dx, dy) = psy_domain.deflect_point_multi_bubble(cx, cy, c.platform.rooms[ridx].bubbles.view_of())
     "{\"ok\":true,\"room\":${encode_room_json(c.platform.rooms[ridx])},\"deflected_origin\":{\"x\":$dx,\"y\":$dy}}"
 }
 
@@ -869,7 +1358,14 @@ pub fn platform_room_thread_post(
         cursor_id,
         psy_storage.wall_timestamp_ms(),
     )
-    let msg_json = std.json.encode(msg)
+    let msg_json = encode_spatial_message_json(msg)
+    if c.platform.rooms[ridx].thread.len() >= MAX_ROOM_MESSAGES {
+        let kept: Vec<psy_domain.SpatialMessage> = []
+        for i in 1..c.platform.rooms[ridx].thread.len() {
+            kept.push(cp_clone_spatial_msg(c.platform.rooms[ridx].thread[i]))
+        }
+        c.platform.rooms[ridx].thread = kept
+    }
     c.platform.rooms[ridx].thread.push(msg)
     "{\"ok\":true,\"room_id\":\"${psy_domain.escape_json_str(c.platform.rooms[ridx].room_id)}\",\"message\":$msg_json,\"thread_count\":${c.platform.rooms[ridx].thread.len()}}"
 }
@@ -883,6 +1379,7 @@ pub fn platform_room_takeover(
     op: str,
     ttl_ms: i64,
 ) -> Result<str, psy_types.PsyError> needs { std.sys.Clock } {
+    let _ = role_raw
     let ridx = match find_room_idx(c, room_id) {
         .Some(i) => i,
         .None => return .Err(psy_types.PsyError.not_found("unknown room: '${room_id.trim()}'")),
@@ -896,28 +1393,105 @@ pub fn platform_room_takeover(
         }
     }
     let cur = match tidx {
-        .Some(i) => c.platform.rooms[ridx].takeovers[i].clone(),
+        .Some(i) => {
+            let t = c.platform.rooms[ridx].takeovers[i]
+            psy_domain.TakeoverState {
+                cursor_id: t.cursor_id.clone(),
+                holder_id: t.holder_id.clone(),
+                expires_at_ms: t.expires_at_ms,
+                active: t.active,
+            }
+        },
         .None => psy_domain.TakeoverState { cursor_id: cid.clone() },
     }
     let now_ms = psy_storage.wall_timestamp_ms()
     let mode = psy_domain.ascii_lower(op.trim())
     let next = if mode == "hand_back" || mode == "release" {
+        let reg_role = match find_registered_room_role(c.platform.rooms[ridx], human_id) {
+            .Some(r) => r,
+            .None => return .Err(psy_types.PsyError.permission("rbac_denied: unregistered human_id '${human_id.trim()}'")),
+        }
+        if reg_role == .Observer {
+            return .Err(psy_types.PsyError.permission("rbac_denied: observer role cannot release cursor '$cid'"))
+        }
         psy_domain.hand_back_takeover(cur, human_id, now_ms) catch {
             e => return .Err(e),
         }
     } else {
-        let role = resolve_room_role(c.platform.rooms[ridx], human_id, role_raw)
-        psy_domain.request_takeover(cur, human_id, role, now_ms, ttl_ms) catch {
+        if ttl_ms <= 0i64 || ttl_ms > MAX_TAKEOVER_TTL_MS {
+            return .Err(psy_types.PsyError.invalid("takeover ttl_ms must be between 1 and ${MAX_TAKEOVER_TTL_MS}"))
+        }
+        let reg_role = match find_registered_room_role(c.platform.rooms[ridx], human_id) {
+            .Some(r) => r,
+            .None => return .Err(psy_types.PsyError.permission("rbac_denied: unregistered human_id '${human_id.trim()}'")),
+        }
+        psy_domain.request_takeover(cur, human_id, reg_role, now_ms, ttl_ms) catch {
             e => return .Err(e),
         }
     }
     let next_json = std.json.encode(next)
     match tidx {
         .Some(i) => { c.platform.rooms[ridx].takeovers[i] = next },
-        .None => { c.platform.rooms[ridx].takeovers.push(next) },
+        .None => {
+            if c.platform.rooms[ridx].takeovers.len() >= MAX_ROOM_TAKEOVERS {
+                return .Err(psy_types.PsyError.invalid("room takeover limit reached"))
+            }
+            c.platform.rooms[ridx].takeovers.push(next)
+        },
     }
     let rec = platform_record_receipt(mut c, human_id, "room_takeover", "$mode:$cid", cid, next_json, true)
     .Ok("{\"ok\":true,\"room_id\":\"${psy_domain.escape_json_str(c.platform.rooms[ridx].room_id)}\",\"takeover\":$next_json,\"receipt_hash\":\"${rec.receipt_hash}\"}")
+}
+
+/// Explicitly create a pending multi-sig escalation in a room (`action == "create"`).
+pub fn platform_room_create_escalation(
+    mut c: Coordinator,
+    room_id: str,
+    esc_id: str,
+    human_id: str,
+    summary: str,
+    required_k: u64,
+) -> Result<str, psy_types.PsyError> {
+    let ridx = match find_room_idx(c, room_id) {
+        .Some(i) => i,
+        .None => return .Err(psy_types.PsyError.not_found("unknown room: '${room_id.trim()}'")),
+    }
+    let reg_role = match find_registered_room_role(c.platform.rooms[ridx], human_id) {
+        .Some(r) => r,
+        .None => return .Err(psy_types.PsyError.permission("rbac_denied: unregistered human_id '${human_id.trim()}'")),
+    }
+    if reg_role == .Observer {
+        return .Err(psy_types.PsyError.permission("rbac_denied: observer role cannot create escalation"))
+    }
+    if required_k < 1u64 {
+        return .Err(psy_types.PsyError.invalid("required_k must be >= 1"))
+    }
+    if c.platform.rooms[ridx].escalations.len() >= MAX_ROOM_ESCALATIONS {
+        return .Err(psy_types.PsyError.invalid("room escalation limit reached"))
+    }
+    let eid = if esc_id.trim().is_empty() {
+        let gen = "esc-${c.platform.next_esc_seq}"
+        c.platform.next_esc_seq = c.platform.next_esc_seq + 1u64
+        gen
+    } else {
+        esc_id.trim()
+    }
+    for i in 0..c.platform.rooms[ridx].escalations.len() {
+        if c.platform.rooms[ridx].escalations[i].esc_id == eid {
+            return .Err(psy_types.PsyError.invalid("duplicate escalation: '$eid'"))
+        }
+    }
+    let esc = psy_domain.MultiSigEscalation {
+        esc_id: eid.clone(),
+        summary: psy_domain.redact_sensitive_text(summary),
+        required_k,
+        approvals: [],
+        status: "pending",
+    }
+    let esc_json = std.json.encode(esc)
+    c.platform.rooms[ridx].escalations.push(esc)
+    let rec = platform_record_receipt(mut c, human_id, "room_escalation_create", "$eid:${summary}", "none", esc_json, true)
+    .Ok("{\"ok\":true,\"room_id\":\"${psy_domain.escape_json_str(c.platform.rooms[ridx].room_id)}\",\"escalation\":$esc_json,\"receipt_hash\":\"${rec.receipt_hash}\"}")
 }
 
 pub fn platform_room_approve(
@@ -929,16 +1503,22 @@ pub fn platform_room_approve(
     summary: str,
     required_k: u64,
 ) -> Result<str, psy_types.PsyError> {
+    let _ = role_raw
+    let _ = required_k
     let ridx = match find_room_idx(c, room_id) {
         .Some(i) => i,
         .None => return .Err(psy_types.PsyError.not_found("unknown room: '${room_id.trim()}'")),
     }
-    let eid = if esc_id.trim().is_empty() {
-        let gen = "esc-${c.platform.next_esc_seq}"
-        c.platform.next_esc_seq = c.platform.next_esc_seq + 1u64
-        gen
-    } else {
-        esc_id.trim()
+    let reg_role = match find_registered_room_role(c.platform.rooms[ridx], human_id) {
+        .Some(r) => r,
+        .None => return .Err(psy_types.PsyError.permission("rbac_denied: unregistered human_id '${human_id.trim()}'")),
+    }
+    if reg_role == .Observer {
+        return .Err(psy_types.PsyError.permission("rbac_denied: observer role cannot approve escalation"))
+    }
+    let eid = esc_id.trim()
+    if eid.is_empty() {
+        return .Err(psy_types.PsyError.invalid("esc_id is required to approve an escalation"))
     }
     let eidx: Option<u64> = .None
     for i in 0..c.platform.rooms[ridx].escalations.len() {
@@ -947,25 +1527,23 @@ pub fn platform_room_approve(
             break
         }
     }
-    let cur = match eidx {
-        .Some(i) => c.platform.rooms[ridx].escalations[i].clone(),
-        .None => psy_domain.MultiSigEscalation {
-            esc_id: eid.clone(),
-            summary: summary.clone(),
-            required_k: if required_k == 0u64 { 2u64 } else { required_k },
-            approvals: [],
-            status: "pending",
-        },
+    let found_idx = match eidx {
+        .Some(i) => i,
+        .None => return .Err(psy_types.PsyError.not_found("unknown escalation: '$eid'")),
     }
-    let role = resolve_room_role(c.platform.rooms[ridx], human_id, role_raw)
-    let next = psy_domain.approve_multisig(cur, human_id, role) catch {
+    let fe = c.platform.rooms[ridx].escalations[found_idx]
+    let cur = psy_domain.MultiSigEscalation {
+        esc_id: fe.esc_id.clone(),
+        summary: fe.summary.clone(),
+        required_k: fe.required_k,
+        approvals: cp_clone_str_vec(fe.approvals),
+        status: fe.status.clone(),
+    }
+    let next = psy_domain.approve_multisig(cur, human_id, reg_role) catch {
         e => return .Err(e),
     }
     let next_json = std.json.encode(next)
-    match eidx {
-        .Some(i) => { c.platform.rooms[ridx].escalations[i] = next },
-        .None => { c.platform.rooms[ridx].escalations.push(next) },
-    }
+    c.platform.rooms[ridx].escalations[found_idx] = next
     let rec = platform_record_receipt(mut c, human_id, "room_approve", "$eid:$summary", "pending", next_json, true)
     .Ok("{\"ok\":true,\"room_id\":\"${psy_domain.escape_json_str(c.platform.rooms[ridx].room_id)}\",\"escalation\":$next_json,\"receipt_hash\":\"${rec.receipt_hash}\"}")
 }

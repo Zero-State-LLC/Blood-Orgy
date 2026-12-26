@@ -245,6 +245,7 @@ pub fn tool_cdp_snapshot(
     let spatial_wid = json_str(args, "window_id", "0")
 
     let mode = "offline"
+    let prev_dom_elements_json = c.last_dom_elements_json.clone()
     let elements_json = c.last_dom_elements_json.clone()
     let webmcp_json = "[]"
     let ax_text = ""
@@ -306,7 +307,13 @@ pub fn tool_cdp_snapshot(
         }
     }
 
+    let prev_dom_els = parse_dom_elements_from_json(prev_dom_elements_json)
     let dom_els = parse_dom_elements_from_json(elements_json)
+    let ax_snap_diff = psy_domain.diff_snapshots(prev_dom_els.view_of(), dom_els.view_of())
+    let ax_delta_step = ax_snap_diff.added.len() + ax_snap_diff.removed.len() + ax_snap_diff.changed.len()
+    if ax_delta_step > 0u64 || (want_spatial && dom_els.len() > 0u64) {
+        c.platform.last_ax_delta_count = c.platform.last_ax_delta_count + (if ax_delta_step > 0u64 { ax_delta_step } else { 1u64 })
+    }
     if fmt == "ax_compact" && ax_text.is_empty() {
         let sel_opt: Option<str> = if sel_filter.trim().is_empty() { .None } else { .Some(sel_filter.trim()) }
         let ax_res = psy_domain.format_ax_snapshot(dom_els.view_of(), interactive_only, compact, sel_opt, max_els, page_url, "")
@@ -628,8 +635,9 @@ pub fn tool_cdp_screenshot(
 
     if out_path_opt is .Some(p) {
         if !p.trim().is_empty() {
-            psy_storage.atomic_write_bytes(p.trim(), png_bytes.view_of())?
-            return "{\"ok\":true,\"mode\":\"$mode\",\"out_path\":\"${psy_domain.escape_json_str(p.trim())}\",\"bytes\":${png_bytes.len()},\"annotated\":$annotate,\"diff\":$diff_json}"
+            let safe_p = confine_artifact_path(c.state_dir, p.trim())?
+            psy_storage.atomic_write_bytes(safe_p, png_bytes.view_of())?
+            return "{\"ok\":true,\"mode\":\"$mode\",\"out_path\":\"${psy_domain.escape_json_str(safe_p)}\",\"bytes\":${png_bytes.len()},\"annotated\":$annotate,\"diff\":$diff_json}"
         }
     }
     let b64 = std.enc.base64_str(png_bytes.view_of(), .Standard)
@@ -967,6 +975,13 @@ pub fn tool_cdp_network_mock(
         let content_type = json_str(args, "content_type", "application/json")
         let delay_ms = json_u64(args, "delay_ms", 0u64)
         let rule = "{\"url_pattern\":\"${psy_domain.escape_json_str(pat)}\",\"status\":$status,\"content_type\":\"${psy_domain.escape_json_str(content_type)}\",\"delay_ms\":$delay_ms}"
+        if c.network_mocks_json.len() >= 128u64 {
+            let kept: Vec<str> = []
+            for mi in 1..c.network_mocks_json.len() {
+                kept.push(c.network_mocks_json[mi].clone())
+            }
+            c.network_mocks_json = kept
+        }
         c.network_mocks_json.push(rule.clone())
         if ensure_cdp_connected(mut c) {
             let sess_opt = std.mem.replace(mut c.cdp_session, .None)
@@ -1410,7 +1425,25 @@ pub fn tool_cdp_windows(
         let isolated = json_bool(args, "isolated", false)
         let bind_cursors = json_bool(args, "bind_cursors", false)
         let cdp_url_opt: Option<str> = match json_str_opt(args, "cdp_url") {
-            .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u) },
+            .Some(u) => {
+                let trimmed_cdp = u.trim()
+                if trimmed_cdp.is_empty() {
+                    c.cdp_url.clone()
+                } else {
+                    let cdp_scheme = psy_domain.extract_url_scheme(trimmed_cdp)
+                    if cdp_scheme != "http" && cdp_scheme != "https" {
+                        fail psy_types.PsyError.permission("cdp_url must use http or https scheme")
+                    }
+                    if psy_domain.has_url_userinfo(trimmed_cdp) || trimmed_cdp.contains("\\") {
+                        fail psy_types.PsyError.permission("cdp_url must not contain userinfo or backslash")
+                    }
+                    let cdp_host = psy_domain.extract_url_host(trimmed_cdp)
+                    if cdp_host.is_empty() || !psy_domain.is_local_host(cdp_host) {
+                        psy_domain.enforce_url_policy(trimmed_cdp, c.policy)?
+                    }
+                    Option.Some(trimmed_cdp)
+                }
+            },
             .None => c.cdp_url.clone(),
         }
         let rects = psy_domain.compute_window_layout(layout, count, sw, sh, 8.0)
@@ -1420,12 +1453,17 @@ pub fn tool_cdp_windows(
             let u = if i < raw_urls.len() {
                 let raw_u = raw_urls[i].trim()
                 if raw_u.len() >= 2 && raw_u.starts_with("\"") && raw_u.ends_with("\"") {
-                    raw_u[1..(raw_u.len() - 1)].clone()
+                    std.json.decode<str>(raw_u) catch {
+                        std.json.Bad { .. } => fail psy_types.PsyError.invalid("invalid URL entry in cdp_windows urls array"),
+                    }
                 } else {
                     "about:blank"
                 }
             } else {
                 "about:blank"
+            }
+            if u != "about:blank" && !u.trim().is_empty() {
+                psy_domain.enforce_url_policy(u, c.policy)?
             }
             let rect = if i < rects.len() {
                 rects[i]

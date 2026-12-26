@@ -183,9 +183,12 @@ pub struct TakeoverState {
     pub active: bool = false,
 }
 
+pub const MAX_TAKEOVER_TTL_MS: i64 = 300_000i64
+pub const MAX_INBOX_ITEMS: u64 = 500u64
+
 /// Request or renew a cursor takeover lease.
-/// Rejects `.Observer`, empty `human_id`, non-positive `ttl_ms`, and attempts to steal
-/// an active unexpired lease held by another human. Allows takeover after expiry.
+/// Rejects `.Observer`, empty `human_id`, non-positive or excessive `ttl_ms` (> 300_000),
+/// and attempts to steal an active unexpired lease held by another human. Allows takeover after expiry.
 pub fn request_takeover(
     state: TakeoverState,
     human_id: str,
@@ -194,17 +197,17 @@ pub fn request_takeover(
     ttl_ms: i64,
 ) -> TakeoverState fails { psy_types.PsyError } {
     if role == .Observer {
-        fail psy_types.PsyError.permission("observer role cannot take over cursor '${state.cursor_id}'")
+        fail psy_types.PsyError.permission("rbac_denied: observer role cannot take over cursor '${state.cursor_id}'")
     }
     let hid = human_id.trim()
     if hid.is_empty() {
         fail psy_types.PsyError.invalid("human_id must be non-empty for takeover")
     }
-    if ttl_ms <= 0 {
-        fail psy_types.PsyError.invalid("takeover ttl_ms must be positive")
+    if ttl_ms <= 0i64 || ttl_ms > MAX_TAKEOVER_TTL_MS {
+        fail psy_types.PsyError.invalid("takeover ttl_ms must be between 1 and ${MAX_TAKEOVER_TTL_MS}")
     }
     if state.active && now_ms < state.expires_at_ms && state.holder_id != hid {
-        fail psy_types.PsyError.lease("cursor '${state.cursor_id}' takeover lease is held by '${state.holder_id}' until ${state.expires_at_ms}")
+        fail psy_types.PsyError.lease("lease_conflict: cursor '${state.cursor_id}' takeover lease is held by '${state.holder_id}' until ${state.expires_at_ms}")
     }
     TakeoverState {
         cursor_id: state.cursor_id.clone(),
@@ -276,7 +279,7 @@ pub fn approve_multisig(
     role: HumanRole,
 ) -> MultiSigEscalation fails { psy_types.PsyError } {
     if role == .Observer {
-        fail psy_types.PsyError.permission("observer role cannot approve escalation '${esc.esc_id}'")
+        fail psy_types.PsyError.permission("rbac_denied: observer role cannot approve escalation '${esc.esc_id}'")
     }
     let hid = human_id.trim()
     if hid.is_empty() {
@@ -329,13 +332,21 @@ pub fn make_spatial_message(
     cursor_id: str,
     ts_ms: i64,
 ) -> SpatialMessage {
+    let clean_x: Option<f64> = match x {
+        .Some(v) => .Some(finite_or_zero(v)),
+        .None => .None,
+    }
+    let clean_y: Option<f64> = match y {
+        .Some(v) => .Some(finite_or_zero(v)),
+        .None => .None,
+    }
     SpatialMessage {
         msg_id: msg_id.trim(),
         author_id: author_id.trim(),
         author_kind: ascii_lower(author_kind.trim()),
         text: redact_sensitive_text(text),
-        x,
-        y,
+        x: clean_x,
+        y: clean_y,
         ref_id: ref_id.trim(),
         cursor_id: cursor_id.trim(),
         ts_ms,
@@ -462,7 +473,7 @@ pub fn assign_colleague_task(
     }
 }
 
-/// Append a secret-redacted item to a Colleague's async inbox.
+/// Append a secret-redacted item to a Colleague's async inbox (bounded to `MAX_INBOX_ITEMS`).
 /// Escalation or question items transition `.Idle` / `.Working` to `.WaitingHuman`.
 pub fn post_colleague_inbox(
     seat: ColleagueSeat,
@@ -472,14 +483,31 @@ pub fn post_colleague_inbox(
     now_ms: i64,
 ) -> ColleagueSeat {
     let norm_kind = ascii_lower(kind.trim())
-    let next_inbox = clone_inbox(seat.inbox.view_of())
-    next_inbox.push(ColleagueInboxItem {
+    let raw_inbox = clone_inbox(seat.inbox.view_of())
+    raw_inbox.push(ColleagueInboxItem {
         item_id: item_id.trim(),
         kind: norm_kind.clone(),
         summary: redact_sensitive_text(summary),
         created_at_ms: now_ms,
         resolved: false,
     })
+    let next_inbox: Vec<ColleagueInboxItem> = if raw_inbox.len() > MAX_INBOX_ITEMS {
+        let kept: Vec<ColleagueInboxItem> = []
+        let start = raw_inbox.len() - MAX_INBOX_ITEMS
+        for i in start..raw_inbox.len() {
+            let item = raw_inbox[i]
+            kept.push(ColleagueInboxItem {
+                item_id: item.item_id.clone(),
+                kind: item.kind.clone(),
+                summary: item.summary.clone(),
+                created_at_ms: item.created_at_ms,
+                resolved: item.resolved,
+            })
+        }
+        kept
+    } else {
+        raw_inbox
+    }
     let needs_human = norm_kind == "escalation" || norm_kind == "question"
     let next_status = if needs_human && seat.status != .Caged && seat.status != .InCall {
         ColleagueStatus.WaitingHuman
@@ -501,8 +529,9 @@ pub fn post_colleague_inbox(
     }
 }
 
-/// Mark a Colleague inbox item resolved. When no unresolved items remain and
-/// status was `.WaitingHuman`, transition back to `.Working` (if tasked) or `.Idle`.
+/// Mark a Colleague inbox item resolved. When no unresolved blocking items
+/// (`"escalation"` or `"question"`) remain and status was `.WaitingHuman`,
+/// transition back to `.Working` (if tasked) or `.Idle`.
 pub fn resolve_colleague_inbox(
     seat: ColleagueSeat,
     item_id: str,
@@ -510,12 +539,13 @@ pub fn resolve_colleague_inbox(
 ) -> ColleagueSeat {
     let target = item_id.trim()
     let updated_inbox: Vec<ColleagueInboxItem> = Vec.with_capacity<ColleagueInboxItem>(seat.inbox.len())
-    let unresolved_count: u64 = 0u64
+    let blocking_count: u64 = 0u64
     for i in 0..seat.inbox.len() {
         let item = seat.inbox[i]
         let is_resolved = item.resolved || item.item_id == target
-        if !is_resolved {
-            unresolved_count += 1u64
+        let is_blocking = item.kind == "escalation" || item.kind == "question"
+        if !is_resolved && is_blocking {
+            blocking_count += 1u64
         }
         updated_inbox.push(ColleagueInboxItem {
             item_id: item.item_id.clone(),
@@ -525,7 +555,7 @@ pub fn resolve_colleague_inbox(
             resolved: is_resolved,
         })
     }
-    let next_status = if seat.status == .WaitingHuman && unresolved_count == 0u64 {
+    let next_status = if seat.status == .WaitingHuman && blocking_count == 0u64 {
         if seat.current_task.is_empty() { ColleagueStatus.Idle } else { ColleagueStatus.Working }
     } else {
         seat.status

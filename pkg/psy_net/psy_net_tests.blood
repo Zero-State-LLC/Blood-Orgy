@@ -92,6 +92,25 @@ test "parse_http_request handles GET, POST Content-Length, case-insensitive head
         psy_types.PsyError { .. } => true,
     }
     assert bad
+
+    // Request smuggling vectors MUST fail with malformed error.
+    let dup_cl = try {
+        let _ = parse_http_request(std.bytes.of_str("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\na").view_of())?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    let te_and_cl = try {
+        let _ = parse_http_request(std.bytes.of_str("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n0\r\n\r\n").view_of())?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    let bad_te = try {
+        let _ = parse_http_request(std.bytes.of_str("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: gzip\r\n\r\n").view_of())?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    let ws_hname = try {
+        let _ = parse_http_request(std.bytes.of_str("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length : 1\r\n\r\na").view_of())?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert dup_cl && te_and_cl && bad_te && ws_hname
 }
 
 test "decode_chunked_body decodes multi-chunk HTTP/1.1 payload" {
@@ -100,6 +119,13 @@ test "decode_chunked_body decodes multi-chunk HTTP/1.1 payload" {
         _ => { assert false; return }
     }
     assert bytes_to_str_lossy(out.view_of()) == "hello world"
+
+    // Crafted hex chunk_len near u64::MAX must fail cleanly without overflow wraparound.
+    let overflow_chunk = try {
+        let _ = decode_chunked_body(std.bytes.of_str("ffffffffffffffff\r\nx\r\n0\r\n\r\n").view_of())?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert overflow_chunk
 }
 
 test "check_bearer_auth enforces constant-time header match and rejects query tokens" {
@@ -181,6 +207,51 @@ test "check_origin_allowed allows loopback by default and honors explicit allowl
     assert !check_origin_allowed(bypass_localhost_sub, ["http://localhost"])
     let bypass_path = HttpRequest { method: "GET", target: "/", path: "/", query: "", headers: [HttpHeader { name: "Origin", value: "http://localhost:8080/path" }], body: [] }
     assert !check_origin_allowed(bypass_path, [])
+    let origin_null = HttpRequest { method: "GET", target: "/", path: "/", query: "", headers: [HttpHeader { name: "Origin", value: "null" }], body: [] }
+    let origin_empty = HttpRequest { method: "GET", target: "/", path: "/", query: "", headers: [HttpHeader { name: "Origin", value: "" }], body: [] }
+    let origin_crlf = HttpRequest { method: "GET", target: "/", path: "/", query: "", headers: [HttpHeader { name: "Origin", value: "http://localhost\r\nX-Evil: 1" }], body: [] }
+    assert !check_origin_allowed(origin_null, [])
+    assert !check_origin_allowed(origin_empty, [])
+    assert !check_origin_allowed(origin_crlf, [])
+    assert !check_origin_allowed(origin_null, ["https://evil.com"])
+}
+
+priv fn mk_host_req(h: str) -> HttpRequest {
+    HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [HttpHeader { name: "Host", value: h.clone() }], body: [],
+    }
+}
+
+test "check_host_allowed enforces loopback plus bind_host and rejects malformed hosts" {
+    let no_host = HttpRequest { method: "GET", target: "/", path: "/", query: "", headers: [], body: [] }
+    let dup_host = HttpRequest {
+        method: "GET", target: "/", path: "/", query: "",
+        headers: [
+            HttpHeader { name: "Host", value: "127.0.0.1" },
+            HttpHeader { name: "Host", value: "evil.com" },
+        ],
+        body: [],
+    }
+    assert check_host_allowed(mk_host_req("127.0.0.1:8790"), "127.0.0.1")
+    assert check_host_allowed(mk_host_req("localhost:8790"), "127.0.0.1")
+    assert check_host_allowed(mk_host_req("[::1]:8790"), "127.0.0.1")
+    assert check_host_allowed(mk_host_req("127.0.0.42:8790"), "127.0.0.1")
+    assert check_host_allowed(mk_host_req("worker.internal:8790"), "worker.internal")
+    assert !check_host_allowed(no_host, "127.0.0.1")
+    assert !check_host_allowed(dup_host, "127.0.0.1")
+    assert !check_host_allowed(mk_host_req("evil.com"), "127.0.0.1")
+    assert !check_host_allowed(mk_host_req("192.168.1.10:8790"), "127.0.0.1")
+    assert !check_host_allowed(mk_host_req("127.0.0.1@evil.com"), "127.0.0.1")
+    assert !check_host_allowed(mk_host_req("127.0.0.1:99999"), "127.0.0.1")
+    assert !check_host_allowed(mk_host_req("localhost\r\nX-Injected: 1"), "127.0.0.1")
+}
+
+test "validate_http_header rejects CRLF and control bytes" {
+    let bad_val = try { validate_http_header("X-Test", "ok\r\nInjected: 1")?; false } catch { psy_types.PsyError { .. } => true }
+    let bad_name = try { validate_http_header("X-Bad\nName", "ok")?; false } catch { psy_types.PsyError { .. } => true }
+    let bad_space = try { validate_http_header("X Bad", "ok")?; false } catch { psy_types.PsyError { .. } => true }
+    assert bad_val && bad_name && bad_space
 }
 
 test "static file path-traversal guard rejects unsafe paths" {
@@ -257,6 +328,17 @@ test "RFC 6455 frame encode/decode round-trip (short, 16-bit extended, masked/un
         psy_types.PsyError { .. } => true,
     }
     assert msb_err
+
+    // Reserved RSV bit, reserved opcode, fragmented ping, and oversized control frame must fail.
+    let bad_rsv: [u8; 2] = [0xC1u8, 0x00u8]
+    let bad_op: [u8; 2] = [0x83u8, 0x00u8]
+    let frag_ping: [u8; 2] = [0x09u8, 0x00u8]
+    let big_ping: [u8; 4] = [0x89u8, 0x7Eu8, 0x00u8, 0x7Eu8]
+    let rsv_err = try { let _ = decode_ws_frame_header(bad_rsv, 1024)?; false } catch { psy_types.PsyError { .. } => true }
+    let op_err = try { let _ = decode_ws_frame_header(bad_op, 1024)?; false } catch { psy_types.PsyError { .. } => true }
+    let fping_err = try { let _ = decode_ws_frame_header(frag_ping, 1024)?; false } catch { psy_types.PsyError { .. } => true }
+    let bping_err = try { let _ = decode_ws_frame_header(big_ping, 1024)?; false } catch { psy_types.PsyError { .. } => true }
+    assert rsv_err && op_err && fping_err && bping_err
 }
 
 fn serve_one_health(listener: std.os.Fd) -> bool needs { std.sys.Net } {

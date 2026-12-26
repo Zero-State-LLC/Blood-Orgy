@@ -503,13 +503,13 @@ pub fn tool_cursor_type(
     "{\"ok\":${mr.ok},\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"typed_chars\":${text.len()},\"redacted\":true,\"mode\":\"$mode\",\"check\":$expect_json}"
 }
 
-priv fn desktop_store_dir(item: str) -> str needs { std.sys.Env } {
+priv fn desktop_store_dir(item: str, state_dir: str) -> str needs { std.sys.Fs } fails { psy_types.PsyError } {
     if json_str_opt(item, "store_dir") is .Some(sd) {
         if !sd.trim().is_empty() {
-            return sd.trim()
+            return confine_artifact_path(state_dir, sd.trim())?
         }
     }
-    psy_storage.join_path(psy_storage.default_state_dir(), "desktop")
+    confine_artifact_path(state_dir, psy_storage.join_path(state_dir, "desktop"))?
 }
 
 priv fn scan_desktop_folder_fs(root: str) -> Vec<psy_domain.DesktopSortItem> needs { std.sys.Fs } fails { psy_types.PsyError } {
@@ -549,9 +549,10 @@ priv fn scan_desktop_folder_fs(root: str) -> Vec<psy_domain.DesktopSortItem> nee
 
 priv fn handle_desktop_sort_action(
     item: str,
+    state_dir: str,
 ) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let mode = psy_domain.ascii_lower(json_str(item, "mode", json_str(item, "op", "scan")))
-    let store = desktop_store_dir(item)
+    let store = desktop_store_dir(item, state_dir)?
     let plans_dir = psy_storage.join_path(store, "plans")
     let journal_dir = psy_storage.join_path(store, "journal")
 
@@ -605,12 +606,13 @@ priv fn handle_desktop_sort_action(
         if plan_id.trim().is_empty() {
             fail psy_types.PsyError.invalid("desktop_sort apply requires 'plan_id'")
         }
-        let ppath = psy_storage.join_path(plans_dir, "${plan_id.trim()}.json")
+        let safe_plan_id = psy_storage.sanitize_slug(plan_id.trim())?
+        let ppath = confine_artifact_path(plans_dir, "${safe_plan_id}.json")?
         let raw_plan = std.sys.Fs.read_text(ppath) catch {
-            _ => fail psy_types.PsyError.not_found("No plan '${plan_id.trim()}'. Make one first with mode 'plan'.")
+            _ => fail psy_types.PsyError.not_found("No plan '${safe_plan_id}'. Make one first with mode 'plan'.")
         }
         let plan = std.json.decode<psy_domain.DesktopSortPlan>(raw_plan) catch {
-            _ => fail psy_types.PsyError.malformed("stored plan '${plan_id.trim()}' is malformed")
+            _ => fail psy_types.PsyError.malformed("stored plan '${safe_plan_id}' is malformed")
         }
         let cur_items = scan_desktop_folder_fs(plan.root)?
         psy_domain.verify_sort_plan(plan, cur_items)?
@@ -729,15 +731,16 @@ priv fn handle_desktop_sort_action(
         if chosen_id.is_empty() {
             fail psy_types.PsyError.not_found("There is no sort to undo")
         }
-        let jpath = psy_storage.join_path(journal_dir, "${chosen_id}.json")
+        let safe_chosen_id = psy_storage.sanitize_slug(chosen_id)?
+        let jpath = confine_artifact_path(journal_dir, "${safe_chosen_id}.json")?
         let raw_j = std.sys.Fs.read_text(jpath) catch {
-            _ => fail psy_types.PsyError.not_found("No sort '$chosen_id'")
+            _ => fail psy_types.PsyError.not_found("No sort '$safe_chosen_id'")
         }
         let journal = std.json.decode<psy_domain.DesktopSortJournal>(raw_j) catch {
-            _ => fail psy_types.PsyError.malformed("journal '$chosen_id' is malformed")
+            _ => fail psy_types.PsyError.malformed("journal '$safe_chosen_id' is malformed")
         }
         if journal.status == "undone" {
-            fail psy_types.PsyError.invalid("Sort '$chosen_id' was already undone")
+            fail psy_types.PsyError.invalid("Sort '$safe_chosen_id' was already undone")
         }
         let undo_moves = psy_domain.reverse_sort_journal(journal)
         let restored: u64 = 0
@@ -791,11 +794,26 @@ priv fn handle_desktop_sort_action(
         let removed: u64 = 0
         let dirs: Vec<str> = [plans_dir, journal_dir]
         for di in 0..dirs.len() {
-            let entries = std.sys.Fs.list(dirs[di]) catch {
+            let dpath = confine_artifact_path(store, dirs[di])?
+            if (try std.sys.Fs.lstat(dpath)) is .Ok(dst) {
+                if dst.kind == .Symlink || dst.kind != .Dir {
+                    fail psy_types.PsyError.permission("desktop_sort clear refuses non-directory or symlink '$dpath'")
+                }
+            }
+            let entries = std.sys.Fs.list(dpath) catch {
                 std.sys.IoError { .. } => [],
             }
             for ei in 0..entries.len() {
-                let fp = psy_storage.join_path(dirs[di], entries[ei].name)
+                let en = entries[ei].name
+                if !en.ends_with(".json") || entries[ei].kind == .Dir || entries[ei].kind == .Symlink {
+                    continue
+                }
+                let fp = confine_artifact_path(dpath, en)?
+                if (try std.sys.Fs.lstat(fp)) is .Ok(fst) {
+                    if fst.kind == .Symlink || fst.kind == .Dir {
+                        continue
+                    }
+                }
                 if (try std.sys.Fs.remove(fp)) is .Ok(_) {
                     removed = removed + 1
                 }
@@ -998,7 +1016,7 @@ pub fn tool_cursor_batch(
             } else if act == "type" || act == "type_text" {
                 tool_cursor_type(mut c, item)?
             } else if act == "desktop_sort" {
-                handle_desktop_sort_action(item)?
+                handle_desktop_sort_action(item, c.state_dir)?
             } else if act == "desktop_windows" {
                 handle_desktop_windows_action(item, c.state_dir)?
             } else if act == "webmcp_call" {
@@ -1177,7 +1195,7 @@ pub fn tool_cursor_parallel_drag(
         .Some(w) => "\"${psy_domain.escape_json_str(w)}\"",
         .None => "null",
     }
-    emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"$chosen_tier\",\"mode\":\"$honest_mode\",\"count\":${specs.len()}}")
+    emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"${psy_domain.escape_json_str(chosen_tier)}\",\"mode\":\"$honest_mode\",\"count\":${specs.len()}}")
     "{\"ok\":${mr.ok},\"tier\":\"$honest_mode\",\"execution_mode\":\"$honest_mode\",\"requested_tier\":\"${psy_domain.escape_json_str(preferred)}\",\"count\":${specs.len()},\"warning\":$warn_json,\"detail\":${mr.detail_json}}"
 }
 
@@ -1203,6 +1221,13 @@ pub fn tool_window_state(
                 let res = try s.snapshot_dom(true, 120)
                 put_cdp_session(mut c, move s)
                 if res is .Ok(dom_json) {
+                    let prev_els = parse_dom_elements_from_json(c.last_dom_elements_json)
+                    let cur_els = parse_dom_elements_from_json(dom_json)
+                    let ax_diff = psy_domain.diff_snapshots(prev_els.view_of(), cur_els.view_of())
+                    let ax_delta = ax_diff.added.len() + ax_diff.removed.len() + ax_diff.changed.len()
+                    if ax_delta > 0u64 || (want_spatial && cur_els.len() > 0u64) {
+                        c.platform.last_ax_delta_count = c.platform.last_ax_delta_count + (if ax_delta > 0u64 { ax_delta } else { 1u64 })
+                    }
                     c.last_dom_elements_json = dom_json.clone()
                     let extra_sp = if want_spatial { ",\"spatial_nodes\":${platform_spatial_nodes_json(dom_json, spatial_wid)}" } else { "" }
                     let extra_fv = if want_foveated { ",\"foveated\":${platform_foveated_plan_json(mut c, args, dom_json)}" } else { "" }

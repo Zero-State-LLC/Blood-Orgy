@@ -6,6 +6,12 @@ namespace psy_storage
 /// upstream documentation. Do not rely on this store as a replacement for an
 /// audited OS keychain or hardware-backed secret manager in high-risk contexts.
 pub const DEFAULT_PBKDF2_ITERS: u32 = 120_000u32
+pub const MIN_PBKDF2_ITERS: u32 = 10_000u32
+pub const MAX_PBKDF2_ITERS: u32 = 1_000_000u32
+pub const AUTH_SALT_LEN: u64 = 16u64
+pub const AUTH_NONCE_LEN: u64 = 12u64
+pub const AUTH_TAG_LEN: u64 = 16u64
+pub const AUTH_KDF_AEAD: str = "pbkdf2-sha256-aes256gcm"
 
 /// Compute SHA-256 digest (32 bytes) using Blood's `std.crypto.sha256`.
 /// Note: Blood's `std.crypto` is pre-alpha/unaudited per Blood upstream docs.
@@ -80,10 +86,11 @@ pub fn sha256_ctr_xor(data: [u8], enc_key: [u8], nonce: [u8]) -> Vec<u8> {
     out
 }
 
-/// Encrypted Encrypt-then-MAC envelope persisted inside `<slug>.enc.json`.
+/// Encrypted AEAD envelope (PBKDF2-HMAC-SHA256 + AES-256-GCM with bound AAD)
+/// persisted inside `<slug>.enc.json` with mode `0600`.
 @derive(std.Json)
 pub struct AuthProfileEnvelope {
-    pub kdf: str = "pbkdf2-sha256",
+    pub kdf: str = AUTH_KDF_AEAD,
     pub iters: u32 = DEFAULT_PBKDF2_ITERS,
     pub salt_b64: str,
     pub nonce_b64: str,
@@ -130,9 +137,16 @@ pub fn AuthProfileStore.new(base_dir: str) -> AuthProfileStore {
     AuthProfileStore { base_dir: base_dir.clone(), iterations: DEFAULT_PBKDF2_ITERS }
 }
 
-/// Create an `AuthProfileStore` with a custom PBKDF2 iteration count (useful for fast tests).
+/// Create an `AuthProfileStore` with a custom PBKDF2 iteration count clamped to
+/// `[MIN_PBKDF2_ITERS, MAX_PBKDF2_ITERS]`.
 pub fn AuthProfileStore.with_iterations(base_dir: str, iterations: u32) -> AuthProfileStore {
-    let it = if iterations == 0u32 { 1u32 } else { iterations }
+    let it = if iterations < MIN_PBKDF2_ITERS {
+        MIN_PBKDF2_ITERS
+    } else if iterations > MAX_PBKDF2_ITERS {
+        MAX_PBKDF2_ITERS
+    } else {
+        iterations
+    }
     AuthProfileStore { base_dir: base_dir.clone(), iterations: it }
 }
 
@@ -171,7 +185,82 @@ priv fn compute_mac_input(salt: [u8], nonce: [u8], ciphertext: [u8]) -> Vec<u8> 
     mac_data
 }
 
-/// Encrypt and atomically persist `secret_payload_json` under `<base_dir>/<slug>.enc.json`.
+priv fn build_auth_aad(kdf: str, iters: u32, origin: str, profile_name: str) -> Vec<u8> {
+    std.bytes.of_str("${kdf}|${iters}|${origin}|${profile_name}")
+}
+
+priv fn ensure_secret_dir_0700(dir: str) needs { std.sys.Fs } fails { psy_types.PsyError } {
+    if dir.len() == 0u64 {
+        return
+    }
+    let exists = std.sys.Fs.exists(dir) catch {
+        std.sys.IoError { kind, path: ep } => {
+            fail psy_types.PsyError.io("failed to stat auth profile dir '${ep}': ${kind}")
+        }
+    }
+    if exists {
+        return
+    }
+    if std.path.parent_view(dir) is .Some(parent) {
+        if parent.len() > 0u64 {
+            ensure_dir(parent.to_owned())?
+        }
+    }
+    std.sys.Fs.create_dir_mode(dir, 448u32) catch {
+        std.sys.IoError { kind, path: ep } => {
+            fail psy_types.PsyError.io("failed to create auth profile dir '${ep}': ${kind}")
+        }
+    }
+}
+
+priv fn atomic_write_json_0600<T: std.Json>(
+    path: str,
+    value: T,
+) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let encoded = std.json.encode(value)
+    let raw = std.bytes.of_str(encoded)
+    let ts = std.sys.Clock.now()
+    let nonce = random_hex(8u64)?
+    let tmp = match std.path.parent_view(path) {
+        .Some(parent) => {
+            let fname = match std.path.file_name_view(path) {
+                .Some(n) => n.to_owned(),
+                .None => "file",
+            }
+            if parent.len() == 0u64 {
+                ".${fname}.${ts}.${nonce}.tmp"
+            } else {
+                std.path.join(parent.to_owned(), ".${fname}.${ts}.${nonce}.tmp")
+            }
+        },
+        .None => ".${path}.${ts}.${nonce}.tmp",
+    }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .ReadWriteCreateNew, 384u32) catch {
+        std.sys.IoError { kind, path: ep } => {
+            fail psy_types.PsyError.io("failed to create auth profile temp file '${ep}': ${kind}")
+        }
+    }
+    let wrote_ok = try {
+        std.sys.Fs.write_all(fd, raw.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if !wrote_ok {
+        let _ = try std.sys.Fs.remove(tmp)
+        fail psy_types.PsyError.io("failed writing auth profile temp file '${tmp}'")
+    }
+    std.sys.Fs.rename(tmp, path) catch {
+        std.sys.IoError { kind, path: ep } => {
+            let _ = try std.sys.Fs.remove(tmp)
+            fail psy_types.PsyError.io("failed renaming auth profile temp file '${ep}': ${kind}")
+        }
+    }
+}
+
+/// Encrypt and atomically persist `secret_payload_json` under `<base_dir>/<slug>.enc.json`
+/// with AES-256-GCM, fixed 16-byte salt / 12-byte nonce, bound AAD, and mode `0600`.
 pub fn AuthProfileStore.save_profile(
     store: AuthProfileStore,
     name: str,
@@ -184,33 +273,45 @@ pub fn AuthProfileStore.save_profile(
     if passphrase.len() == 0u64 {
         fail psy_types.PsyError.invalid("auth profile passphrase must not be empty")
     }
+    if store.iterations < MIN_PBKDF2_ITERS || store.iterations > MAX_PBKDF2_ITERS {
+        fail psy_types.PsyError.invalid("auth profile PBKDF2 iterations must be in [${MIN_PBKDF2_ITERS}, ${MAX_PBKDF2_ITERS}]")
+    }
     let slug = sanitize_slug(name)?
-    ensure_dir(store.base_dir)?
+    ensure_secret_dir_0700(store.base_dir)?
 
-    let salt = std.sys.Random.bytes(16u64) catch {
+    let salt = std.sys.Random.bytes(AUTH_SALT_LEN) catch {
         std.os.Errno { code } => fail psy_types.PsyError.io("failed to generate salt: errno ${code}")
     }
-    let nonce = std.sys.Random.bytes(16u64) catch {
+    let nonce = std.sys.Random.bytes(AUTH_NONCE_LEN) catch {
         std.os.Errno { code } => fail psy_types.PsyError.io("failed to generate nonce: errno ${code}")
     }
     let pass_bytes = std.bytes.of_str(passphrase)
-    let derived = pbkdf2_hmac_sha256(pass_bytes.view_of(), salt.view_of(), store.iterations, 64u64)?
-    let dview = derived.view_of()
-    let enc_key = dview[0u64..32u64]
-    let mac_key = dview[32u64..64u64]
+    let key = pbkdf2_hmac_sha256(pass_bytes.view_of(), salt.view_of(), store.iterations, 32u64)?
+    let aad = build_auth_aad(AUTH_KDF_AEAD, store.iterations, origin, slug)
 
     let plain = std.bytes.of_str(secret_payload_json)
-    let ciphertext = sha256_ctr_xor(plain.view_of(), enc_key, nonce.view_of())
-    let mac_input = compute_mac_input(salt.view_of(), nonce.view_of(), ciphertext.view_of())
-    let tag = hmac_sha256(mac_key, mac_input.view_of())
+    let sealed_buf = std.bytes.Bytes.with_capacity(plain.len() + AUTH_TAG_LEN)
+    std.crypto.aes_gcm_seal(key.view_of(), nonce.view_of(), aad.view_of(), plain.view_of(), mut sealed_buf) catch {
+        std.crypto.AeadError.InvalidKeyLength => fail psy_types.PsyError.integrity("invalid AEAD key length"),
+        std.crypto.AeadError.InvalidNonceLength => fail psy_types.PsyError.integrity("invalid AEAD nonce length"),
+        std.crypto.AeadError.InputTooLong => fail psy_types.PsyError.invalid("auth profile payload too large"),
+        std.crypto.AeadError.BadTag => fail psy_types.PsyError.integrity("AEAD seal failed"),
+    }
+    let sealed = sealed_buf.view_of()
+    if sealed.len < AUTH_TAG_LEN {
+        fail psy_types.PsyError.integrity("AEAD sealed output shorter than tag")
+    }
+    let ct_len = sealed.len - AUTH_TAG_LEN
+    let ct_slice = sealed[0u64..ct_len]
+    let tag_slice = sealed[ct_len..sealed.len]
 
     let envelope = AuthProfileEnvelope {
-        kdf: "pbkdf2-sha256",
+        kdf: AUTH_KDF_AEAD,
         iters: store.iterations,
         salt_b64: std.enc.base64_str(salt.view_of(), .Standard),
         nonce_b64: std.enc.base64_str(nonce.view_of(), .Standard),
-        ciphertext_b64: std.enc.base64_str(ciphertext.view_of(), .Standard),
-        tag_b64: std.enc.base64_str(tag[0u64..32u64], .Standard),
+        ciphertext_b64: std.enc.base64_str(ct_slice, .Standard),
+        tag_b64: std.enc.base64_str(tag_slice, .Standard),
     }
 
     let now_ms = wall_timestamp_ms()
@@ -230,7 +331,7 @@ pub fn AuthProfileStore.save_profile(
         envelope,
     }
     let path = join_path(store.base_dir, "${slug}.enc.json")
-    atomic_write_json(path, doc)?
+    atomic_write_json_0600(path, doc)?
 
     AuthProfileSummary {
         profile_name: slug,
@@ -242,7 +343,8 @@ pub fn AuthProfileStore.save_profile(
     }
 }
 
-/// Verify HMAC-SHA256 tag in constant time and decrypt an auth profile payload.
+/// Verify AEAD tag with bound AAD (`kdf|iters|origin|profile_name`), fixed 16-byte salt
+/// and 12-byte nonce, and bounded PBKDF2 iterations (`[10_000, 1_000_000]`), then decrypt.
 /// Fails with `psy_types.ErrorKind.IntegrityFailure` on wrong passphrase or any tampering.
 pub fn AuthProfileStore.load_profile(
     store: AuthProfileStore,
@@ -262,30 +364,36 @@ pub fn AuthProfileStore.load_profile(
             fail psy_types.PsyError.integrity("auth profile integrity check failed: malformed envelope")
         }
     }
-    if doc.envelope.iters == 0u32 {
-        fail psy_types.PsyError.integrity("auth profile integrity check failed: invalid iteration count")
+    if doc.envelope.kdf != AUTH_KDF_AEAD {
+        fail psy_types.PsyError.integrity("auth profile integrity check failed: unsupported kdf '${doc.envelope.kdf}'")
+    }
+    if doc.envelope.iters < MIN_PBKDF2_ITERS || doc.envelope.iters > MAX_PBKDF2_ITERS {
+        fail psy_types.PsyError.integrity("auth profile integrity check failed: iteration count out of bounds")
     }
     let salt = decode_b64_integrity(doc.envelope.salt_b64, "salt_b64")?
     let nonce = decode_b64_integrity(doc.envelope.nonce_b64, "nonce_b64")?
     let ciphertext = decode_b64_integrity(doc.envelope.ciphertext_b64, "ciphertext_b64")?
     let stored_tag = decode_b64_integrity(doc.envelope.tag_b64, "tag_b64")?
-    if stored_tag.len() != 32u64 || salt.len() == 0u64 || nonce.len() == 0u64 {
-        fail psy_types.PsyError.integrity("auth profile integrity check failed: invalid envelope lengths")
+    if salt.len() != AUTH_SALT_LEN || nonce.len() != AUTH_NONCE_LEN || stored_tag.len() != AUTH_TAG_LEN {
+        fail psy_types.PsyError.integrity("auth profile integrity check failed: invalid salt/nonce/tag length")
     }
 
     let pass_bytes = std.bytes.of_str(passphrase)
-    let derived = pbkdf2_hmac_sha256(pass_bytes.view_of(), salt.view_of(), doc.envelope.iters, 64u64)?
-    let dview = derived.view_of()
-    let enc_key = dview[0u64..32u64]
-    let mac_key = dview[32u64..64u64]
+    let key = pbkdf2_hmac_sha256(pass_bytes.view_of(), salt.view_of(), doc.envelope.iters, 32u64)?
+    let aad = build_auth_aad(doc.envelope.kdf, doc.envelope.iters, doc.origin, doc.profile_name)
 
-    let mac_input = compute_mac_input(salt.view_of(), nonce.view_of(), ciphertext.view_of())
-    let expected_tag = hmac_sha256(mac_key, mac_input.view_of())
-    if !ct_eq_bytes(stored_tag.view_of(), expected_tag[0u64..32u64]) {
-        fail psy_types.PsyError.integrity("auth profile integrity check failed (wrong passphrase or tampered file)")
+    let sealed: Vec<u8> = Vec.with_capacity(ciphertext.len() + stored_tag.len())
+    push_slice_bytes(mut sealed, ciphertext.view_of())
+    push_slice_bytes(mut sealed, stored_tag.view_of())
+
+    let plain_buf = std.bytes.Bytes.with_capacity(ciphertext.len())
+    std.crypto.aes_gcm_open(key.view_of(), nonce.view_of(), aad.view_of(), sealed.view_of(), mut plain_buf) catch {
+        std.crypto.AeadError.BadTag => fail psy_types.PsyError.integrity("auth profile integrity check failed (wrong passphrase, tampered file, or AAD mismatch)"),
+        std.crypto.AeadError.InvalidKeyLength => fail psy_types.PsyError.integrity("auth profile integrity check failed: invalid key length"),
+        std.crypto.AeadError.InvalidNonceLength => fail psy_types.PsyError.integrity("auth profile integrity check failed: invalid nonce length"),
+        std.crypto.AeadError.InputTooLong => fail psy_types.PsyError.integrity("auth profile integrity check failed: payload too large"),
     }
-
-    let plain = sha256_ctr_xor(ciphertext.view_of(), enc_key, nonce.view_of())
+    let plain = plain_buf.into_vec()
     std.text.from_utf8_slice(plain.view_of()) catch {
         std.Malformed { .. } => {
             fail psy_types.PsyError.integrity("auth profile decrypted payload is not valid UTF-8")

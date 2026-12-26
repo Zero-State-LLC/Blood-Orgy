@@ -298,3 +298,75 @@ test "zero-Docker bwrap, Cloud Hypervisor, Firecracker builders and userspace A/
     let pw_on = pipewire_userspace_av_probe(true)
     assert pw_on.available && pw_on.status == "ok"
 }
+
+test "audit hardening: strict taint origin parsing, wildcards, allowed_apps, expanded sinks, fork lineage" {
+    // Expanded privileged sinks include Python parity + mutating actions
+    assert is_privileged_sink("shell")
+    assert is_privileged_sink("payment")
+    assert is_privileged_sink("credentials")
+    assert is_privileged_sink("iam")
+    assert is_privileged_sink("outbound_send")
+    assert is_privileged_sink("send")
+    assert is_privileged_sink("post")
+    assert is_privileged_sink("submit")
+    assert is_privileged_sink("delete")
+    assert is_privileged_sink("purchase")
+    assert is_privileged_sink("transfer")
+    assert is_privileged_sink("exec")
+    assert is_privileged_sink("eval")
+    assert is_privileged_sink("upload")
+    assert is_privileged_sink("download")
+    assert is_privileged_sink("auth")
+    assert is_privileged_sink("login")
+    assert is_privileged_sink("seat_provision")
+    assert is_privileged_sink("seat_retire")
+    assert is_privileged_sink("export_proof")
+
+    let manifest = CapabilityManifest {
+        manifest_id: "strict-audit",
+        allowed_origins: ["https://app.example.com", "*.sub.example", ".dot.example", "http://plain.example"],
+        denied_origins: [],
+        allowed_action_classes: [],
+        max_actions_per_min: 0u32,
+        max_parallel_fanout: 0u32,
+        allow_tainted_privileged_sink: false,
+        require_human_approval_classes: [],
+        allowed_apps: ["browser"],
+    }
+
+    // Default port normalization and trailing dot stripping
+    assert evaluate_firewall_with_app(manifest, "click", "https://app.example.com:443", "browser", .TrustedLocal, 0u32, 1u32).allowed
+    assert evaluate_firewall_with_app(manifest, "click", "https://app.example.com.", "browser", .TrustedLocal, 0u32, 1u32).allowed
+    assert evaluate_firewall_with_app(manifest, "click", "http://plain.example:80", "browser", .TrustedLocal, 0u32, 1u32).allowed
+
+    // Both *. and . wildcards match subdomains and fail closed against suffix confusion
+    assert evaluate_firewall_with_app(manifest, "click", "https://a.sub.example", "browser", .TrustedLocal, 0u32, 1u32).allowed
+    assert evaluate_firewall_with_app(manifest, "click", "https://a.dot.example", "browser", .TrustedLocal, 0u32, 1u32).allowed
+    assert !evaluate_firewall_with_app(manifest, "click", "https://evilsub.example", "browser", .TrustedLocal, 0u32, 1u32).allowed
+    assert !evaluate_firewall_with_app(manifest, "click", "https://evildot.example", "browser", .TrustedLocal, 0u32, 1u32).allowed
+
+    // Fail-closed app allowlist
+    assert !evaluate_firewall_with_app(manifest, "click", "https://app.example.com", "", .TrustedLocal, 0u32, 1u32).allowed
+    assert !evaluate_firewall_with_app(manifest, "click", "https://app.example.com", "terminal", .TrustedLocal, 0u32, 1u32).allowed
+
+    // Malformed origins rejected (backslash, userinfo, non-http(s) scheme)
+    let d_bs = evaluate_firewall_with_app(manifest, "click", "https://app.example.com\\evil", "browser", .TrustedLocal, 0u32, 1u32)
+    assert !d_bs.allowed && d_bs.reason == "invalid_origin" && d_bs.trigger_pawl_catch
+    let d_ui = evaluate_firewall_with_app(manifest, "click", "https://user:pass@app.example.com", "browser", .TrustedLocal, 0u32, 1u32)
+    assert !d_ui.allowed && d_ui.reason == "invalid_origin" && d_ui.trigger_pawl_catch
+    let d_js = evaluate_firewall_with_app(manifest, "click", "file:///etc/passwd", "browser", .TrustedLocal, 0u32, 1u32)
+    assert !d_js.allowed && d_js.reason == "invalid_origin" && d_js.trigger_pawl_catch
+
+    // Seat fabric collapse_fork rejects unrelated sibling and handles whitespace trim
+    let fabric = new_seat_fabric()
+    let _ = provision_seat(mut fabric, "root-a", .InMemory, ":0", "", "")
+    let _ = provision_seat(mut fabric, "unrelated", .InMemory, ":1", "", "")
+    let _ = snapshot_seat(mut fabric, "root-a", "snap-a")
+    let _ = fork_seat(mut fabric, "snap-a", "fork-1", ":2", "", "")
+    let _ = fork_seat(mut fabric, "snap-a", "fork-2", ":3", "", "")
+    let bad_losers: Vec<str> = ["unrelated"]
+    assert collapse_fork(mut fabric, "fork-1", bad_losers.view_of()) is .Err(_)
+    let trimmed_losers: Vec<str> = [" fork-2 "]
+    let col_ok = collapse_fork(mut fabric, " fork-1 ", trimmed_losers.view_of())
+    assert col_ok is .Ok(w) && w.seat_id == "fork-1" && w.state == .Ready
+}

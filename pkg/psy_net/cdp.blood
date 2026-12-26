@@ -125,7 +125,17 @@ pub fn close_cdp_tab(
     if tid.is_empty() {
         return false
     }
-    let resp = http_request("GET", "$base/json/close/$tid", [], [], 5000)?
+    if tid.contains("..") {
+        fail psy_types.PsyError.invalid("invalid CDP target_id: traversal not allowed")
+    }
+    for i in 0..tid.len() {
+        let b = tid.byte(i)
+        if b <= 32u8 || b == 127u8 || b == 47u8 || b == 92u8 || b == 63u8 || b == 35u8 {
+            fail psy_types.PsyError.invalid("invalid CDP target_id character")
+        }
+    }
+    let encoded_tid = url_encode(tid)
+    let resp = http_request("GET", "$base/json/close/$encoded_tid", [], [], 5000)?
     resp.status >= 200 && resp.status < 300
 }
 
@@ -207,7 +217,7 @@ pub const CDP_TAB_CLOSED_MSG: str = "The browser tab was closed"
 
 /// Minimal zero-unsafe-sink overlay script injected into live CDP tabs so
 /// `#__psycursis_overlay` exists for `set_overlay_visible` and frame rendering.
-pub const INJECTABLE_OVERLAY_JS: str = "(() => { if (document.getElementById('__psycursis_overlay')) return true; const root = document.createElement('div'); root.id = '__psycursis_overlay'; root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;'; (document.documentElement || document.body).appendChild(root); window.__psycursisRenderOverlay = (cursors, shield) => { const nodes = []; if (shield && shield.active) { const s = document.createElement('div'); const r = Number(shield.radius || 0); s.style.cssText = 'position:fixed;border:2px solid #22d3ee;border-radius:9999px;pointer-events:none;left:' + (Number(shield.x || 0) - r) + 'px;top:' + (Number(shield.y || 0) - r) + 'px;width:' + (r * 2) + 'px;height:' + (r * 2) + 'px;'; nodes.push(s); } for (const c of (cursors || [])) { const d = document.createElement('div'); d.style.cssText = 'position:fixed;width:10px;height:10px;border-radius:9999px;pointer-events:none;background:' + String(c.color || '#22d3ee') + ';left:' + (Number(c.x || 0) - 5) + 'px;top:' + (Number(c.y || 0) - 5) + 'px;'; nodes.push(d); } root.replaceChildren(...nodes); }; return true; })()"
+pub const INJECTABLE_OVERLAY_JS: str = "(() => { if (document.getElementById('__psycursis_overlay')) return true; const root = document.createElement('div'); root.id = '__psycursis_overlay'; root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;'; (document.documentElement || document.body).appendChild(root); const safeColor = (v) => { const s = String(v || ''); return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : '#22d3ee'; }; window.__psycursisRenderOverlay = (cursors, shield) => { const nodes = []; if (shield && shield.active) { const s = document.createElement('div'); const r = Number(shield.radius || 0); s.style.cssText = 'position:fixed;border:2px solid #22d3ee;border-radius:9999px;pointer-events:none;left:' + (Number(shield.x || 0) - r) + 'px;top:' + (Number(shield.y || 0) - r) + 'px;width:' + (r * 2) + 'px;height:' + (r * 2) + 'px;'; nodes.push(s); } for (const c of (cursors || [])) { const d = document.createElement('div'); d.style.cssText = 'position:fixed;width:10px;height:10px;border-radius:9999px;pointer-events:none;background:' + safeColor(c.color) + ';left:' + (Number(c.x || 0) - 5) + 'px;top:' + (Number(c.y || 0) - 5) + 'px;'; nodes.push(d); } root.replaceChildren(...nodes); }; return true; })()"
 
 /// Mock response rule matched against `Fetch.requestPaused` URLs.
 @derive(std.Json)
@@ -930,7 +940,7 @@ pub fn CdpSession.click_xy(
     button: str,
     clicks: u64,
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let btn = if button.trim().is_empty() { "left" } else { button.trim() }
+    let btn = psy_domain.escape_json_str(if button.trim().is_empty() { "left" } else { button.trim() })
     let cc = if clicks == 0 { 1 } else { clicks }
     let _ = s.send_command("Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":$x,\"y\":$y,\"button\":\"none\"}")?
     for c in 1..(cc + 1) {
@@ -996,7 +1006,7 @@ pub fn CdpSession.drag_xy(
     steps: u64,
     button: str,
 ) needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let btn = if button.trim().is_empty() { "left" } else { button.trim() }
+    let btn = psy_domain.escape_json_str(if button.trim().is_empty() { "left" } else { button.trim() })
     let n = if steps == 0 { 1 } else { steps }
     let _ = s.send_command("Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":$from_x,\"y\":$from_y}")?
     let _ = s.send_command("Input.dispatchMouseEvent", "{\"type\":\"mousePressed\",\"x\":$from_x,\"y\":$from_y,\"button\":\"$btn\",\"clickCount\":1}")?

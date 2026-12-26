@@ -38,9 +38,17 @@ pub fn FleetMesh.register(
     tags: Vec<str>,
     weight: u64,
 ) -> FleetNode fails { psy_types.PsyError } {
+    if id.trim().is_empty() || has_ctl_byte(id) {
+        fail psy_types.PsyError.invalid("fleet node id must be non-empty without control characters")
+    }
     let has_tok = match token {
         .Some(t) => !t.trim().is_empty(),
         .None => false,
+    }
+    if token is .Some(t) {
+        if has_ctl_byte(t) {
+            fail psy_types.PsyError.invalid("fleet node token contains control characters")
+        }
     }
     let clean_url = psy_domain.validate_fleet_url(base_url, m.policy, has_tok)?
     let cap = if capacity == 0 { 1 } else { capacity }
@@ -339,7 +347,12 @@ pub fn JevClient.decide(
     if c.endpoint_url.is_empty() {
         fail psy_types.PsyError.invalid("Jev endpoint URL is not configured")
     }
-    let resp = http_post_json(c.endpoint_url, request_json, c.api_key, c.timeout_ms)?
+    let has_key = match c.api_key {
+        .Some(k) => !k.trim().is_empty(),
+        .None => false,
+    }
+    let clean_url = psy_domain.validate_fleet_url(c.endpoint_url, psy_domain.SecurityPolicy.default(), has_key)?
+    let resp = http_post_json(clean_url, request_json, c.api_key, c.timeout_ms)?
     if resp.status < 200 || resp.status >= 300 {
         fail psy_types.PsyError.net("Jev decision request failed with HTTP ${resp.status}")
     }
@@ -386,6 +399,9 @@ pub fn AgUiVisualBridge.connect_and_read_events(
         HttpHeader { name: "Accept", value: "text/event-stream" },
     ]
     if b.bearer_token is .Some(tok) {
+        if has_ctl_byte(tok) {
+            fail psy_types.PsyError.invalid("AG-UI bearer token contains control characters")
+        }
         if !tok.trim().is_empty() {
             headers.push(HttpHeader { name: "Authorization", value: "Bearer ${tok.trim()}" })
         }

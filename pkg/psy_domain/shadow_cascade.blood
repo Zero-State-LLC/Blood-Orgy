@@ -72,20 +72,33 @@ priv fn origin_to_host(origin: str) -> str {
     let end = low.len()
     for i in 0..low.len() {
         let b = low.byte(i)
-        if b == 47 || b == 63 || b == 35 {
+        if b == 47 || b == 63 || b == 35 || b == 92 {
             end = i
             break
         }
     }
-    let hostport = low[0..end].clone()
+    let auth = low[0..end].clone()
+    if auth.is_empty() {
+        return ""
+    }
+    let hostport = auth.clone()
+    let at_pos: Option<u64> = .None
+    for i in 0..auth.len() {
+        if auth.byte(i) == 64 {
+            at_pos = .Some(i)
+        }
+    }
+    if at_pos is .Some(ap) {
+        hostport = auth[(ap + 1)..auth.len()].clone()
+    }
     if hostport.is_empty() {
         return ""
     }
     if hostport.byte(0) == 91 {
-        let close = hostport.find("]") catch { NotFound => return hostport }
+        let close = hostport.find("]") catch { NotFound => return hostport.clone() }
         return hostport[1..close].clone()
     }
-    let colon = hostport.find(":") catch { NotFound => return hostport }
+    let colon = hostport.find(":") catch { NotFound => return hostport.clone() }
     hostport[0..colon].clone()
 }
 

@@ -57,18 +57,53 @@ pub fn ParsedUrl.request_target(u: ParsedUrl) -> str {
     }
 }
 
+/// Return true if `s` contains CR (`\r`), LF (`\n`), or NUL (`\0`).
+pub fn has_crlf_or_nul(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 0 || b == 13 || b == 10 {
+            return true
+        }
+    }
+    false
+}
+
+/// Return true if `s` contains any ASCII control byte (`< 0x20` or `0x7F`).
+pub fn has_ctl_byte(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 {
+            return true
+        }
+    }
+    false
+}
+
+/// Validate an outbound HTTP header name/value pair against CRLF/control injection.
+pub fn validate_http_header(name: str, value: str) fails { psy_types.PsyError } {
+    if name.is_empty() || has_ctl_byte(name) {
+        fail psy_types.PsyError.invalid("invalid HTTP header name")
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == 32 || b == 9 || b == 58 {
+            fail psy_types.PsyError.invalid("HTTP header name contains illegal character")
+        }
+    }
+    if has_crlf_or_nul(value) {
+        fail psy_types.PsyError.invalid("HTTP header value contains CR/LF/NUL byte")
+    }
+}
+
 /// Parse an `http://`, `https://`, `ws://`, or `wss://` URL into structured parts.
 pub fn parse_url(url: str) -> ParsedUrl fails { psy_types.PsyError } {
     let raw = url.trim()
     if raw.is_empty() {
         fail psy_types.PsyError.invalid("URL must not be empty")
     }
-    // Reject CR/LF or NUL bytes to prevent HTTP request smuggling / header injection.
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
-        if b == 0 || b == 13 || b == 10 {
-            fail psy_types.PsyError.invalid("URL contains control byte")
-        }
+    // Reject ASCII control bytes to prevent HTTP request smuggling / header injection.
+    if has_ctl_byte(raw) {
+        fail psy_types.PsyError.invalid("URL contains control byte")
     }
     let sep_idx = raw.find("://") catch {
         NotFound => fail psy_types.PsyError.invalid("URL missing '://' scheme separator: $raw")

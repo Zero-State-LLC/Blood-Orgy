@@ -662,6 +662,43 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         return 2
     }
 
+    if opts.worker {
+        std.sys.Stdio.eprintln("psycursis: flag '--worker' is not implemented in this native build")
+        return 2
+    }
+    if opts.browsers != 1u64 {
+        std.sys.Stdio.eprintln("psycursis: flag '--browsers' is not implemented in this native build")
+        return 2
+    }
+    if opts.fleet.is_some() {
+        std.sys.Stdio.eprintln("psycursis: flag '--fleet' is not implemented in this native build")
+        return 2
+    }
+    if opts.join_url.is_some() {
+        std.sys.Stdio.eprintln("psycursis: flag '--join' is not implemented in this native build")
+        return 2
+    }
+    if opts.launch_browser {
+        std.sys.Stdio.eprintln("psycursis: flag '--launch-browser' is not implemented in this native build; launch Chromium separately and pass --cdp-url")
+        return 2
+    }
+    if opts.watch_ag_ui.is_some() {
+        std.sys.Stdio.eprintln("psycursis: flag '--watch-ag-ui' is not implemented in this native build")
+        return 2
+    }
+    if opts.ag_ui_token.is_some() {
+        std.sys.Stdio.eprintln("psycursis: flag '--ag-ui-token' is not implemented in this native build")
+        return 2
+    }
+    if opts.watch_pawl.is_some() {
+        std.sys.Stdio.eprintln("psycursis: flag '--watch-pawl' is not implemented in this native build")
+        return 2
+    }
+    if psy_domain.ascii_lower(opts.engine.trim()) != "chromium" {
+        std.sys.Stdio.eprintln("psycursis: flag '--engine ${opts.engine}' is not implemented in this native build (only 'chromium' is supported)")
+        return 2
+    }
+
     if opts.show_version {
         stdout_println("psycursis ${psy_types.VERSION}")
         return 0
