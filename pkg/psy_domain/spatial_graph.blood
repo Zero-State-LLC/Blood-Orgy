@@ -175,6 +175,7 @@ pub fn plan_foveated_tiles(
     if rects.len() == 0u64 || max_tiles == 0u64 {
         return (empty, 0.0)
     }
+    let cap_tiles = if max_tiles > 256u64 { 256u64 } else { max_tiles }
     let pad = std.f64.max(0.0, sg_finite_or_zero(pad_px))
     let working: Vec<FoveatedRect> = []
     for i in 0..rects.len() {
@@ -183,6 +184,9 @@ pub fn plan_foveated_tiles(
             continue
         }
         if r.w <= 0.0 || r.h <= 0.0 {
+            continue
+        }
+        if !sg_is_finite(r.x + r.w + pad) || !sg_is_finite(r.y + r.h + pad) {
             continue
         }
         let x0 = std.f64.clamp(r.x - pad, 0.0, img_w)
@@ -239,7 +243,7 @@ pub fn plan_foveated_tiles(
 
     working.sort_by { a, b => sg_cmp_rect_area_desc(a, b) }
     let kept: Vec<FoveatedRect> = []
-    let limit = if working.len() < max_tiles { working.len() } else { max_tiles }
+    let limit = if working.len() < cap_tiles { working.len() } else { cap_tiles }
     let union_area: f64 = 0.0
     for i in 0..limit {
         let tile = working[i]

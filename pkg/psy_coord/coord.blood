@@ -811,9 +811,10 @@ pub fn load_png_bytes(
 ) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     if json_str_opt(args_json, path_key) is .Some(p) {
         if !p.trim().is_empty() {
-            match psy_storage.read_bytes_safe(p.trim()) {
+            let safe_p = confine_artifact_path(c.state_dir, p.trim())?
+            match psy_storage.read_bytes_safe(safe_p) {
                 .Some(b) => return b,
-                .None => fail psy_types.PsyError.not_found("PNG file not found: '$p'"),
+                .None => fail psy_types.PsyError.not_found("PNG file not found: '$safe_p'"),
             }
         }
     }
@@ -980,6 +981,33 @@ pub fn read_resource(
 // Unified dispatcher for ALL 75 MCP tools
 // ---------------------------------------------------------------------------
 
+priv fn is_mutating_tool(name: str) -> bool {
+    name == "cursor_move"
+        || name == "cursor_click"
+        || name == "cursor_drag"
+        || name == "cursor_scroll"
+        || name == "cursor_type"
+        || name == "cursor_batch"
+        || name == "cursor_parallel_drag"
+        || name == "cdp_new_tab"
+        || name == "cdp_close_tab"
+        || name == "cdp_attach_tabs"
+        || name == "cdp_navigate"
+        || name == "cdp_press_key"
+        || name == "cdp_select_option"
+        || name == "fill_form_parallel"
+        || name == "cdp_upload_files"
+        || name == "cdp_windows"
+        || name == "portal_teleport"
+        || name == "mesh_dispatch"
+        || name == "swarm_step"
+        || name == "swarm_run"
+        || name == "swarm_fork"
+        || name == "swarm_relay"
+        || name == "qa_race_test"
+        || name == "qa_chaos_swarm"
+}
+
 pub fn dispatch_tool(
     mut c: Coordinator,
     name: str,
@@ -987,6 +1015,11 @@ pub fn dispatch_tool(
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     c.tool_calls = c.tool_calls + 1
     let args = normalize_json_obj(args_json)
+
+    // Enforce Pawl Catch cage gate on subsequent mutating tool calls.
+    if (c.platform.pawl_caged || c.paused) && is_mutating_tool(name) {
+        fail psy_types.PsyError.policy("pawl_caged: mutating tool '$name' blocked while coordinator is caged/paused; call swarm_resume to clear")
+    }
 
     // Pool & cursor actions (15 tools)
     if name == "pool_init" { return tool_pool_init(mut c, args)? }

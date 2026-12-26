@@ -378,3 +378,33 @@ test "colleague seat inbox call lifecycle and honest av pipe probe" {
     assert probe.audio_device == ""
     assert probe.platform == "linux"
 }
+
+test "audit hardening: takeover ttl cap, note inbox unblocks waiting colleague, bare userinfo host filter" {
+    let base = TakeoverState { cursor_id: "c1" }
+    let too_long = try {
+        let _ = request_takeover(base, "alice", .Operator, 1000, 300_001)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+    }
+    assert too_long
+
+    let col = new_colleague("col-2", "Grace", "ops", "seat-2", "vault", "mem/grace", 100)
+    let w1 = assign_colleague_task(col, "check alerts", 150)?
+    let w2 = post_colleague_inbox(w1, "n-1", "note", "fyi note", 200)
+    let w3 = post_colleague_inbox(w2, "e-1", "escalation", "approve action", 250)
+    assert w3.status == .WaitingHuman
+    let w4 = resolve_colleague_inbox(w3, "e-1", 300)
+    assert w4.status == .Working
+
+    // Bare host with userinfo must still match excluded_hosts
+    let bare_ui = ShadowEvent {
+        app: "Browser",
+        origin: "user:pw@bank.example/login",
+        action_kind: "click",
+        target_fp: "btn",
+        ssim: 0.4,
+        ts_ms: 400.0,
+    }
+    assert filter_shadow_event(bare_ui, [], ["bank.example"], 0.985) is .None
+}

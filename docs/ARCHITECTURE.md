@@ -1,4 +1,4 @@
-# Architecture — Psycursis Blood Edition (v9.2.3)
+# Architecture — Psycursis Blood Edition (v9.2.4)
 
 Psycursis-blood is a complete rewrite of Psycursis v8.6.0 (previously ~34.3K LOC Python + ~4.6K LOC Rust) into a single **9-member capability-isolated Blood workspace** compiling to one **2.63 MiB (2.76 MB)** native executable with zero external runtime dependencies.
 
@@ -96,6 +96,13 @@ See [`GLOSSARY.md`](../GLOSSARY.md), [`CODING_STANDARDS.md`](../CODING_STANDARDS
 - **Cached playbook count & coherence (`pkg/psy_coord/coord.blood`, `pkg/psy_coord/coord_swarm.blood`):** Eliminates per-call filesystem directory scans and repeated coherence recomputation inside `tool_mission_control_status` (invalidated on `save`, `delete`, and `trace_compile_playbook`).
 - **Flat `SweepRect` overlap radar (`pkg/psy_vision/physics.blood`):** Pure `caps: []` `@derive(Copy)` struct sort and simplified y-overlap check cutting `bench_psy_sweep_line_500` from `83.74 µs → 50.43 µs`.
 - **Conditional overlay toggle (`pkg/psy_net/cdp.blood`):** `CdpSession.overlay_injected` skips unnecessary `set_overlay_visible(false/true)` CDP round-trips in `capture_screenshot_png` when no overlay has been injected.
+
+## v9.2.4 Security Hardening & Governance
+
+- **Verified workspace (`v9.2.4`, Blood `0.0.23`):** `74` `.blood` files (`39,988` LOC), `blood check` OK (`0` errors, `0` refusals), **`165` passed, `0` failed, `0` skipped, `0` refused**, `app/psycursis` release binary prints `psycursis 9.2.4` (unimplemented flags like `--worker` exit `2`), and `./scripts/check_loc_governance.sh` enforces per-file LOC ceilings across `pkg/psy_coord`, `pkg/psy_domain`, `pkg/psy_mcp`, and `pkg/psy_net`.
+- **HTTP, WS & SSRF hardening (`pkg/psy_net/`, `pkg/psy_mcp/http_server.blood`, `pkg/psy_domain/policy.blood`):** Strict RFC 9112 smuggling checks, overflow-safe `decode_chunked_body_prefix`, `read_http_request_polled_deadline` (Slowloris idle + total deadline), `constant_time_eq` (SHA-256 + `ct_eq`), `check_host_allowed`/`check_origin_allowed` (`Origin: null`/empty/CTL/userinfo rejected), `X-Frame-Options: DENY` + `Content-Security-Policy: frame-ancestors 'none'` on `/watch`, `Fs.resolve`+`Fs.lstat` static serving (`16 MiB` cap), WS RSV/control-frame/fragmentation validation, and loopback-only `is_local_host` + metadata/link-local SSRF blocking.
+- **Artifact confinement, AEAD & PBKDF2 (`pkg/psy_coord/`, `pkg/psy_storage/auth_profiles.blood`):** `confine_artifact_path` uses `std.sys.Fs.lstat` + `std.sys.Fs.resolve` to reject symlinks and root escapes across `export_proof`, `load_png_bytes`, `cdp_screenshot`, `trace_control(export)`, `portal_teleport`, and `desktop_sort` (`clear` also uses `Fs.lstat`). `AuthProfileStore` enforces AES-256-GCM AEAD (`pbkdf2-sha256-aes256gcm`) with bound AAD, fixed `16`/`12`/`16`-byte salt/nonce/tag lengths, PBKDF2 `iters` clamped to `[10_000, 1_000_000]`, and `0700`/`0600` `ReadWriteCreateNew` atomic writes (`std.crypto` remains pre-alpha/unaudited).
+- **Canonical Room RBAC & `taint_firewall` (`pkg/psy_domain/`, `pkg/psy_coord/coord_platform.blood`):** Fail-closed empty origin/app when allowlists are non-empty, strict URL normalization, auto-enabled taint enforcement with `capability_manifest`, `u32::MAX` rate/fanout clamping, canonical Room JSON keys (`participants`/`messages`/`takeovers`/`escalations`), `403` RBAC vs `409` lease conflict (`ttl_ms <= 300_000`, explicit `action == "create"`, no auto-create on approve), tool-profile gates on `/rooms*`, `/control/*`, and `/guest/{delta,act}`, and forced `TrustLevel.UntrustedWeb` on `POST /guest/act`.
 
 ## Companion Reference
 

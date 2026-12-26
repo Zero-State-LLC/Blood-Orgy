@@ -11,12 +11,26 @@ pub struct AgUiEvent {
     pub payload_json: str = "{}",
 }
 
+priv fn strip_sse_crlf(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 13 || b == 10 {
+            out.push_byte(32)
+        } else if b != 0 {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
 /// Encode an AG-UI 1.0 event as a single redacted SSE frame (`data: {...}\n\n`).
+/// Strips CR/LF/NUL from all fields including `payload_lit` to prevent SSE frame injection.
 pub fn encode_ag_ui_sse(ev: AgUiEvent) -> str {
-    let safe_type = escape_json_str(redact_sensitive_text(ev.event_type))
-    let safe_name = escape_json_str(redact_sensitive_text(ev.name))
+    let safe_type = strip_sse_crlf(escape_json_str(redact_sensitive_text(ev.event_type)))
+    let safe_name = strip_sse_crlf(escape_json_str(redact_sensitive_text(ev.name)))
     let safe_payload = redact_sensitive_text(ev.payload_json)
-    let payload_lit = if safe_payload.trim().is_empty() { "{}" } else { safe_payload.trim() }
+    let payload_lit = strip_sse_crlf(if safe_payload.trim().is_empty() { "{}" } else { safe_payload.trim() })
     if safe_name.is_empty() {
         "data: {\"type\":\"$safe_type\",\"protocolVersion\":\"$AG_UI_PROTOCOL_VERSION\",\"timestamp\":${ev.timestamp_ms},\"value\":$payload_lit}\n\n"
     } else {

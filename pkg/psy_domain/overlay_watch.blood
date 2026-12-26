@@ -1,15 +1,63 @@
 namespace psy_domain
 
+fn is_regex_keyword(word: str) -> bool {
+    word == "return"
+        || word == "throw"
+        || word == "case"
+        || word == "delete"
+        || word == "void"
+        || word == "typeof"
+        || word == "yield"
+        || word == "await"
+        || word == "in"
+        || word == "instanceof"
+        || word == "new"
+        || word == "of"
+        || word == "else"
+        || word == "do"
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 36
+}
+
+fn is_regex_prefix_punct(b: u8) -> bool {
+    b == 40
+        || b == 91
+        || b == 123
+        || b == 125
+        || b == 44
+        || b == 59
+        || b == 58
+        || b == 63
+        || b == 33
+        || b == 61
+        || b == 38
+        || b == 124
+        || b == 94
+        || b == 126
+        || b == 43
+        || b == 45
+        || b == 42
+        || b == 37
+        || b == 60
+        || b == 62
+}
+
 /// Compact a JS module by stripping line/block comments outside strings and
-/// collapsing blank lines and redundant leading indentation.
+/// regex literals, then collapsing blank lines and redundant indentation.
 pub fn compact_js_module(source: str) -> str {
     let stripped = std.bytes.Bytes.with_capacity(source.len())
     let i: u64 = 0
     let n = source.len()
     let in_str: u8 = 0
+    let in_regex = false
+    let in_regex_class = false
     let escaped = false
     let in_line_comment = false
     let in_block_comment = false
+    let can_start_regex = true
+    let last_byte: u8 = 0
 
     while i < n {
         let b = source.byte(i)
@@ -17,6 +65,7 @@ pub fn compact_js_module(source: str) -> str {
             if b == 10 {
                 in_line_comment = false
                 stripped.push_byte(10)
+                last_byte = 10
             }
             i += 1
             continue
@@ -24,47 +73,110 @@ pub fn compact_js_module(source: str) -> str {
         if in_block_comment {
             if b == 42 && i + 1 < n && source.byte(i + 1) == 47 {
                 in_block_comment = false
+                if last_byte != 0 && last_byte != 32 && last_byte != 9 && last_byte != 10 && last_byte != 13 {
+                    stripped.push_byte(32)
+                    last_byte = 32
+                }
                 i += 2
             } else {
                 if b == 10 {
                     stripped.push_byte(10)
+                    last_byte = 10
                 }
                 i += 1
             }
             continue
         }
+        if in_regex {
+            stripped.push_byte(b)
+            last_byte = b
+            if escaped {
+                escaped = false
+            } else if b == 92 {
+                escaped = true
+            } else if b == 91 {
+                in_regex_class = true
+            } else if b == 93 {
+                in_regex_class = false
+            } else if b == 47 && !in_regex_class {
+                in_regex = false
+                can_start_regex = false
+            } else if b == 10 || b == 13 {
+                in_regex = false
+                in_regex_class = false
+                can_start_regex = true
+            }
+            i += 1
+            continue
+        }
         if in_str != 0 {
             stripped.push_byte(b)
+            last_byte = b
             if escaped {
                 escaped = false
             } else if b == 92 {
                 escaped = true
             } else if b == in_str {
                 in_str = 0
+                can_start_regex = false
             }
             i += 1
             continue
         }
         if b == 34 || b == 39 || b == 96 {
             in_str = b
+            escaped = false
             stripped.push_byte(b)
+            last_byte = b
             i += 1
             continue
         }
-        if b == 47 && i + 1 < n {
-            let next = source.byte(i + 1)
-            if next == 47 {
-                in_line_comment = true
-                i += 2
-                continue
+        if b == 47 {
+            if i + 1 < n {
+                let next = source.byte(i + 1)
+                if next == 47 {
+                    in_line_comment = true
+                    i += 2
+                    continue
+                }
+                if next == 42 {
+                    in_block_comment = true
+                    i += 2
+                    continue
+                }
             }
-            if next == 42 {
-                in_block_comment = true
-                i += 2
-                continue
+            stripped.push_byte(b)
+            last_byte = b
+            if can_start_regex {
+                in_regex = true
+                in_regex_class = false
+                escaped = false
+            } else {
+                can_start_regex = true
             }
+            i += 1
+            continue
+        }
+        if is_ident_byte(b) {
+            let word_bytes = std.bytes.Bytes.with_capacity(16)
+            while i < n && is_ident_byte(source.byte(i)) {
+                let wb = source.byte(i)
+                stripped.push_byte(wb)
+                last_byte = wb
+                word_bytes.push_byte(wb)
+                i += 1
+            }
+            let word = word_bytes.to_str() catch { std.Malformed { .. } => "" }
+            can_start_regex = is_regex_keyword(word)
+            continue
+        }
+        if b == 41 || b == 93 {
+            can_start_regex = false
+        } else if is_regex_prefix_punct(b) {
+            can_start_regex = true
         }
         stripped.push_byte(b)
+        last_byte = b
         i += 1
     }
 
@@ -1750,6 +1862,7 @@ r#"<!doctype html>
     finish: readPref('swarmsight.finish', 'glass'),
     polarityOpt: readPref('swarmsight.polarity', 'light'),
     connected: false,
+    activeRoomId: null,
     telemetry: null,
     tools: [],
     webmcpNote: 'No Page Tools scan loaded yet.',
@@ -3555,6 +3668,17 @@ r#"<!doctype html>
   const roomHandbackBtn = document.getElementById('room-handback-btn');
   const roomThreadList = document.getElementById('room-thread-list');
 
+  const readHttpError = async (resp) => {
+    let detail = '';
+    try {
+      const data = await resp.json();
+      if (data && typeof data === 'object') {
+        detail = String(data.error || data.message || '');
+      }
+    } catch (_) {}
+    return detail ? (detail + ' (HTTP ' + resp.status + ')') : ('HTTP ' + resp.status);
+  };
+
   const renderRoomsAndReceipts = (roomsData, receiptData) => {
     if (roomsBarEl) {
       const label = document.createElement('span');
@@ -3562,10 +3686,14 @@ r#"<!doctype html>
       label.textContent = 'Rooms';
       const nodes = [label];
       const rooms = (roomsData && Array.isArray(roomsData.rooms)) ? roomsData.rooms : [];
+      if (rooms.length > 0 && rooms[0] && rooms[0].room_id) {
+        state.activeRoomId = String(rooms[0].room_id);
+      }
       let chips = 0;
       for (const room of rooms) {
-        const presence = Array.isArray(room.presence) ? room.presence : [];
-        for (const p of presence) {
+        const participants = Array.isArray(room.participants) ? room.participants
+          : (Array.isArray(room.presence) ? room.presence : []);
+        for (const p of participants) {
           const chip = document.createElement('span');
           chip.className = 'room-chip';
           chip.setAttribute('role', 'listitem');
@@ -3584,7 +3712,8 @@ r#"<!doctype html>
       if (roomThreadList) {
         const msgs = [];
         for (const room of rooms) {
-          const th = Array.isArray(room.thread) ? room.thread : [];
+          const th = Array.isArray(room.messages) ? room.messages
+            : (Array.isArray(room.thread) ? room.thread : []);
           for (const m of th.slice(-3)) {
             const item = document.createElement('span');
             item.className = 'room-chip';
@@ -3596,11 +3725,44 @@ r#"<!doctype html>
       }
     }
     if (receiptBadgeEl && receiptData) {
-      const ok = Boolean(receiptData.verified);
+      const ok = receiptData.verify ? Boolean(receiptData.verify.ok)
+        : (typeof receiptData.verified === 'boolean' ? receiptData.verified : Boolean(receiptData.ok));
       const count = Number(receiptData.count || 0);
       receiptBadgeEl.dataset.verified = ok ? 'true' : 'false';
       receiptBadgeEl.textContent = ok ? ('Receipts verified (' + count + ')') : ('Receipt check failed (' + count + ')');
     }
+  };
+
+  const ensureActiveRoom = async (forceRefresh) => {
+    if (!forceRefresh && state.activeRoomId) return state.activeRoomId;
+    const rr = await fetch('/rooms', { headers: authHeaders(false) });
+    if (!rr.ok) {
+      setStatus('Rooms failed: ' + await readHttpError(rr), 'error');
+      return null;
+    }
+    const rd = await rr.json();
+    const rooms = (rd && Array.isArray(rd.rooms)) ? rd.rooms : [];
+    if (rooms.length > 0 && rooms[0] && rooms[0].room_id) {
+      state.activeRoomId = String(rooms[0].room_id);
+      renderRoomsAndReceipts(rd, null);
+      return state.activeRoomId;
+    }
+    const cr = await fetch('/rooms', {
+      method: 'POST',
+      headers: authHeaders(true),
+      body: JSON.stringify({ room_id: 'default', title: 'Default' }),
+    });
+    if (!cr.ok) {
+      setStatus('Create room failed: ' + await readHttpError(cr), 'error');
+      return null;
+    }
+    let cd = null;
+    try { cd = await cr.json(); } catch (_) {}
+    const createdId = (cd && cd.room_id) ? String(cd.room_id)
+      : (cd && cd.room && cd.room.room_id) ? String(cd.room.room_id)
+      : 'default';
+    state.activeRoomId = createdId;
+    return createdId;
   };
 
   const fetchRoomsAndReceipts = async () => {
@@ -3611,48 +3773,113 @@ r#"<!doctype html>
       ]);
       const rd = rr.ok ? await rr.json() : null;
       const cd = cr.ok ? await cr.json() : null;
+      if (!rr.ok) setStatus('Rooms failed: ' + await readHttpError(rr), 'error');
+      if (!cr.ok) setStatus('Receipts failed: ' + await readHttpError(cr), 'error');
       renderRoomsAndReceipts(rd, cd);
-    } catch (_) {}
-  };
-
-  const sendRoomTakeover = async (op) => {
-    try {
-      const r = await fetch('/rooms/default/takeover', {
-        method: 'POST',
-        headers: authHeaders(true),
-        body: JSON.stringify({ cursor_id: 'c1', human_id: 'operator-1', role: 'operator', op, ttl_ms: 5000 }),
-      });
-      setStatus(r.ok ? (op === 'hand_back' ? 'Control handed back.' : 'Control lease acquired.') : ('Takeover HTTP ' + r.status), r.ok ? 'ok' : 'error');
-      await fetchRoomsAndReceipts();
     } catch (_) {
-      setStatus('Takeover request failed.', 'error');
+      setStatus('Room status refresh failed.', 'error');
     }
   };
 
-  if (roomTakeoverBtn) roomTakeoverBtn.addEventListener('click', () => sendRoomTakeover('request'));
-  if (roomHandbackBtn) roomHandbackBtn.addEventListener('click', () => sendRoomTakeover('hand_back'));
+  const postRoomControl = async (action, payload) => {
+    try {
+      const roomId = await ensureActiveRoom(false);
+      if (!roomId) return { ok: false, status: 0, error: 'no active room', data: null };
+      const r = await fetch('/rooms/' + encodeURIComponent(roomId) + '/' + encodeURIComponent(action), {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify(payload),
+      });
+      let data = null;
+      try { data = await r.json(); } catch (_) {}
+      if (!r.ok) {
+        if (r.status === 404) state.activeRoomId = null;
+        const detail = (data && typeof data === 'object') ? String(data.error || data.message || '') : '';
+        const msg = detail ? (detail + ' (HTTP ' + r.status + ')') : ('HTTP ' + r.status);
+        setStatus('Room ' + action + ' failed: ' + msg, 'error');
+        return { ok: false, status: r.status, error: msg, data };
+      }
+      return { ok: true, status: r.status, error: '', data };
+    } catch (_) {
+      setStatus('Room ' + action + ' request failed.', 'error');
+      return { ok: false, status: 0, error: 'request failed', data: null };
+    }
+  };
+
+  const buildPresencePayload = (opts) => ({
+    human_id: String((opts && opts.human_id) || 'operator'),
+    display_name: String((opts && opts.display_name) || (opts && opts.human_id) || 'operator'),
+    role: String((opts && opts.role) || 'operator'),
+    cursor_x: Number((opts && opts.cursor_x) || 0),
+    cursor_y: Number((opts && opts.cursor_y) || 0),
+    bubble_radius: Number((opts && opts.bubble_radius) || 90),
+    active: opts && typeof opts.active === 'boolean' ? opts.active : true,
+  });
+
+  const buildThreadPayload = (opts) => ({
+    author_id: String((opts && opts.author_id) || 'operator'),
+    author_kind: String((opts && opts.author_kind) || 'human'),
+    text: String((opts && opts.text) || ''),
+    ref: (opts && opts.ref != null) ? String(opts.ref) : null,
+    cursor_id: (opts && opts.cursor_id != null) ? String(opts.cursor_id) : 'c1',
+  });
+
+  const buildTakeoverPayload = (opts) => ({
+    cursor_id: String((opts && opts.cursor_id) || 'c1'),
+    human_id: String((opts && opts.human_id) || 'operator'),
+    ttl_s: Number((opts && opts.ttl_s) || 5.0),
+    release: Boolean(opts && opts.release),
+  });
+
+  const buildApprovePayload = (opts) => ({
+    esc_id: String((opts && opts.esc_id) || ''),
+    human_id: String((opts && opts.human_id) || 'operator'),
+    action: String((opts && opts.action) || 'create'),
+    required_k: Math.max(1, Number((opts && opts.required_k) || 1)),
+  });
+
+  const sendRoomTakeover = async (release) => {
+    const res = await postRoomControl('takeover', buildTakeoverPayload({
+      cursor_id: 'c1',
+      human_id: 'operator',
+      ttl_s: 5.0,
+      release: Boolean(release),
+    }));
+    if (res && res.ok) {
+      if (receiptBadgeEl) receiptBadgeEl.dataset.control = release ? 'agent' : 'human';
+      setStatus(release ? 'Control handed back.' : 'Control acquired.', 'ok');
+      await fetchRoomsAndReceipts();
+    }
+  };
+
+  if (roomTakeoverBtn) roomTakeoverBtn.addEventListener('click', () => sendRoomTakeover(false));
+  if (roomHandbackBtn) roomHandbackBtn.addEventListener('click', () => sendRoomTakeover(true));
   if (roomThreadPostBtn && roomThreadInput) {
     roomThreadPostBtn.addEventListener('click', async () => {
       const text = roomThreadInput.value.trim();
       if (!text) return;
-      try {
-        const r = await fetch('/rooms/default/thread', {
-          method: 'POST',
-          headers: authHeaders(true),
-          body: JSON.stringify({ author_id: 'operator-1', author_kind: 'human', text }),
-        });
-        if (r.ok) {
-          roomThreadInput.value = '';
-          setStatus('Note pinned to room.', 'ok');
-          await fetchRoomsAndReceipts();
-        } else {
-          setStatus('Room note HTTP ' + r.status, 'error');
-        }
-      } catch (_) {
-        setStatus('Room note request failed.', 'error');
+      const res = await postRoomControl('thread', buildThreadPayload({
+        author_id: 'operator',
+        author_kind: 'human',
+        text,
+        ref: null,
+        cursor_id: 'c1',
+      }));
+      if (res && res.ok) {
+        roomThreadInput.value = '';
+        setStatus('Note posted.', 'ok');
+        await fetchRoomsAndReceipts();
       }
     });
   }
+  window.__psyRoomHelpers = {
+    ensureActiveRoom,
+    postRoomControl,
+    buildPresencePayload,
+    buildThreadPayload,
+    buildTakeoverPayload,
+    buildApprovePayload,
+  };
   document.getElementById('telemetry-refresh-btn').addEventListener('click', fetchRoomsAndReceipts);
 
   window.addEventListener('resize', renderActiveView);

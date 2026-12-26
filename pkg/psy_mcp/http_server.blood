@@ -110,6 +110,18 @@ priv fn render_overlay_png(coord: psy_coord.Coordinator, width: u64, height: u64
     psy_vision.encode_rgba_png(rgba)
 }
 
+priv fn require_tool_profile(cfg: McpServerConfig, tool_name: str) -> Option<psy_net.HttpResponse> {
+    if find_tool_spec(tool_name) is .Some(spec) {
+        if !spec_in_profile(spec.name, spec.profile, cfg.tool_profile) {
+            return .Some(psy_net.HttpResponse.error_json(
+                403,
+                "forbidden: tool '$tool_name' is not enabled in profile '${cfg.tool_profile.as_str()}'",
+            ))
+        }
+    }
+    .None
+}
+
 priv fn handle_control_post(
     mut coord: psy_coord.Coordinator,
     cfg: McpServerConfig,
@@ -243,6 +255,9 @@ priv fn handle_control_post(
         }
     }
     if path == "/control/colleagues" {
+        if require_tool_profile(cfg, "fleet_manage") is .Some(deny) {
+            return deny
+        }
         let act = psy_coord.json_str(body, "action", "colleague_create")
         let mapped = if act.starts_with("colleague_") { act } else { "colleague_$act" }
         return match psy_coord.handle_fleet_platform_action(mut coord, mapped, body) {
@@ -252,6 +267,9 @@ priv fn handle_control_post(
         }
     }
     if path == "/control/seats" {
+        if require_tool_profile(cfg, "fleet_manage") is .Some(deny) {
+            return deny
+        }
         let act = psy_coord.json_str(body, "action", "seat_provision")
         let mapped = if act.starts_with("seat_") { act } else { "seat_$act" }
         return match psy_coord.handle_fleet_platform_action(mut coord, mapped, body) {
@@ -265,12 +283,19 @@ priv fn handle_control_post(
 
 priv fn handle_platform_http_route(
     mut coord: psy_coord.Coordinator,
+    cfg: McpServerConfig,
     req: psy_net.HttpRequest,
 ) -> Option<psy_net.HttpResponse> needs { std.sys.Clock } {
     if req.method == "GET" && req.path == "/rooms" {
+        if require_tool_profile(cfg, "coop_set_human_bubble") is .Some(deny) {
+            return .Some(deny)
+        }
         return .Some(psy_net.HttpResponse.ok_json(psy_coord.encode_rooms_list_json(coord)))
     }
     if req.method == "POST" && req.path == "/rooms" {
+        if require_tool_profile(cfg, "coop_set_human_bubble") is .Some(deny) {
+            return .Some(deny)
+        }
         let body = psy_coord.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
         let room_id = psy_coord.json_str(body, "room_id", "default")
         let title = psy_coord.json_str(body, "title", room_id)
@@ -278,6 +303,9 @@ priv fn handle_platform_http_route(
         return .Some(psy_net.HttpResponse.ok_json("{\"ok\":true,\"room\":$r_json}"))
     }
     if req.method == "POST" && req.path.starts_with("/rooms/") {
+        if require_tool_profile(cfg, "coop_set_human_bubble") is .Some(deny) {
+            return .Some(deny)
+        }
         let rest = req.path[7..req.path.len()].clone()
         let slash = rest.find("/") catch { NotFound => return .None }
         let room_id = psy_net.url_decode(rest[0..slash].clone())
@@ -289,13 +317,16 @@ priv fn handle_platform_http_route(
             }
         }
         if sub == "presence" {
-            let human_id = psy_coord.json_str(body, "human_id", "human-1")
+            let human_id = psy_coord.json_str(body, "human_id", "").trim()
+            if human_id.is_empty() {
+                return .Some(psy_net.HttpResponse.bad_request("missing human_id"))
+            }
             let display_name = psy_coord.json_str(body, "display_name", human_id)
-            let role = psy_coord.json_str(body, "role", "operator")
+            let role = psy_coord.json_str(body, "role", "observer")
             let color = psy_coord.json_str(body, "color", "#1d4ed8")
-            let x = psy_coord.json_f64(body, "x", 0.0)
-            let y = psy_coord.json_f64(body, "y", 0.0)
-            let radius = psy_coord.json_f64(body, "radius", 60.0)
+            let x = psy_coord.json_f64(body, "cursor_x", psy_coord.json_f64(body, "x", 0.0))
+            let y = psy_coord.json_f64(body, "cursor_y", psy_coord.json_f64(body, "y", 0.0))
+            let radius = psy_coord.json_f64(body, "bubble_radius", psy_coord.json_f64(body, "radius", 60.0))
             let active = psy_coord.json_bool(body, "active", true)
             let out = psy_coord.platform_set_room_human_bubble(mut coord, room_id, human_id, display_name, role, color, x, y, radius, active)
             return .Some(psy_net.HttpResponse.ok_json(out))
@@ -306,7 +337,7 @@ priv fn handle_platform_http_route(
             let text = psy_coord.json_str(body, "text", "")
             let x = psy_coord.json_f64_opt(body, "x")
             let y = psy_coord.json_f64_opt(body, "y")
-            let ref_id = psy_coord.json_str(body, "ref_id", "")
+            let ref_id = psy_coord.json_str(body, "ref", psy_coord.json_str(body, "ref_id", ""))
             let cursor_id = psy_coord.json_str(body, "cursor_id", "")
             let out = psy_coord.platform_room_thread_post(mut coord, room_id, author_id, author_kind, text, x, y, ref_id, cursor_id)
             return .Some(psy_net.HttpResponse.ok_json(out))
@@ -315,8 +346,23 @@ priv fn handle_platform_http_route(
             let cursor_id = psy_coord.json_str(body, "cursor_id", "c1")
             let human_id = psy_coord.json_str(body, "human_id", "")
             let role = psy_coord.json_str(body, "role", "observer")
-            let op = psy_coord.json_str(body, "op", psy_coord.json_str(body, "action", "request"))
-            let ttl_ms = psy_coord.json_i64(body, "ttl_ms", 5000)
+            let op = if psy_coord.json_bool(body, "release", false) {
+                "release"
+            } else {
+                psy_coord.json_str(body, "op", psy_coord.json_str(body, "action", "request"))
+            }
+            let raw_ttl_ms: i64 = if psy_coord.json_field_raw(body, "ttl_s").is_some() {
+                (psy_coord.json_f64(body, "ttl_s", 5.0) * 1000.0).to_i64()
+            } else {
+                psy_coord.json_i64(body, "ttl_ms", 5000)
+            }
+            let ttl_ms: i64 = if raw_ttl_ms > 300_000i64 {
+                300_000i64
+            } else if raw_ttl_ms <= 0i64 {
+                5000i64
+            } else {
+                raw_ttl_ms
+            }
             return .Some(match psy_coord.platform_room_takeover(mut coord, room_id, cursor_id, human_id, role, op, ttl_ms) {
                 .Ok(j) => psy_net.HttpResponse.ok_json(j),
                 .Err(e) => {
@@ -326,15 +372,28 @@ priv fn handle_platform_http_route(
             })
         }
         if sub == "approve" {
-            let esc_id = psy_coord.json_str(body, "esc_id", "")
+            let action = psy_domain.ascii_lower(psy_coord.json_str(body, "action", "").trim())
+            let esc_id = psy_coord.json_str(body, "esc_id", "").trim()
             let human_id = psy_coord.json_str(body, "human_id", "")
             let role = psy_coord.json_str(body, "role", "observer")
             let summary = psy_coord.json_str(body, "summary", "")
             let req_k = psy_coord.json_u64(body, "required_k", 2u64)
+            if action == "create" {
+                return .Some(match psy_coord.platform_room_create_escalation(mut coord, room_id, esc_id, human_id, summary, req_k) {
+                    .Ok(j) => psy_net.HttpResponse.ok_json(j),
+                    .Err(e) => {
+                        let code: u16 = if e.kind == .PermissionDenied { 403 } else if e.kind == .LeaseConflict { 409 } else if e.kind == .NotFound { 404 } else { 400 }
+                        psy_net.HttpResponse.error_json(code, e.message)
+                    },
+                })
+            }
+            if esc_id.is_empty() {
+                return .Some(psy_net.HttpResponse.bad_request("missing esc_id (use action='create' to create an escalation)"))
+            }
             return .Some(match psy_coord.platform_room_approve(mut coord, room_id, esc_id, human_id, role, summary, req_k) {
                 .Ok(j) => psy_net.HttpResponse.ok_json(j),
                 .Err(e) => {
-                    let code: u16 = if e.kind == .PermissionDenied { 403 } else if e.kind == .NotFound { 404 } else { 400 }
+                    let code: u16 = if e.kind == .PermissionDenied { 403 } else if e.kind == .LeaseConflict { 409 } else if e.kind == .NotFound { 404 } else { 400 }
                     psy_net.HttpResponse.error_json(code, e.message)
                 },
             })
@@ -342,15 +401,27 @@ priv fn handle_platform_http_route(
         return .None
     }
     if req.method == "GET" && req.path == "/control/receipts" {
+        if require_tool_profile(cfg, "trace_control") is .Some(deny) {
+            return .Some(deny)
+        }
         return .Some(psy_net.HttpResponse.ok_json(psy_coord.encode_receipts_json(coord)))
     }
     if req.method == "GET" && req.path == "/control/colleagues" {
+        if require_tool_profile(cfg, "fleet_manage") is .Some(deny) {
+            return .Some(deny)
+        }
         return .Some(psy_net.HttpResponse.ok_json(psy_coord.encode_colleagues_list_json(coord)))
     }
     if req.method == "GET" && req.path == "/control/seats" {
+        if require_tool_profile(cfg, "fleet_manage") is .Some(deny) {
+            return .Some(deny)
+        }
         return .Some(psy_net.HttpResponse.ok_json(psy_coord.encode_seats_list_json(coord)))
     }
     if req.method == "GET" && req.path == "/guest/delta" {
+        if require_tool_profile(cfg, "window_state") is .Some(deny) {
+            return .Some(deny)
+        }
         let seat_id = match req.query_param("seat_id") {
             .Some(s) => s,
             .None => "seat-local",
@@ -358,16 +429,22 @@ priv fn handle_platform_http_route(
         return .Some(psy_net.HttpResponse.ok_json(psy_coord.platform_guest_delta_json(coord, seat_id)))
     }
     if req.method == "POST" && req.path == "/guest/act" {
+        if require_tool_profile(cfg, "cursor_click") is .Some(deny) {
+            return .Some(deny)
+        }
         let body = psy_coord.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
         let action_class = psy_coord.json_str(body, "action_class", psy_coord.json_str(body, "action", ""))
         if action_class.trim().is_empty() {
             return .Some(psy_net.HttpResponse.bad_request("missing action_class or action"))
         }
         let target_origin = psy_coord.json_str(body, "origin", "")
-        let trust = psy_coord.parse_trust_level(psy_coord.json_str(body, "input_trust", "untrusted_web"))
+        // Never trust caller-supplied input_trust on /guest/act.
+        let trust = psy_domain.TrustLevel.UntrustedWeb
         let seat_id = psy_coord.json_str(body, "seat_id", "seat-local")
         let fo_opt: Option<u32> = if psy_coord.json_field_raw(body, "parallel_fanout").is_some() {
-            .Some(psy_coord.json_u64(body, "parallel_fanout", 1u64).to_u32())
+            let raw_fo = psy_coord.json_u64(body, "parallel_fanout", 1u64)
+            let clamped_fo = if raw_fo > 4_294_967_295u64 { 4_294_967_295u64 } else { raw_fo }
+            .Some(clamped_fo.to_u32())
         } else {
             .None
         }
@@ -402,7 +479,7 @@ priv fn write_static_html_quiet(
     keep_alive: bool,
 ) -> bool needs { std.sys.Stdio, std.sys.Net } {
     let conn_val = if keep_alive { "keep-alive" } else { "close" }
-    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body_bytes.len()}\r\nConnection: $conn_val\r\n\r\n"
+    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body_bytes.len()}\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: $conn_val\r\n\r\n"
     let ok = try {
         psy_net.send_all_bytes(fd, std.bytes.of_str(hdr).view_of())?
         psy_net.send_all_bytes(fd, body_bytes)?
@@ -443,10 +520,21 @@ priv fn handle_http_connection(
     let rx_buf = std.bytes.Bytes.with_capacity(4096)
     let req_idx: u64 = 0
     while req_idx < MAX_KEEPALIVE_REQS {
-        let idle_ms: u64 = if req_idx == 0 { 0u64 } else if registered { 25u64 } else { 0u64 }
-        let req_opt = psy_net.read_http_request_polled(fd, mut rx_buf, mut poller, 8 * 1024 * 1024, idle_ms) catch {
+        let idle_ms: u64 = if req_idx == 0 { 5000u64 } else if registered { 25u64 } else { 5000u64 }
+        let req_opt = psy_net.read_http_request_polled_deadline(
+            fd,
+            mut rx_buf,
+            mut poller,
+            8 * 1024 * 1024,
+            idle_ms,
+            psy_net.DEFAULT_HTTP_REQUEST_DEADLINE_MS,
+        ) catch {
             e => {
-                let err_resp = psy_net.HttpResponse.bad_request(e.message)
+                let err_resp = if e.message.contains("deadline") {
+                    psy_net.HttpResponse.error_json(408, e.message)
+                } else {
+                    psy_net.HttpResponse.bad_request(e.message)
+                }
                 let _ = write_resp_conn(fd, mut err_resp, false)
                 return
             },
@@ -483,7 +571,11 @@ priv fn handle_single_http_request(
         return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
-    // 3. Origin allowlist guard.
+    // 3. Host & Origin allowlist guard (mitigates DNS rebinding and CSWSH/CSRF).
+    if !psy_net.check_host_allowed(req, cfg.host) {
+        let resp = psy_net.HttpResponse.error_json(403, "forbidden: Host header not allowed")
+        return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
+    }
     if !psy_net.check_origin_allowed(req, cfg.allowed_origins) {
         let resp = psy_net.HttpResponse.error_json(403, "forbidden: Origin header not allowed")
         return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
@@ -815,7 +907,7 @@ priv fn handle_single_http_request(
         return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
-    if handle_platform_http_route(mut coord, req) is .Some(presp) {
+    if handle_platform_http_route(mut coord, cfg, req) is .Some(presp) {
         return write_resp_conn(fd, mut presp, keep_alive) && keep_alive
     }
 

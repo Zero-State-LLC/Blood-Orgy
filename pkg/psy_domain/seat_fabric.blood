@@ -129,6 +129,9 @@ priv fn sf_clone_snapshot(s: SeatSnapshot) -> SeatSnapshot {
     }
 }
 
+pub const MAX_SEATS: u64 = 1024u64
+pub const MAX_SNAPSHOTS: u64 = 4096u64
+
 /// Provision a new `VirtualSeat` in the `Ready` state.
 pub fn provision_seat(
     mut fabric: SeatFabricState,
@@ -141,6 +144,9 @@ pub fn provision_seat(
     let id = seat_id.trim()
     if id.is_empty() {
         return .Err("empty_seat_id")
+    }
+    if fabric.seats.len() >= MAX_SEATS {
+        return .Err("seat_limit_reached")
     }
     if sf_seat_index(fabric, id) is .Some(_) {
         return .Err("duplicate_seat_id:${id}")
@@ -166,7 +172,10 @@ pub fn snapshot_seat(
     seat_id: str,
     snapshot_id: str,
 ) -> Result<SeatSnapshot, str> {
-    let idx = match sf_seat_index(fabric, seat_id) {
+    if fabric.snapshots.len() >= MAX_SNAPSHOTS {
+        return .Err("snapshot_limit_reached")
+    }
+    let idx = match sf_seat_index(fabric, seat_id.trim()) {
         .Some(i) => i,
         .None => return .Err("unknown_seat:${seat_id}"),
     }
@@ -237,28 +246,52 @@ pub fn fork_seat(
     .Ok(forked)
 }
 
+priv fn sf_opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(av) {
+        if b is .Some(bv) {
+            return av == bv
+        }
+    }
+    false
+}
+
 /// Collapse a speculative fork race: keep `winner_seat_id` as `Ready` with its lineage
-/// intact and retire every losing sibling in `sibling_seat_ids`.
+/// intact and retire every losing sibling in `sibling_seat_ids` that shares the same
+/// fork parent/snapshot lineage.
 pub fn collapse_fork(
     mut fabric: SeatFabricState,
     winner_seat_id: str,
     sibling_seat_ids: [str],
 ) -> Result<VirtualSeat, str> {
-    let widx = match sf_seat_index(fabric, winner_seat_id) {
+    let wid = winner_seat_id.trim()
+    let widx = match sf_seat_index(fabric, wid) {
         .Some(i) => i,
-        .None => return .Err("unknown_winner_seat:${winner_seat_id}"),
+        .None => return .Err("unknown_winner_seat:${wid}"),
     }
     if fabric.seats[widx].state == .Retired {
-        return .Err("winner_seat_retired:${winner_seat_id}")
+        return .Err("winner_seat_retired:${wid}")
     }
+    let w_parent = sf_clone_opt_str(fabric.seats[widx].parent_seat_id)
+    let w_snap = sf_clone_opt_str(fabric.seats[widx].snapshot_id)
+    let retire_indices: Vec<u64> = []
     for i in 0..sibling_seat_ids.len() {
-        let sib = sibling_seat_ids[i]
-        if sib == winner_seat_id {
+        let sib = sibling_seat_ids[i].trim()
+        if sib.is_empty() || sib == wid {
             continue
         }
-        if sf_seat_index(fabric, sib) is .Some(sidx) {
-            fabric.seats[sidx].state = .Retired
+        let sidx = match sf_seat_index(fabric, sib) {
+            .Some(idx) => idx,
+            .None => return .Err("unknown_sibling_seat:${sib}"),
         }
+        let same_parent = sf_opt_str_eq(sf_clone_opt_str(w_parent), sf_clone_opt_str(fabric.seats[sidx].parent_seat_id))
+        let same_snap = sf_opt_str_eq(sf_clone_opt_str(w_snap), sf_clone_opt_str(fabric.seats[sidx].snapshot_id))
+        if !same_parent && !same_snap {
+            return .Err("sibling_lineage_mismatch:${sib}")
+        }
+        retire_indices.push(sidx)
+    }
+    for i in 0..retire_indices.len() {
+        fabric.seats[retire_indices[i]].state = .Retired
     }
     fabric.seats[widx].state = .Ready
     .Ok(sf_clone_seat(fabric.seats[widx]))
@@ -269,7 +302,10 @@ pub fn retire_seat(
     mut fabric: SeatFabricState,
     seat_id: str,
 ) -> Result<VirtualSeat, str> {
-    let idx = match sf_seat_index(fabric, seat_id) {
+    if fabric.snapshots.len() >= MAX_SNAPSHOTS {
+        return .Err("snapshot_limit_reached")
+    }
+    let idx = match sf_seat_index(fabric, seat_id.trim()) {
         .Some(i) => i,
         .None => return .Err("unknown_seat:${seat_id}"),
     }

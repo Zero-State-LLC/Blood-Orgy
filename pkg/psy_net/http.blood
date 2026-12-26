@@ -2,6 +2,10 @@ namespace psy_net
 
 pub const MAX_HTTP_HEADER_BYTES: u64 = 65_536
 pub const MAX_HTTP_BODY_BYTES: u64 = 64 * 1024 * 1024
+pub const MAX_HTTP_CHUNKS: u64 = 65_536
+pub const MAX_STATIC_FILE_BYTES: u64 = 16 * 1024 * 1024
+pub const DEFAULT_HTTP_IDLE_MS: u64 = 5_000
+pub const DEFAULT_HTTP_REQUEST_DEADLINE_MS: u64 = 15_000
 
 /// Single HTTP header name/value pair.
 @derive(Eq, Show)
@@ -99,6 +103,7 @@ pub fn http_reason_phrase(status: u16) -> str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         409 => "Conflict",
         413 => "Payload Too Large",
         429 => "Too Many Requests",
@@ -206,17 +211,31 @@ pub fn HttpResponse.body_text(resp: HttpResponse) -> str {
     bytes_to_str_lossy(resp.body.view_of())
 }
 
+priv fn strip_crlf_and_nul(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != 0 && b != 13 && b != 10 {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
 /// Encode an `HttpResponse` into raw HTTP/1.1 wire bytes.
 pub fn HttpResponse.encode_bytes(resp: HttpResponse) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(128 + resp.body.len())
-    out.push_str("HTTP/1.1 ${resp.status} ${resp.reason}\r\n")
+    let safe_reason = strip_crlf_and_nul(resp.reason)
+    out.push_str("HTTP/1.1 ${resp.status} ${safe_reason}\r\n")
     let has_content_len = false
     for i in 0..resp.headers.len() {
         let h = resp.headers[i]
-        if psy_domain.ascii_lower(h.name.trim()) == "content-length" {
+        let safe_name = strip_crlf_and_nul(h.name)
+        let safe_val = strip_crlf_and_nul(h.value)
+        if psy_domain.ascii_lower(safe_name.trim()) == "content-length" {
             has_content_len = true
         }
-        out.push_str("${h.name}: ${h.value}\r\n")
+        out.push_str("${safe_name}: ${safe_val}\r\n")
     }
     if !has_content_len && resp.status != 204 {
         out.push_str("Content-Length: ${resp.body.len()}\r\n")
@@ -228,7 +247,7 @@ pub fn HttpResponse.encode_bytes(resp: HttpResponse) -> Vec<u8> {
 
 /// Parse an HTTP/1.1 request from `buf`.
 /// Returns `.None` if incomplete, `.Some((req, consumed_bytes))` on success,
-/// or fails with `PsyError.malformed` if syntactically invalid or exceeds bounds.
+/// or fails with `PsyError.malformed` if syntactically invalid, smuggled, or exceeds bounds.
 pub fn parse_http_request(buf: [u8]) -> Option<(HttpRequest, u64)> fails { psy_types.PsyError } {
     let sep = [13u8, 10u8, 13u8, 10u8]
     let hdr_end = match find_bytes(buf, sep, 0) {
@@ -248,16 +267,22 @@ pub fn parse_http_request(buf: [u8]) -> Option<(HttpRequest, u64)> fails { psy_t
     if lines.is_empty() {
         fail psy_types.PsyError.malformed("empty HTTP request")
     }
-    let req_line = lines[0].trim()
-    let parts = req_line.split(" ")
-    if parts.len() < 3 {
-        fail psy_types.PsyError.malformed("malformed HTTP request line: '$req_line'")
+    let req_line = lines[0]
+    if has_crlf_or_nul(req_line) {
+        fail psy_types.PsyError.malformed("HTTP request line contains bare CR/LF/NUL")
     }
-    let method = parts[0].trim()
-    let target = parts[1].trim()
-    let version = parts[2].trim()
+    let parts = req_line.split(" ")
+    if parts.len() != 3 {
+        fail psy_types.PsyError.malformed("malformed HTTP request line")
+    }
+    let method = parts[0].clone()
+    let target = parts[1].clone()
+    let version = parts[2].clone()
     if method.is_empty() || target.is_empty() || !version.starts_with("HTTP/1.") {
-        fail psy_types.PsyError.malformed("invalid HTTP request line: '$req_line'")
+        fail psy_types.PsyError.malformed("invalid HTTP request line")
+    }
+    if has_ctl_byte(method) || has_ctl_byte(target) || has_ctl_byte(version) {
+        fail psy_types.PsyError.malformed("HTTP request line contains control byte")
     }
 
     let qidx = target.find("?") catch { NotFound => target.len() }
@@ -266,20 +291,40 @@ pub fn parse_http_request(buf: [u8]) -> Option<(HttpRequest, u64)> fails { psy_t
 
     let headers: Vec<HttpHeader> = []
     let content_length: u64 = 0
+    let has_content_length = false
+    let has_transfer_encoding = false
     for i in 1..lines.len() {
         let line = lines[i]
         if line.is_empty() {
             continue
         }
+        if has_crlf_or_nul(line) {
+            fail psy_types.PsyError.malformed("HTTP header contains bare CR/LF/NUL")
+        }
         let colon = line.find(":") catch {
-            NotFound => fail psy_types.PsyError.malformed("malformed HTTP header line: '$line'")
+            NotFound => fail psy_types.PsyError.malformed("malformed HTTP header line")
         }
-        let hname = line[0..colon].clone().trim()
+        let raw_name = line[0..colon].clone()
+        if raw_name.is_empty() || has_ctl_byte(raw_name) {
+            fail psy_types.PsyError.malformed("invalid HTTP header name")
+        }
+        // RFC 9112 §5.1: no whitespace allowed inside or before ':' in field name.
+        for ni in 0..raw_name.len() {
+            let nb = raw_name.byte(ni)
+            if nb == 32 || nb == 9 {
+                fail psy_types.PsyError.malformed("whitespace in HTTP header name")
+            }
+        }
+        let hname = raw_name
         let hval = line[(colon + 1)..line.len()].clone().trim()
-        if hname.is_empty() {
-            fail psy_types.PsyError.malformed("empty HTTP header name")
+        if has_crlf_or_nul(hval) {
+            fail psy_types.PsyError.malformed("HTTP header value contains CR/LF/NUL")
         }
-        if psy_domain.ascii_lower(hname) == "content-length" {
+        let lower_name = psy_domain.ascii_lower(hname)
+        if lower_name == "content-length" {
+            if has_content_length {
+                fail psy_types.PsyError.malformed("duplicate Content-Length header")
+            }
             let cl = std.text.parse_u64(hval) catch {
                 std.Malformed { .. } => fail psy_types.PsyError.malformed("invalid Content-Length: '$hval'"),
                 std.Overflow { .. } => fail psy_types.PsyError.malformed("Content-Length overflow: '$hval'"),
@@ -288,11 +333,47 @@ pub fn parse_http_request(buf: [u8]) -> Option<(HttpRequest, u64)> fails { psy_t
                 fail psy_types.PsyError.malformed("HTTP body exceeds maximum size: $cl")
             }
             content_length = cl
+            has_content_length = true
+        } else if lower_name == "transfer-encoding" {
+            if has_transfer_encoding {
+                fail psy_types.PsyError.malformed("duplicate Transfer-Encoding header")
+            }
+            let te_low = psy_domain.ascii_lower(hval)
+            if te_low != "chunked" {
+                fail psy_types.PsyError.malformed("unsupported Transfer-Encoding: '$hval'")
+            }
+            has_transfer_encoding = true
         }
         headers.push(HttpHeader { name: hname, value: hval })
     }
 
+    if has_transfer_encoding && has_content_length {
+        fail psy_types.PsyError.malformed("conflicting Transfer-Encoding and Content-Length headers")
+    }
+
     let body_start = hdr_end + 4
+    if has_transfer_encoding {
+        let decoded_opt = decode_chunked_body_prefix(buf[body_start..buf.len()])?
+        let .Some((body, raw_consumed)) = decoded_opt else { return .None }
+        if raw_consumed > std.u64.MAX - body_start {
+            fail psy_types.PsyError.malformed("chunked request size overflow")
+        }
+        return .Some((
+            HttpRequest {
+                method,
+                target,
+                path,
+                query,
+                headers,
+                body,
+            },
+            body_start + raw_consumed,
+        ))
+    }
+
+    if content_length > std.u64.MAX - body_start {
+        fail psy_types.PsyError.malformed("HTTP request size overflow")
+    }
     let needed = body_start + content_length
     if buf.len() < needed {
         return .None
@@ -458,21 +539,140 @@ pub fn read_http_request_buffered(
     .None
 }
 
+/// Read a single complete HTTP/1.1 request using a reusable buffer, caller-owned `Poller`,
+/// initial idle timeout, and an overall header/body deadline (mitigating Slowloris attacks).
+pub fn read_http_request_polled_deadline(
+    fd: std.os.Fd,
+    mut rx_buf: std.bytes.Bytes,
+    mut poller: std.sys.Poller,
+    max_bytes: u64,
+    idle_timeout_ms: u64,
+    total_deadline_ms: u64,
+) -> Option<HttpRequest> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { psy_types.PsyError } {
+    let limit = if max_bytes == 0 { MAX_HTTP_BODY_BYTES } else { max_bytes }
+    if rx_buf.len() > 0 {
+        let parsed = parse_http_request(rx_buf.view_of())?
+        if parsed is .Some((req, consumed)) {
+            let next = std.bytes.Bytes.with_capacity(if rx_buf.len() > consumed { rx_buf.len() - consumed } else { 4096 })
+            if rx_buf.len() > consumed {
+                next.push_bytes(rx_buf.view_of()[consumed..rx_buf.len()])
+            }
+            rx_buf = next
+            return .Some(req)
+        }
+    }
+
+    let eff_idle_ms = if idle_timeout_ms == 0 { DEFAULT_HTTP_IDLE_MS } else { idle_timeout_ms }
+    let eff_deadline_ms = if total_deadline_ms == 0 { DEFAULT_HTTP_REQUEST_DEADLINE_MS } else { total_deadline_ms }
+    let start_ns = std.sys.Clock.now()
+    let deadline_ns = if eff_deadline_ms > (std.u64.MAX - start_ns) / 1_000_000 {
+        std.u64.MAX
+    } else {
+        start_ns + eff_deadline_ms * 1_000_000
+    }
+    let idle_ns = if eff_idle_ms > std.u64.MAX / 1_000_000 {
+        std.u64.MAX
+    } else {
+        eff_idle_ms * 1_000_000
+    }
+
+    std.sys.Net.set_nonblocking(fd, true) catch {
+        err => fail psy_types.PsyError.net("HTTP set_nonblocking failed (${err.kind.message()})")
+    }
+    defer {
+        let _ = try std.sys.Net.set_nonblocking(fd, false)
+    }
+
+    let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(4)
+    let got_any_bytes = rx_buf.len() > 0
+    while true {
+        if rx_buf.len() > 0 {
+            let parsed = parse_http_request(rx_buf.view_of())?
+            if parsed is .Some((req, consumed)) {
+                let next = std.bytes.Bytes.with_capacity(if rx_buf.len() > consumed { rx_buf.len() - consumed } else { 4096 })
+                if rx_buf.len() > consumed {
+                    next.push_bytes(rx_buf.view_of()[consumed..rx_buf.len()])
+                }
+                rx_buf = next
+                return .Some(req)
+            }
+        }
+        if rx_buf.len() >= limit {
+            fail psy_types.PsyError.malformed("HTTP request exceeded max_bytes ($limit)")
+        }
+        let now_ns = std.sys.Clock.now()
+        if now_ns >= deadline_ns {
+            fail psy_types.PsyError.net("HTTP request deadline exceeded")
+        }
+        let rem_ns = deadline_ns - now_ns
+        let wait_ns = if !got_any_bytes && idle_ns < rem_ns { idle_ns } else { rem_ns }
+        let res = try std.sys.Net.recv_upto(fd, mut rx_buf, 8192)
+        match res {
+            .Ok(n) => {
+                if n == 0 {
+                    return .None
+                }
+                got_any_bytes = true
+            },
+            .Err(err) => {
+                if err.is_interrupted() {
+                    continue
+                }
+                if err.kind == .WouldBlock {
+                    let ready = std.sys.Poll.wait(mut poller, mut evs, .Some(wait_ns)) catch {
+                        perr => {
+                            if perr.is_interrupted() {
+                                continue
+                            }
+                            fail psy_types.PsyError.net("HTTP poll wait failed (${perr.kind.message()})")
+                        },
+                    }
+                    if ready == 0 {
+                        if !got_any_bytes {
+                            return .None
+                        }
+                        fail psy_types.PsyError.net("HTTP request deadline exceeded")
+                    }
+                    continue
+                }
+                fail psy_types.PsyError.net("failed reading HTTP request (${err.kind.message()})")
+            },
+        }
+    }
+    .None
+}
+
 /// Write an encoded HTTP/1.1 response to a socket.
 pub fn write_http_response(fd: std.os.Fd, resp: HttpResponse) needs { std.sys.Net } fails { psy_types.PsyError } {
+    if has_crlf_or_nul(resp.reason) {
+        fail psy_types.PsyError.invalid("HTTP response reason contains CR/LF/NUL")
+    }
+    for i in 0..resp.headers.len() {
+        validate_http_header(resp.headers[i].name, resp.headers[i].value)?
+    }
     let wire = resp.encode_bytes()
     send_all_bytes(fd, wire.view_of())?
 }
 
-/// Decode an HTTP/1.1 `Transfer-Encoding: chunked` body.
-pub fn decode_chunked_body(raw: [u8]) -> Vec<u8> fails { psy_types.PsyError } {
+/// Decode a chunked HTTP/1.1 body prefix. Returns `.None` if incomplete,
+/// `.Some((decoded_bytes, raw_bytes_consumed))` on success, or fails on malformed/overflow.
+pub fn decode_chunked_body_prefix(raw: [u8]) -> Option<(Vec<u8>, u64)> fails { psy_types.PsyError } {
     let out = Vec.new<u8>()
     let crlf = [13u8, 10u8]
     let pos: u64 = 0
-    while pos < raw.len() {
+    let chunks: u64 = 0
+    while true {
+        if pos >= raw.len() {
+            return .None
+        }
         let line_end = match find_bytes(raw, crlf, pos) {
             .Some(idx) => idx,
-            .None => fail psy_types.PsyError.malformed("truncated chunk size line"),
+            .None => {
+                if raw.len() - pos > 1024 {
+                    fail psy_types.PsyError.malformed("chunk size line exceeds limit")
+                }
+                return .None
+            },
         }
         let size_line = bytes_to_str_lossy(raw[pos..line_end])
         let semi = size_line.find(";") catch { NotFound => size_line.len() }
@@ -484,23 +684,59 @@ pub fn decode_chunked_body(raw: [u8]) -> Vec<u8> fails { psy_types.PsyError } {
         let chunk_len = parse_hex_u64(hex_part)?
         pos = line_end + 2
         if chunk_len == 0 {
-            return out
+            if pos + 2 <= raw.len() && raw[pos] == 13 && raw[pos + 1] == 10 {
+                return .Some((out, pos + 2))
+            }
+            if raw.len() - pos < 2 {
+                return .None
+            }
+            // Optional trailer section ended by CRLF CRLF, bounded by MAX_HTTP_HEADER_BYTES.
+            let trailer_sep = [13u8, 10u8, 13u8, 10u8]
+            match find_bytes(raw, trailer_sep, pos) {
+                .Some(tend) => {
+                    if tend - pos > MAX_HTTP_HEADER_BYTES {
+                        fail psy_types.PsyError.malformed("chunked trailers exceed maximum size")
+                    }
+                    return .Some((out, tend + 4))
+                },
+                .None => {
+                    if raw.len() - pos > MAX_HTTP_HEADER_BYTES {
+                        fail psy_types.PsyError.malformed("chunked trailers exceed maximum size")
+                    }
+                    return .None
+                },
+            }
         }
-        if out.len() + chunk_len > MAX_HTTP_BODY_BYTES {
+        chunks = chunks + 1
+        if chunks > MAX_HTTP_CHUNKS {
+            fail psy_types.PsyError.malformed("too many HTTP chunks")
+        }
+        if chunk_len > MAX_HTTP_BODY_BYTES || chunk_len > MAX_HTTP_BODY_BYTES - out.len() {
             fail psy_types.PsyError.malformed("chunked body exceeds maximum size")
         }
-        if pos + chunk_len > raw.len() {
-            fail psy_types.PsyError.malformed("truncated chunk payload")
+        if chunk_len > raw.len() - pos {
+            return .None
         }
         out.push_bytes(raw[pos..(pos + chunk_len)])
         pos = pos + chunk_len
-        if pos + 2 <= raw.len() && raw[pos] == 13 && raw[pos + 1] == 10 {
+        if raw.len() - pos < 2 {
+            return .None
+        }
+        if raw[pos] == 13 && raw[pos + 1] == 10 {
             pos = pos + 2
         } else {
             fail psy_types.PsyError.malformed("missing CRLF after chunk payload")
         }
     }
-    out
+    .None
+}
+
+/// Decode an HTTP/1.1 `Transfer-Encoding: chunked` body.
+pub fn decode_chunked_body(raw: [u8]) -> Vec<u8> fails { psy_types.PsyError } {
+    match decode_chunked_body_prefix(raw)? {
+        .Some((out, _)) => out,
+        .None => fail psy_types.PsyError.malformed("truncated chunked body"),
+    }
 }
 
 /// Parse HTTP/1.1 response header block and return `(status, reason, headers, body_start)`.
@@ -581,12 +817,23 @@ pub fn http_request(
     if parsed.scheme == "https" || parsed.scheme == "wss" {
         fail psy_types.PsyError.unsupported("TLS/HTTPS not supported by zero-dep TCP client yet: $url")
     }
+    if method.is_empty() || has_ctl_byte(method) || method.contains(" ") {
+        fail psy_types.PsyError.invalid("invalid outbound HTTP method")
+    }
+    let req_target = parsed.request_target()
+    let host_hdr = parsed.host_header()
+    if has_ctl_byte(req_target) || req_target.contains(" ") || has_ctl_byte(host_hdr) {
+        fail psy_types.PsyError.invalid("outbound HTTP request line or Host contains invalid bytes")
+    }
+    for i in 0..headers.len() {
+        validate_http_header(headers[i].name, headers[i].value)?
+    }
     let fd = tcp_connect(parsed.host, parsed.port, timeout_ms)?
     defer std.sys.Net.close_quiet(move fd)
 
     // Build HTTP/1.1 request wire bytes.
     let req_buf = std.bytes.Bytes.with_capacity(256 + body.len())
-    req_buf.push_str("${method} ${parsed.request_target()} HTTP/1.1\r\n")
+    req_buf.push_str("${method} ${req_target} HTTP/1.1\r\n")
     let has_host = false
     let has_conn = false
     let has_cl = false
@@ -599,7 +846,7 @@ pub fn http_request(
         req_buf.push_str("${h.name}: ${h.value}\r\n")
     }
     if !has_host {
-        req_buf.push_str("Host: ${parsed.host_header()}\r\n")
+        req_buf.push_str("Host: ${host_hdr}\r\n")
     }
     if !has_cl && body.len() > 0 {
         req_buf.push_str("Content-Length: ${body.len()}\r\n")
@@ -661,6 +908,10 @@ pub fn http_request(
         .None => .None,
     }
 
+    if is_chunked && content_len.is_some() {
+        fail psy_types.PsyError.malformed("conflicting Transfer-Encoding and Content-Length in response")
+    }
+
     if is_chunked {
         let terminator = [48u8, 13u8, 10u8, 13u8, 10u8]
         while true {
@@ -687,6 +938,9 @@ pub fn http_request(
     }
 
     if content_len is .Some(expected) {
+        if expected > std.u64.MAX - body_start {
+            fail psy_types.PsyError.malformed("response body size overflow")
+        }
         let target_total = body_start + expected
         while rx.len() < target_total {
             let want = target_total - rx.len()
@@ -769,18 +1023,13 @@ pub fn http_post_json(
     http_request("POST", url, headers, body.view_of(), timeout_ms)?
 }
 
-/// Constant-time string comparison (avoids early-exit timing leaks for auth tokens).
+/// Constant-time string comparison via fixed 32-byte SHA-256 digests and `std.crypto.ct_eq`.
 pub fn constant_time_eq(a: str, b: str) -> bool {
-    let la = a.len()
-    let lb = b.len()
-    let max_len = if la > lb { la } else { lb }
-    let diff: u8 = if la != lb { 1 } else { 0 }
-    for i in 0..max_len {
-        let ba: u8 = if i < la { a.byte(i) } else { 0 }
-        let bb: u8 = if i < lb { b.byte(i) } else { 0 }
-        diff = diff | (ba ^ bb)
-    }
-    diff == 0
+    let ba = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    let da = std.crypto.sha256(ba.view_of())
+    let db = std.crypto.sha256(bb.view_of())
+    std.crypto.ct_eq(da[0..32], db[0..32])
 }
 
 /// Verify Bearer authentication strictly via `Authorization: Bearer <token>`.
@@ -799,15 +1048,113 @@ pub fn check_bearer_auth(req: HttpRequest, expected_token: Option<str>) -> bool 
     }
 }
 
+/// Validate the HTTP `Host` header against loopback hosts plus the configured `bind_host`.
+/// Mitigates DNS rebinding and malformed/duplicate `Host` header attacks.
+pub fn check_host_allowed(req: HttpRequest, bind_host: str) -> bool {
+    let found: Option<str> = .None
+    for i in 0..req.headers.len() {
+        if psy_domain.ascii_lower(req.headers[i].name.trim()) == "host" {
+            if found.is_some() {
+                return false
+            }
+            found = .Some(req.headers[i].value.clone())
+        }
+    }
+    let raw = match found {
+        .Some(v) => v.trim(),
+        .None => return false,
+    }
+    if raw.is_empty() {
+        return false
+    }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 || b >= 127 || b == 64 || b == 47 || b == 92 || b == 63 || b == 35 {
+            return false
+        }
+    }
+    let host = ""
+    let port_str = ""
+    if raw.byte(0) == 91 {
+        let close = raw.find("]") catch { NotFound => return false }
+        host = raw[1..close].clone()
+        if close + 1 < raw.len() {
+            if raw.byte(close + 1) != 58 {
+                return false
+            }
+            port_str = raw[(close + 2)..raw.len()].clone()
+            if port_str.is_empty() {
+                return false
+            }
+        }
+    } else {
+        let colon = raw.find(":") catch { NotFound => raw.len() }
+        if colon < raw.len() {
+            host = raw[0..colon].clone()
+            port_str = raw[(colon + 1)..raw.len()].clone()
+            if port_str.is_empty() || port_str.contains(":") {
+                return false
+            }
+        } else {
+            host = raw
+        }
+    }
+    if !port_str.is_empty() {
+        let pv = std.text.parse_u64(port_str) catch {
+            std.Malformed { .. } => return false,
+            std.Overflow { .. } => return false,
+        }
+        if pv == 0 || pv > 65535 {
+            return false
+        }
+    }
+    let h = psy_domain.ascii_lower(host)
+    if h.ends_with(".") {
+        h = h[0..(h.len() - 1)].clone()
+    }
+    if h.is_empty() {
+        return false
+    }
+    if h == "localhost" || h == "::1" || h == "::ffff:127.0.0.1" {
+        return true
+    }
+    if psy_domain.parse_ipv4_octets(h) is .Some((a, _, _, _)) {
+        if a == 127u8 {
+            return true
+        }
+    }
+    let bh = psy_domain.ascii_lower(bind_host.trim())
+    if bh.starts_with("[") && bh.ends_with("]") && bh.len() >= 2 {
+        bh = bh[1..(bh.len() - 1)].clone()
+    }
+    if bh.ends_with(".") {
+        bh = bh[0..(bh.len() - 1)].clone()
+    }
+    if !bh.is_empty() && bh != "0.0.0.0" && bh != "::" && h == bh {
+        return true
+    }
+    false
+}
+
 /// Check whether an HTTP request's `Origin` header is permitted.
 /// Requests without an `Origin` header (non-browser CLI/MCP clients) are allowed.
+/// Rejects `Origin: null`, empty `Origin`, CRLF/control/non-ASCII bytes, and userinfo.
 pub fn check_origin_allowed(req: HttpRequest, allowed_origins: Vec<str>) -> bool {
     let origin = match req.header("origin") {
         .Some(o) => o.trim(),
         .None => return true,
     }
     if origin.is_empty() {
-        return true
+        return false
+    }
+    for i in 0..origin.len() {
+        let b = origin.byte(i)
+        if b <= 32 || b >= 127 {
+            return false
+        }
+    }
+    if psy_domain.ascii_lower(origin) == "null" {
+        return false
     }
     // Origins must not contain userinfo (`@`).
     if origin.contains("@") {
@@ -828,6 +1175,7 @@ pub fn check_origin_allowed(req: HttpRequest, allowed_origins: Vec<str>) -> bool
         return origin_host == "localhost"
             || origin_host == "127.0.0.1"
             || origin_host == "::1"
+            || origin_host == "::ffff:127.0.0.1"
     }
     let origin_lower = psy_domain.ascii_lower(origin)
     for i in 0..allowed_origins.len() {
@@ -864,18 +1212,23 @@ pub fn write_sse_headers(
     out.push_str("Connection: keep-alive\r\n")
     out.push_str("X-Accel-Buffering: no\r\n")
     if cors_origin is .Some(o) {
-        if !o.trim().is_empty() {
-            out.push_str("Access-Control-Allow-Origin: ${o.trim()}\r\n")
+        let ot = o.trim()
+        if !ot.is_empty() {
+            if has_ctl_byte(ot) {
+                fail psy_types.PsyError.invalid("SSE CORS origin contains control byte")
+            }
+            out.push_str("Access-Control-Allow-Origin: ${ot}\r\n")
         }
     }
     out.push_str("\r\n")
     send_all_bytes(fd, out.view_of())?
 }
 
-/// Write one SSE `data: ...\n\n` chunk.
+/// Write one SSE `data: ...\n\n` chunk (stripping CR/NUL to prevent frame/header injection).
 pub fn write_sse_chunk(fd: std.os.Fd, data: str) needs { std.sys.Net } fails { psy_types.PsyError } {
-    let out = std.bytes.Bytes.with_capacity(data.len() + 16)
-    let lines = data.split("\n")
+    let clean = data.replace("\r", "").replace("\0", "")
+    let out = std.bytes.Bytes.with_capacity(clean.len() + 16)
+    let lines = clean.split("\n")
     for i in 0..lines.len() {
         out.push_str("data: ${lines[i]}\r\n")
     }
@@ -889,6 +1242,9 @@ pub fn write_mjpeg_headers(
     boundary: str,
 ) needs { std.sys.Net } fails { psy_types.PsyError } {
     let b = if boundary.trim().is_empty() { "frame" } else { boundary.trim() }
+    if has_ctl_byte(b) {
+        fail psy_types.PsyError.invalid("MJPEG boundary contains control byte")
+    }
     let out = std.bytes.Bytes.with_capacity(192)
     out.push_str("HTTP/1.1 200 OK\r\n")
     out.push_str("Content-Type: multipart/x-mixed-replace; boundary=$b\r\n")
@@ -907,6 +1263,9 @@ pub fn write_mjpeg_frame(
 ) needs { std.sys.Net } fails { psy_types.PsyError } {
     let b = if boundary.trim().is_empty() { "frame" } else { boundary.trim() }
     let ct = if content_type.trim().is_empty() { "image/jpeg" } else { content_type.trim() }
+    if has_ctl_byte(b) || has_ctl_byte(ct) {
+        fail psy_types.PsyError.invalid("MJPEG frame header contains control byte")
+    }
     let out = std.bytes.Bytes.with_capacity(128 + jpeg_or_png.len())
     out.push_str("--$b\r\n")
     out.push_str("Content-Type: $ct\r\n")
@@ -944,21 +1303,21 @@ pub fn mime_type_for_path(path: str) -> str {
 }
 
 /// Strictly validate a relative static file path against traversal attacks.
-/// Rejects NUL bytes, backslashes, leading `/`, drive prefixes, `..` segments, and percent-encoded `..`.
+/// Rejects NUL/control bytes, backslashes, leading `/`, drive prefixes, `..` segments, and percent-encoded `..`.
 pub fn is_safe_rel_path(rel_path: str) -> bool {
     if rel_path.is_empty() {
         return false
     }
     for i in 0..rel_path.len() {
         let b = rel_path.byte(i)
-        if b == 0 || b == 92 {
+        if b < 32 || b == 127 || b == 92 {
             return false
         }
     }
     let decoded = url_decode(rel_path)
     for i in 0..decoded.len() {
         let b = decoded.byte(i)
-        if b == 0 || b == 92 {
+        if b < 32 || b == 127 || b == 92 {
             return false
         }
     }
@@ -969,7 +1328,7 @@ pub fn is_safe_rel_path(rel_path: str) -> bool {
     if decoded.len() >= 2 && decoded.byte(1) == 58 {
         return false
     }
-    // Check every path segment in both raw and decoded forms.
+    // Check every path segment in both raw, decoded, and double-decoded forms.
     let segs_raw = rel_path.split("/")
     for i in 0..segs_raw.len() {
         if segs_raw[i] == ".." {
@@ -982,10 +1341,17 @@ pub fn is_safe_rel_path(rel_path: str) -> bool {
             return false
         }
     }
+    let decoded2 = url_decode(decoded)
+    let segs_dec2 = decoded2.split("/")
+    for i in 0..segs_dec2.len() {
+        if segs_dec2[i] == ".." {
+            return false
+        }
+    }
     true
 }
 
-/// Serve a static file from `dir` with strict path-traversal protection.
+/// Serve a static file from `dir` with strict path-traversal and symlink-escape protection.
 pub fn serve_static_file(dir: str, rel_path: str) -> HttpResponse needs { std.sys.Fs } {
     let trimmed = if rel_path.starts_with("/") {
         rel_path[1..rel_path.len()].clone()
@@ -1000,12 +1366,29 @@ pub fn serve_static_file(dir: str, rel_path: str) -> HttpResponse needs { std.sy
     if !is_safe_rel_path(clean_rel) {
         return HttpResponse.error_json(403, "forbidden path")
     }
-    let base = if dir.ends_with("/") { dir[0..(dir.len() - 1)].clone() } else { dir.clone() }
-    let full = "$base/$clean_rel"
-    let data = std.sys.Fs.read(full) catch {
+    let base = if dir.len() > 1 && dir.ends_with("/") { dir[0..(dir.len() - 1)].clone() } else { dir.clone() }
+    let canon_base = std.sys.Fs.resolve(base) catch {
+        std.sys.IoError { kind, .. } => return HttpResponse.not_found("static root not found: ${kind.message()}")
+    }
+    let base_prefix = if canon_base.ends_with("/") { canon_base.clone() } else { "${canon_base}/" }
+    let full = "${base_prefix}${clean_rel}"
+    // Reject symlinks directly at target before resolving.
+    let lst = std.sys.Fs.lstat(full) catch {
         std.sys.IoError { kind, .. } => return HttpResponse.not_found("static file not found: ${kind.message()}")
     }
-    let resp = HttpResponse.new(200, mime_type_for_path(clean_rel), data)
+    if lst.kind == .Symlink {
+        return HttpResponse.error_json(403, "forbidden symlink")
+    }
+    let canon_full = std.sys.Fs.resolve(full) catch {
+        std.sys.IoError { kind, .. } => return HttpResponse.not_found("static file not found: ${kind.message()}")
+    }
+    if !canon_full.starts_with(base_prefix) {
+        return HttpResponse.error_json(403, "forbidden path escape")
+    }
+    let data_bytes = std.sys.Fs.read_regular_bounded_nofollow(canon_full, MAX_STATIC_FILE_BYTES) catch {
+        std.sys.IoError { kind, .. } => return HttpResponse.not_found("static file not found: ${kind.message()}")
+    }
+    let resp = HttpResponse.new(200, mime_type_for_path(clean_rel), data_bytes.into_vec())
     resp.headers.push(HttpHeader { name: "X-Content-Type-Options", value: "nosniff" })
     resp
 }

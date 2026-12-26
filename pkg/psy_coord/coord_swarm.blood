@@ -285,8 +285,11 @@ pub fn tool_swarm_resume(
     }
     c.escalations = kept
     c.paused = c.escalations.len() > 0
+    if !c.paused {
+        c.platform.pawl_caged = false
+    }
     emit_event(mut c, "swarm_resume", .Some(cid.clone()), "{\"decision\":\"$decision\",\"reason\":\"${psy_domain.escape_json_str(reason)}\"}")
-    "{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"decision\":\"$decision\",\"remaining_escalations\":${c.escalations.len()},\"paused\":${c.paused}}"
+    "{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"decision\":\"$decision\",\"remaining_escalations\":${c.escalations.len()},\"paused\":${c.paused},\"pawl_caged\":${c.platform.pawl_caged}}"
 }
 
 pub fn tool_trace_control(
@@ -308,7 +311,8 @@ pub fn tool_trace_control(
     if act == "export" {
         let p_opt = json_str_opt(args, "path")
         if p_opt is .Some(p) {
-            let written = c.trace.write_jsonl(.Some(p))?
+            let safe_p = confine_artifact_path(c.state_dir, p)?
+            let written = c.trace.write_jsonl(.Some(safe_p))?
             return "{\"ok\":true,\"action\":\"export\",\"path\":\"${psy_domain.escape_json_str(written)}\",\"event_count\":${c.trace.events.len()}}"
         }
         let jsonl = c.trace.export_jsonl()
@@ -782,9 +786,10 @@ pub fn tool_portal_teleport(
             fail psy_types.PsyError.invalid("portal_teleport payload_type='file' requires 'source_path'")
         }
         let max_bytes = json_u64(args, "max_file_bytes", 10_485_760)
-        let raw = match psy_storage.read_bytes_safe(sp) {
+        let safe_sp = confine_artifact_path(c.state_dir, sp)?
+        let raw = match psy_storage.read_bytes_safe(safe_sp) {
             .Some(b) => b,
-            .None => fail psy_types.PsyError.not_found("source file not found: '$sp'"),
+            .None => fail psy_types.PsyError.not_found("source file not found: '$safe_sp'"),
         }
         if raw.len() > max_bytes {
             fail psy_types.PsyError.invalid("file size ${raw.len()} exceeds max_file_bytes $max_bytes")
@@ -913,7 +918,7 @@ pub fn tool_fleet_manage(
         for i in 0..alloc.len() { parts.push(std.json.encode(alloc[i])) }
         return "{\"ok\":true,\"action\":\"provision_fleet\",\"allocations\":[${std.text.join(parts, ",")}]}"
     }
-    "{\"ok\":true,\"action\":\"$act\",\"local_fleet\":${c.local_fleet.status_json()},\"mesh_nodes\":${c.fleet_mesh.list_public_json()}}"
+    "{\"ok\":true,\"action\":\"${psy_domain.escape_json_str(act)}\",\"local_fleet\":${c.local_fleet.status_json()},\"mesh_nodes\":${c.fleet_mesh.list_public_json()}}"
 }
 
 pub fn tool_blackboard_sketch(mut c: Coordinator, args: str) -> str needs { std.sys.Clock } {

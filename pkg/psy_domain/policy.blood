@@ -95,25 +95,114 @@ pub fn extract_url_host(url: str) -> str {
     ascii_lower(hostport[0..colon].clone())
 }
 
-/// Return true if `host` is loopback or RFC 1918 private LAN space.
-pub fn is_local_host(host: str) -> bool {
+/// Parse a strict dotted-quad IPv4 literal (`0..=255` per octet, digits only).
+pub fn parse_ipv4_octets(s: str) -> Option<(u8, u8, u8, u8)> {
+    let parts = s.split(".")
+    if parts.len() != 4 {
+        return .None
+    }
+    let vals: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    for i in 0..4 {
+        let p = parts[i]
+        if p.is_empty() || p.len() > 3 {
+            return .None
+        }
+        let acc: u64 = 0
+        for j in 0..p.len() {
+            let b = p.byte(j)
+            if b < 48 || b > 57 {
+                return .None
+            }
+            acc = acc * 10 + (b - 48).to_u64()
+        }
+        if acc > 255 {
+            return .None
+        }
+        vals[i] = acc.to_u8()
+    }
+    .Some((vals[0], vals[1], vals[2], vals[3]))
+}
+
+priv fn strip_host_brackets_and_dot(host: str) -> str {
     let h = ascii_lower(host.trim())
-    if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+    if h.starts_with("[") && h.ends_with("]") && h.len() >= 2 {
+        h = h[1..(h.len() - 1)].clone()
+    }
+    while h.ends_with(".") {
+        h = h[0..(h.len() - 1)].clone()
+    }
+    h
+}
+
+priv fn parse_ipv6_first_hextet(h: str) -> Option<u64> {
+    if !h.contains(":") {
+        return .None
+    }
+    if h.starts_with(":") {
+        return .Some(0u64)
+    }
+    let colon = h.find(":") catch { NotFound => return .None }
+    let seg = h[0..colon].clone()
+    if seg.is_empty() || seg.len() > 4 {
+        return .None
+    }
+    let acc: u64 = 0
+    for i in 0..seg.len() {
+        let b = seg.byte(i)
+        let d: u64 = if b >= 48 && b <= 57 {
+            (b - 48).to_u64()
+        } else if b >= 97 && b <= 102 {
+            (b - 87).to_u64()
+        } else {
+            return .None
+        }
+        acc = (acc << 4) | d
+    }
+    .Some(acc)
+}
+
+/// Return true if `host` is a loopback address (`localhost`, `127.0.0.0/8`, `0.0.0.0`,
+/// `::1`, `::ffff:127.0.0.0/8`). RFC 1918 LAN addresses are NOT treated as loopback.
+pub fn is_local_host(host: str) -> bool {
+    let h = strip_host_brackets_and_dot(host)
+    if h == "localhost" || h == "0.0.0.0" || h == "::1" || h == "0:0:0:0:0:0:0:1" {
         return true
     }
-    if h.starts_with("10.") || h.starts_with("192.168.") {
+    if h.starts_with("::ffff:") {
+        let tail = h[7..h.len()].clone()
+        if parse_ipv4_octets(tail) is .Some((a, _, _, _)) {
+            return a == 127u8
+        }
+        return tail == "7f00:1" || tail == "7f00:0001"
+    }
+    if parse_ipv4_octets(h) is .Some((a, _, _, _)) {
+        return a == 127u8
+    }
+    false
+}
+
+/// Return true if `host` targets cloud metadata, IPv4 link-local (`169.254.0.0/16`),
+/// IPv6 link-local (`fe80::/10`), or IPv6 ULA (`fc00::/7`).
+pub fn is_metadata_or_link_local_host(host: str) -> bool {
+    let h = strip_host_brackets_and_dot(host)
+    if h == "metadata.google.internal" || h.ends_with(".metadata.google.internal") {
         return true
     }
-    if h.starts_with("172.") {
-        let parts = h.split(".")
-        if parts.len() >= 2 {
-            let second = std.text.parse_u64(parts[1]) catch {
-                std.Malformed { .. } => 0,
-                std.Overflow { .. } => 0,
-            }
-            if second >= 16 && second <= 31 {
-                return true
-            }
+    if parse_ipv4_octets(h) is .Some((a, b, _, _)) {
+        return a == 169u8 && b == 254u8
+    }
+    if h.starts_with("::ffff:") {
+        let tail = h[7..h.len()].clone()
+        if parse_ipv4_octets(tail) is .Some((a, b, _, _)) {
+            return a == 169u8 && b == 254u8
+        }
+    }
+    if parse_ipv6_first_hextet(h) is .Some(w0) {
+        if (w0 & 0xFFC0u64) == 0xFE80u64 {
+            return true
+        }
+        if (w0 & 0xFE00u64) == 0xFC00u64 {
+            return true
         }
     }
     false
@@ -172,9 +261,10 @@ pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
 }
 
 /// SSRF guard for remote fleet worker URLs.
-/// Rejects non-http/https schemes, embedded userinfo credentials, plaintext remote
-/// HTTP when sending a bearer token (unless explicitly allowed), and hosts outside
-/// `policy.allowed_fleet_hosts` (when configured).
+/// Rejects non-http/https schemes, control bytes, embedded userinfo credentials,
+/// plaintext remote HTTP when sending a bearer token (unless explicitly allowed),
+/// cloud metadata / link-local / ULA addresses when `allowed_fleet_hosts` is empty,
+/// and hosts outside `policy.allowed_fleet_hosts` (when configured).
 pub fn validate_fleet_url(
     url: str,
     policy: SecurityPolicy,
@@ -183,6 +273,12 @@ pub fn validate_fleet_url(
     let trimmed = url.trim()
     if trimmed.is_empty() {
         fail psy_types.PsyError.policy("fleet URL must be non-empty")
+    }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b < 32 || b == 127 {
+            fail psy_types.PsyError.policy("fleet URL must not contain control characters")
+        }
     }
     let scheme = extract_url_scheme(trimmed)
     if scheme != "http" && scheme != "https" {
@@ -200,6 +296,9 @@ pub fn validate_fleet_url(
     let host = extract_url_host(trimmed)
     if host.is_empty() {
         fail psy_types.PsyError.policy("fleet URL must include a valid host")
+    }
+    if policy.allowed_fleet_hosts.len() == 0 && is_metadata_or_link_local_host(host) {
+        fail psy_types.PsyError.policy("fleet URL host '$host' is blocked (metadata/link-local/ULA)")
     }
     if scheme == "http" && !is_local_host(host) && has_bearer_token && !policy.allow_insecure_remote_http {
         fail psy_types.PsyError.policy("refusing to send bearer token over plaintext remote http:// to '$host'")
