@@ -812,7 +812,10 @@ priv fn run_reflex_bench_cmd() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
         }
         let td0 = std.sys.Clock.now()
         let _ = psy_domain.plan_dag_waves(nodes.view_of()) catch {
-            _ => psy_domain.DagPlan { waves: [], total_nodes: 0 },
+            err => {
+                std.sys.Stdio.eprintln("psycursis reflex-bench: plan_dag_waves failed: ${err.message}")
+                return 1
+            },
         }
         let td1 = std.sys.Clock.now()
         dag_us.push((td1 - td0) / 1000)
