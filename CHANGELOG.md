@@ -2,6 +2,14 @@
 
 All notable changes to `Psycursis-blood` are documented in this file.
 
+## [Unreleased] — Zero-Docker Seat Fabric & Userspace A/V Parity
+
+### Added
+- Added `SeatProviderKind.BwrapOverlay` and `SeatProviderKind.CloudHypervisor` plus pure `caps: []` JSON builders (`build_bwrap_overlay_json`, `build_firecracker_snapshot_json`, `build_firecracker_load_json`, `build_cloud_hypervisor_snapshot_json`, `build_cloud_hypervisor_restore_json`) in `pkg/psy_domain/seat_fabric.blood`.
+- Added `AvPipeKind` (`InMemory`, `HostLoopback`, `WebRtcBrowser`, `PipeWireUserspace`), `webrtc_browser_av_probe()`, and `pipewire_userspace_av_probe(available)` in `pkg/psy_domain/rooms_colleagues.blood`.
+- Wired `bwrap`/`bwrap-overlay`/`cloud-hypervisor` in `parse_seat_provider` and `av_pipe` selection (`webrtc_browser`, `pipewire`) in `colleague_call` (`pkg/psy_coord/coord_platform.blood`).
+- Added `docs/adr/0006-zero-docker-seats-and-userspace-av.md` and domain unit tests (`pkg/psy_domain/psy_domain_2027_a_tests.blood`).
+
 ## [Unreleased] — 2027 CUA Platform, `--guest-agent` & Matt Pocock Setup (`#15`, `#16`)
 
 ### Added

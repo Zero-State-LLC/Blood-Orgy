@@ -620,3 +620,57 @@ pub fn unavailable_host_av_pipe(platform: str) -> AvPipeProbe {
         reason: "no virtual camera or audio loopback device detected on $norm",
     }
 }
+
+/// Virtual A/V transport strategy for Colleague Seats.
+@derive(Copy, Eq)
+pub enum AvPipeKind {
+    InMemory,
+    HostLoopback,
+    WebRtcBrowser,
+    PipeWireUserspace,
+}
+
+/// Stable wire tag for `AvPipeKind`.
+pub fn av_pipe_kind_tag(kind: AvPipeKind) -> str {
+    match kind {
+        .InMemory => "in_memory",
+        .HostLoopback => "host",
+        .WebRtcBrowser => "webrtc_browser",
+        .PipeWireUserspace => "pipewire_userspace",
+    }
+}
+
+/// Pure-userspace browser WebRTC synthetic MediaStream probe (requires no Docker or kernel module).
+pub fn webrtc_browser_av_probe() -> AvPipeProbe {
+    AvPipeProbe {
+        available: true,
+        platform: "browser",
+        video_device: "canvas.captureStream",
+        audio_device: "webaudio.MediaStreamDestination",
+        status: "ok",
+        reason: "userspace WebRTC synthetic MediaStream ready (no Docker or v4l2loopback required)",
+    }
+}
+
+/// Honest probe for Linux userspace PipeWire virtual camera/audio nodes.
+pub fn pipewire_userspace_av_probe(available: bool) -> AvPipeProbe {
+    if available {
+        AvPipeProbe {
+            available: true,
+            platform: "linux",
+            video_device: "pipewiresink",
+            audio_device: "pipewire",
+            status: "ok",
+            reason: "userspace PipeWire runtime ready",
+        }
+    } else {
+        AvPipeProbe {
+            available: false,
+            platform: "linux",
+            video_device: "",
+            audio_device: "",
+            status: "pipewire_unavailable",
+            reason: "pw-cli or pipewire-0 socket not available",
+        }
+    }
+}
