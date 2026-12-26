@@ -18,6 +18,14 @@ test "MCP catalog exact counts 15/35/47/75, 14 resources, 5 prompts" {
     }
 }
 
+test "MCP lean cua profile exposes exact 12 tools" {
+    assert filter_tools(.Cua).len() == 12
+    assert spec_in_profile("pool_init", "core", .Cua)
+    assert spec_in_profile("cdp_snapshot", "browser", .Cua)
+    assert spec_in_profile("fleet_manage", "full", .Cua)
+    assert !spec_in_profile("qa_chaos_swarm", "qa", .Cua)
+}
+
 test "JSON-RPC framing: initialize, notifications, ping, tools/list, tools/call, error isError, resources/read, prompts/get" {
     provide { std.sys.Host } {
         std.test.with_temp_dir("psy_mcp_rpc_") { root =>

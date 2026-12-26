@@ -58,4 +58,21 @@ All `v9.2.1` numbers below were measured on Linux x86-64 (`AMD RYZEN AI MAX+ 395
 | `G7-live-chromium-e2e` | **3.4 s** | Build + Playwright Chromium 159 launch + 13 live CDP tool calls (`expect` verified) |
 | `G8-cli-daemon-harness` | **0.7 s** | Build + `--version`, `--doctor`, capabilities, 9 configs, `bench`, `overlay-probe`, `do serve/status/stop` |
 
+## 2027 `--guest-agent` & `--tool-profile cua` Live E2E (Blood `0.0.23`, `--release`)
+
+Measured against compiled `/tmp/psycursis-blood-cua --backend mock --tool-profile cua --guest-agent --host 127.0.0.1 --port <ephemeral> --auth-token <token>`:
+
+| Metric / Check | Measured Result |
+|---|---|
+| Cold HTTP ready (`GET /health`) | **`5.53 ms`** |
+| `GET /guest/delta` latency (50 reqs) | **`0.259 ms` median** (`0.406 ms` p95) |
+| `GET /guest/delta` unauthenticated | **`401 Unauthorized`** |
+| `POST /guest/act` (`click`, authorized) | **`200 OK`** |
+| `POST /guest/act` (`shell`, `untrusted_web`) | **`403 Forbidden`** *(Taint Firewall blocked)* |
+| `POST /guest/act` (invalid payload) | **`400 Bad Request`** |
+| `POST /mcp` `tools/list` (`--tool-profile cua`) | **`12` tools** *(exact Python parity)* |
+| `POST /mcp` `tools/call` `qa_chaos_swarm` | **`isError: true`** *(profile enforced)* |
+
+*Note: Docker daemon is not running on this host (`dial unix /var/run/docker.sock: no such file or directory`), so live container-backed seat E2E remains deferred to a Docker-enabled runner.*
+
 *Note: Replacing the initial 1 ms nonblocking sleep poll with OS-native `std.sys.Poll` (`epoll`/`kqueue`/`WSAPoll`) eliminated idle polling delay on both persistent keep-alive and single-request HTTP/1.1 clients.*

@@ -35,12 +35,35 @@ pub fn supported_protocols() -> Vec<str> {
     [r#"2024-11-05"#, r#"2025-03-26"#, r#"2025-06-18"#, r#"2025-11-25"#]
 }
 
+pub fn is_cua_profile_tool(name: str) -> bool {
+    name == "pool_init"
+        || name == "window_state"
+        || name == "cdp_snapshot"
+        || name == "cursor_batch"
+        || name == "cursor_click"
+        || name == "cursor_type"
+        || name == "swarm_command"
+        || name == "portal_teleport"
+        || name == "fleet_manage"
+        || name == "policy_set"
+        || name == "trace_control"
+        || name == "pool_close"
+}
+
 pub fn tool_in_profile(tool_profile: str, requested_profile: psy_types.ToolProfile) -> bool {
     match requested_profile {
         .Core => tool_profile == "core",
         .Browser => tool_profile == "core" || tool_profile == "browser",
         .Qa => tool_profile == "core" || tool_profile == "browser" || tool_profile == "qa",
+        .Cua => false,
         .Full => true,
+    }
+}
+
+pub fn spec_in_profile(tool_name: str, tool_profile: str, requested_profile: psy_types.ToolProfile) -> bool {
+    match requested_profile {
+        .Cua => is_cua_profile_tool(tool_name),
+        other => tool_in_profile(tool_profile, other),
     }
 }
 
@@ -127,7 +150,7 @@ pub fn all_tools() -> Vec<ToolSpec> {
 pub fn filter_tools(profile: psy_types.ToolProfile) -> Vec<ToolSpec> {
     let out: Vec<ToolSpec> = []
     for t in all_tools() {
-        if tool_in_profile(t.profile, profile) {
+        if spec_in_profile(t.name, t.profile, profile) {
             out.push(t.clone())
         }
     }
@@ -184,7 +207,7 @@ pub fn render_prompt_json(name: str, args_json: str) -> str fails { psy_types.Ps
     let target_hint = prompt_arg_or(args_json, "target_hint", "primary moving target")
     if name == "psycursis_quickstart" {
         let desc = "Fastest 1-turn parallel multi-cursor workflow and tool profile guide."
-        let txt = "Use Psycursis to ${goal}. Start with `pool_init` (5-8 cursors, e.g. AI-01..AI-08) and `pool_capabilities` to verify the active backend tier. For web/Electron targets, call `cdp_snapshot` once to stamp compact DOM refs (`e1`, `e2`, ...), then batch concurrent work via `cursor_batch` or `fill_form_parallel` with `observe: true`. Finish with `pool_close`. Use `--tool-profile core|browser|qa|full` to trim token cost."
+        let txt = "Use Psycursis to ${goal}. Start with `pool_init` (5-8 cursors, e.g. AI-01..AI-08) and `pool_capabilities` to verify the active backend tier. For web/Electron targets, call `cdp_snapshot` once to stamp compact DOM refs (`e1`, `e2`, ...), then batch concurrent work via `cursor_batch` or `fill_form_parallel` with `observe: true`. Finish with `pool_close`. Use `--tool-profile core|browser|qa|cua|full` to trim token cost."
         return "{\"description\":\"${psy_domain.escape_json_str(desc)}\",\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"${psy_domain.escape_json_str(txt)}\"}}]}"
     }
     if name == "parallel_form_fill" {

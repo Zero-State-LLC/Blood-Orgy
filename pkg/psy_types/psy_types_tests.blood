@@ -20,6 +20,8 @@ test "backend tier and conflict policy round-trip" {
     assert ConflictPolicy.parse("parallel")? == .Parallel
     assert VisualProfile.parse("spectacle")? == .Spectacle
     assert ToolProfile.parse("browser")? == .Browser
+    assert ToolProfile.parse("cua")? == .Cua
+    assert ToolProfile.Cua.as_str() == "cua"
     assert BrowserEngine.parse("lightpanda")? == .Lightpanda
 
     let bad = try {

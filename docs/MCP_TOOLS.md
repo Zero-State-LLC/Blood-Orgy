@@ -3,7 +3,7 @@
 Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) **v9.2.3**, generated from the single-source registry `pkg/psy_mcp/catalog.blood`:
 
 - **75 annotated tools** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
-- **4 profiles:** `core` (**15**), `browser` (**35**), `qa` (**47**), `full` (**75**)
+- **5 profiles:** `core` (**15**), `browser` (**35**), `qa` (**47**), `cua` (**12**, lean 2027 CUA set), `full` (**75**)
 - **14 live resources** (`psycursis://*`)
 - **5 workflow prompts**
 - **Protocol versions:** `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`
@@ -15,6 +15,7 @@ Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://githu
 | `core` | **15** | Pool lifecycle, moves/clicks/drags/scrolls/typing, batch, parallel drag, leases, trajectory plan, window state |
 | `browser` | **35** | `core` + multi-tab/window CDP, snapshot (`default`/`ax_compact`/`webmcp`), navigate, extract, screenshot, forms, contexts, vault, uploads/downloads, mocks, self-healing |
 | `qa` | **47** | `browser` + race/chaos QA, WCAG A11y, layout overlap, `cdp_perf_audit`, fault proxy, checkpoints, auth profiles, traces, SSIM matrix |
+| `cua` | **12** | Lean 2027 CUA surface matching Python `CUA_PROFILE_TOOLS`: `pool_init`, `window_state`, `cdp_snapshot`, `cursor_batch`, `cursor_click`, `cursor_type`, `swarm_command`, `portal_teleport`, `fleet_manage`, `policy_set`, `trace_control`, `pool_close` |
 | `full` | **75** | Default. Adds wormholes, FleetMesh, local fleets, Jev loops, DAG planner, memory, Boids/vision, watchers, playbooks, whiteboard, native overlay |
 
 ## 14 MCP Resources
