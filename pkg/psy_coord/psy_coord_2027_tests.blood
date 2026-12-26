@@ -312,3 +312,42 @@ test "2027 audit hardening: pawl cage blocks mutating tools, manifest auto-enabl
         }?
     }
 }
+
+test "reflex slice 2: lazy frame cache, governed taint block, and do run|eval|goal" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_reflex_s2_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let params: Map<str, psy_domain.StarVal> = Map.new()
+                let img = psy_vision.RgbImage.filled(8, 8, 10, 20, 30)
+                // Two consecutive vision reads reuse ONE capture; desktop.click + vision.pixel forces 2nd capture
+                let src = "a = vision.pixel(0, 0)\nb = vision.pixel(1, 1)\ndesktop.click(4, 4)\nc = vision.pixel(2, 2)\nresult = (a, c)\n"
+                let sum = run_starlark_cartridge(mut c, "cache_test", src, params, psy_domain.FuelBudget {}, ReflexConfig { execution_mode: "governed" }, .Some(img))?
+                assert sum.ok && sum.capture_count == 2u64
+
+                // Governed mode blocks tainted visual value into desktop.key and cages Pawl
+                let taint_src = "ground.verify(\"ok\")\ndesktop.key(\"ctrl+q\")\n"
+                let tsum = run_starlark_cartridge(mut c, "taint_test", taint_src, params, psy_domain.FuelBudget {}, ReflexConfig { execution_mode: "governed" }, .None)?
+                assert !tsum.ok && tsum.taint_blocked && tsum.trap_code == "taint_blocked"
+                assert c.platform.pawl_caged
+                c.platform.pawl_caged = false
+
+                // do run, do eval, do goal
+                let vars: Map<str, str> = Map.new()
+                vars.insert("city", "Austin")
+                let distill = psy_domain.AutoDistillEngine.new(psy_domain.AutoDistillPolicy {})
+                let steps: [str; 2] = ["click 'Search'", "type {{city}} | expect '{{city}} flights'"]
+                let br = run_reflex_burst_local(mut c, steps, vars, ReflexConfig { execution_mode: "fast" }, mut distill)
+                assert br.status == "done" && br.completed_steps == 2u64
+
+                let ev_j = eval_reflex_expression(mut c, "result = 6 * 7", ReflexConfig { execution_mode: "governed" })
+                assert ev_j.contains("\"ok\":true") && ev_j.contains("\"result\":\"42\"")
+
+                let gl_j = run_reflex_goal(mut c, "Book flight", ["results visible", "price read"], ReflexConfig { execution_mode: "governed", grounder: "llamacpp" })
+                assert gl_j.contains("\"ok\":true") && gl_j.contains("\"clause_count\":2")
+            }
+            c.close()
+            r?
+        }?
+    }
+}

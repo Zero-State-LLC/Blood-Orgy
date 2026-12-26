@@ -61,25 +61,32 @@ pub fn run_doctor(
     mut coord: psy_coord.Coordinator,
     tool_profile: psy_types.ToolProfile,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    run_doctor_with_cfg(mut coord, McpServerConfig { tool_profile })
+}
+
+pub fn run_doctor_with_cfg(
+    mut coord: psy_coord.Coordinator,
+    cfg: McpServerConfig,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
     let n_core = filter_tools(.Core).len()
     let n_browser = filter_tools(.Browser).len()
     let n_qa = filter_tools(.Qa).len()
     let n_cua = filter_tools(.Cua).len()
+    let n_reflex = filter_tools_for_cfg(McpServerConfig { reflex_profile: true }).len()
     let n_full = filter_tools(.Full).len()
     let n_res = all_resources().len()
     let n_prompts = all_prompts().len()
 
-    let cfg = McpServerConfig { tool_profile }
     let init_ok = match handle_rpc_message(mut coord, cfg, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}") {
         .Some(s) => s.contains("2025-11-25") && s.contains("psycursis"),
         .None => false,
     }
     let list_ok = match handle_rpc_message(mut coord, cfg, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}") {
-        .Some(s) => s.contains("pool_init") && s.contains("readOnlyHint"),
+        .Some(s) => s.contains("readOnlyHint") && (if cfg.reflex_profile { s.contains("cursor_batch") } else { s.contains("pool_init") }),
         .None => false,
     }
     let caps = psy_coord.capabilities_now(coord)
-    let self_ok = init_ok && list_ok && n_core == 15 && n_browser == 35 && n_qa == 47 && n_cua == 12 && n_full == 75 && n_res == 14 && n_prompts == 5
+    let self_ok = init_ok && list_ok && n_core == 15 && n_browser == 35 && n_qa == 47 && n_cua == 12 && n_reflex == 5 && n_full == 75 && n_res == 14 && n_prompts == 5
     let tls_crypto = "{\"tls_client\":\"pending_upstream_std_sys_net\",\"crypto_provider\":\"embedded_pure_blood_pending_upstream_std_crypto\",\"pbkdf2_iterations\":${psy_storage.DEFAULT_PBKDF2_ITERS},\"tracking_issue\":\"https://github.com/Zero-State-LLC/Psycursis-blood/issues/8\"}"
-    "{\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_profile\":\"${tool_profile.as_str()}\",\"profile_counts\":{\"core\":$n_core,\"browser\":$n_browser,\"qa\":$n_qa,\"cua\":$n_cua,\"full\":$n_full},\"resources\":$n_res,\"prompts\":$n_prompts,\"self_test\":{\"ok\":$self_ok,\"initialize\":$init_ok,\"tools_list\":$list_ok},\"tls_crypto_readiness\":$tls_crypto,\"capabilities\":${std.json.encode(caps)}}"
+    "{\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_profile\":\"${cfg_profile_label(cfg)}\",\"profile_counts\":{\"core\":$n_core,\"browser\":$n_browser,\"qa\":$n_qa,\"cua\":$n_cua,\"reflex\":$n_reflex,\"full\":$n_full},\"resources\":$n_res,\"prompts\":$n_prompts,\"self_test\":{\"ok\":$self_ok,\"initialize\":$init_ok,\"tools_list\":$list_ok},\"tls_crypto_readiness\":$tls_crypto,\"capabilities\":${std.json.encode(caps)}}"
 }

@@ -501,3 +501,98 @@ test "reflex_core ebnf parser and data-only template interpolation" {
     } catch { psy_types.PsyError { .. } => true }
     assert bad_script
 }
+
+test "starlark_vm deterministic execution, static guards, fuel trap, and host protocol" {
+    let src = "def add2(x):\n    return x + 2\nd = {\"b\": 2, \"a\": 1}\nacc = 0\nfor i in range(4):\n    acc += add2(i)\nresult = (acc, d.keys())\n"
+    let rt = CartridgeRuntime.open("t1", src, FuelBudget {})?
+    let out = rt.run_step(.None)
+    assert out is .Done { value, .. } && star_val_str(value) == "(14, [a, b])"
+    CartridgeRuntime.close(move rt)
+
+    // Reject direct recursion statically
+    let rec_bad = try {
+        let r = CartridgeRuntime.open("rec", "def f(x):\n    return f(x)\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert rec_bad
+
+    // Reject mutual recursion statically
+    let mut_bad = try {
+        let r = CartridgeRuntime.open("mut", "def a():\n    return b()\ndef b():\n    return a()\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert mut_bad
+
+    // Reject while, import, and dunder
+    let while_bad = try {
+        let r = CartridgeRuntime.open("w", "while True:\n    pass\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert while_bad
+
+    let imp_bad = try {
+        let r = CartridgeRuntime.open("i", "import os\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert imp_bad
+
+    let dunder_bad = try {
+        let r = CartridgeRuntime.open("d", "x = __name__\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert dunder_bad
+
+    // Fuel exhaustion trap
+    let tight = CartridgeRuntime.open("fuel", "s = 0\nfor i in range(100):\n    s += i\n", FuelBudget { max_instructions: 15 })?
+    let trap = tight.run_step(.None)
+    assert trap is .Trap { code, .. } && code == "fuel_exhausted"
+    CartridgeRuntime.close(move tight)
+
+    // Resumable host-call yield + replay
+    let hc_rt = CartridgeRuntime.open("hc", "p = vision.pixel(1, 2)\nresult = p\n", FuelBudget {})?
+    let y1 = hc_rt.run_step(.None)
+    assert y1 is .HostCall { ns, method, .. } && ns == "vision" && method == "pixel"
+    let y2 = hc_rt.run_step(.Some(.Int(42)))
+    assert y2 is .Done { value, .. } && star_val_str(value) == "42"
+    CartridgeRuntime.close(move hc_rt)
+}
+
+test "taint_firewall untrusted_visual and shadow_cascade auto_distill" {
+    assert trust_level_tag(.UntrustedVisual) == "untrusted_visual"
+    assert trust_rank(.UntrustedVisual) == trust_rank(.UntrustedWeb)
+    let tv = tag_visual_taint("ctrl+alt+del", " ocr ")
+    assert tv.taint_label == TAINT_UNTRUSTED_VISUAL && tv.origin == "ocr"
+
+    let blk = check_visual_taint_flow("desktop.key", .UntrustedVisual, true, false)
+    assert !blk.allowed && blk.taint_violation && blk.trigger_pawl_catch
+    let blk_url = check_visual_taint_flow("url", .UntrustedVisual, true, false)
+    assert !blk_url.allowed && blk_url.trigger_pawl_catch
+    let blk_script = check_visual_taint_flow("script", .UntrustedVisual, true, false)
+    assert !blk_script.allowed && blk_script.trigger_pawl_catch
+    // Fast mode or explicit approval permits non-blocked flow
+    assert check_visual_taint_flow("desktop.key", .UntrustedVisual, false, false).allowed
+    assert check_visual_taint_flow("desktop.key", .UntrustedVisual, true, true).allowed
+
+    // Unlock #1 AutoDistillEngine lifecycle: promote -> valid -> drift fallback -> recompile
+    let eng = AutoDistillEngine.new(AutoDistillPolicy { min_verified_runs: 2, ssim_drift_threshold: 0.92, target_kind: "starlark", max_params: 8 })
+    let evs: [ShadowEvent; 2] = [
+        ShadowEvent { app: "browser", origin: "https://example.com", action_kind: "click", target_fp: "search", ssim: 0.5 },
+        ShadowEvent { app: "browser", origin: "https://example.com", action_kind: "type", target_fp: "city", value: "NYC", ssim: 0.5 },
+    ]
+    assert eng.record_verified_s1("flight_search", evs, [11u64], 100.0) is .None
+    let promoted = eng.record_verified_s1("flight_search", evs, [11u64], 200.0)
+    let .Some(cart) = promoted else { assert false; return }
+    assert cart.params.len() == 1 && cart.sha256.len() == 64
+    assert cart.source_or_wasm.contains("desktop.type(param_1)")
+    assert eng.check_s0_valid("flight_search", 0.95)
+    assert !eng.check_s0_valid("flight_search", 0.80)
+    assert eng.cartridges.lookup("flight_search") is .Some(after) && after.fallback_count == 1
+    // Re-compile after min_verified_runs consecutive S1 successes
+    assert eng.record_verified_s1("flight_search", evs, [22u64], 300.0) is .None
+    assert eng.record_verified_s1("flight_search", evs, [22u64], 400.0) is .Some(c2) && c2.fallback_count == 1
+}

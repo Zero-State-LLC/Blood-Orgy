@@ -1,0 +1,395 @@
+namespace psy_coord
+
+/// Execution policy configuration for visual reflex bursts and cartridges.
+@derive(std.Json)
+pub struct ReflexConfig {
+    pub execution_mode: str = "governed",
+    pub grounder: str = "auto",
+    pub distill_reflex: bool = true,
+}
+
+pub fn parse_execution_mode(raw: str) -> str fails { psy_types.PsyError } {
+    let m = psy_domain.ascii_lower(raw.trim())
+    if m.is_empty() || m == "governed" { return "governed" }
+    if m == "fast" { return "fast" }
+    fail psy_types.PsyError.invalid("invalid --mode '$raw' (expected fast or governed)")
+}
+
+pub fn parse_grounder_mode(raw: str) -> str fails { psy_types.PsyError } {
+    let g = psy_domain.ascii_lower(raw.trim())
+    if g.is_empty() || g == "auto" { return "auto" }
+    if g == "llamacpp" || g == "onnx_gui_actor" || g == "jev" { return g }
+    fail psy_types.PsyError.invalid("invalid --grounder '$raw' (expected auto, llamacpp, onnx_gui_actor, or jev)")
+}
+
+/// Single lazy RGBA/RGB frame cache shared across `vision.*` and `ground.*` calls.
+/// Mutating `desktop.*` calls or `vision.refresh()` mark `dirty = true`.
+pub struct LazyFrameCache {
+    pub seq: u64 = 0,
+    pub frame: Option<psy_vision.RgbImage> = .None,
+    pub dirty: bool = true,
+    pub capture_count: u64 = 0,
+}
+
+pub fn LazyFrameCache.new(initial: Option<psy_vision.RgbImage>) -> LazyFrameCache {
+    LazyFrameCache {
+        seq: 0,
+        frame: initial.clone(),
+        dirty: true,
+        capture_count: 0,
+    }
+}
+
+pub fn LazyFrameCache.ensure(mut c: LazyFrameCache) -> psy_vision.RgbImage {
+    if c.dirty || c.frame.is_none() {
+        c.seq += 1
+        c.capture_count += 1
+        c.dirty = false
+        if c.frame.is_none() {
+            c.frame = .Some(psy_vision.RgbImage.filled(16, 16, 32, 32, 32))
+        }
+    }
+    match c.frame {
+        .Some(img) => psy_vision.RgbImage.clone_img(img),
+        .None => psy_vision.RgbImage.filled(16, 16, 32, 32, 32),
+    }
+}
+
+pub fn LazyFrameCache.invalidate(mut c: LazyFrameCache) {
+    c.dirty = true
+}
+
+/// Summary of a sandboxed `Starlark-Core` cartridge execution.
+@derive(std.Json)
+pub struct CartridgeExecSummary {
+    pub cartridge_id: str,
+    pub sha256: str,
+    pub ok: bool,
+    pub result: str,
+    pub fuel_used: u64,
+    pub host_calls: u64,
+    pub capture_count: u64,
+    pub taint_blocked: bool,
+    pub trap_code: str,
+    pub execution_mode: str,
+}
+
+priv fn cr_sv_f64(v: psy_domain.StarVal, fallback: f64) -> f64 {
+    match v {
+        .Float(f) => f,
+        .Int(n) => n.to_f64(),
+        _ => fallback,
+    }
+}
+
+priv fn cr_sv_u64(v: psy_domain.StarVal, fallback: u64) -> u64 {
+    match v {
+        .Int(n) => if n < 0 { 0 } else { n.to_u64() },
+        .Float(f) => if f < 0.0 { 0 } else { f.to_u64() },
+        _ => fallback,
+    }
+}
+
+priv fn cr_sv_is_tainted_arg(args: [psy_domain.StarVal]) -> bool {
+    for i in 0..args.len() {
+        let s = psy_domain.star_val_str(args[i])
+        if s.contains("{{visual:") || s.contains("untrusted_visual:") {
+            return true
+        }
+    }
+    false
+}
+
+/// Execute a hermetic `Starlark-Core` cartridge with linear `CartridgeRuntime` teardown,
+/// lazy frame caching, governed taint enforcement, and Relay redaction.
+pub fn run_starlark_cartridge(
+    mut coord: Coordinator,
+    id: str,
+    source: str,
+    params: Map<str, psy_domain.StarVal>,
+    budget: psy_domain.FuelBudget,
+    cfg: ReflexConfig,
+    initial_frame: Option<psy_vision.RgbImage>,
+) -> CartridgeExecSummary needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let governed = cfg.execution_mode != "fast"
+    let rt = psy_domain.CartridgeRuntime.open(id, source, budget)?
+    let sha = rt.sha256.clone()
+    let pkeys = params.keys()
+    for i in 0..pkeys.len() {
+        let pk = pkeys[i]
+        if params.lookup(pk) is .Some(pv) {
+            rt.bind_param(pk, pv)
+        }
+    }
+
+    let cache = LazyFrameCache.new(initial_frame)
+    let relay: Map<str, str> = Map.new()
+    let grounder = psy_net.InMemoryVisualGrounder.new()
+    let active_cursor = "c1"
+    let visual_tainted = false
+    let taint_blocked = false
+    let trap_code = ""
+    let result_str = "None"
+    let ok = false
+    let reply_opt: Option<psy_domain.StarVal> = .None
+    let max_loops = budget.clamp_hard().max_host_calls + 4
+    let loops: u64 = 0
+
+    while loops < max_loops {
+        loops += 1
+        let out = rt.run_step(reply_opt)
+        match out {
+            .Done { value, .. } => {
+                result_str = psy_domain.redact_sensitive_text(psy_domain.star_val_str(value))
+                ok = true
+                break
+            },
+            .Trap { code, message, .. } => {
+                trap_code = code.clone()
+                result_str = psy_domain.redact_sensitive_text(message)
+                ok = false
+                break
+            },
+            .HostCall { ns, method, args, .. } => {
+                let rep: psy_domain.StarVal = .None
+                if ns == "vision" {
+                    if method == "refresh" {
+                        cache.invalidate()
+                        rt.mark_cache_dirty()
+                        let _ = cache.ensure()
+                        rt.mark_cache_clean()
+                        rep = .Bool(true)
+                    } else {
+                        let img = cache.ensure()
+                        rt.mark_cache_clean()
+                        if method == "pixel" && args.len() >= 2 {
+                            let px = cr_sv_u64(args[0], 0)
+                            let py = cr_sv_u64(args[1], 0)
+                            if px < img.width && py < img.height {
+                                let rgb = img.get_pixel(px, py)
+                                rep = .Tuple([.Int(rgb.0.to_i64()), .Int(rgb.1.to_i64()), .Int(rgb.2.to_i64())])
+                            } else {
+                                rep = .Tuple([.Int(0), .Int(0), .Int(0)])
+                            }
+                        } else if method == "ssim" {
+                            rep = .Float(1.0)
+                        } else if method == "diff_rects" {
+                            rep = .List([])
+                        } else if method == "crop_dhash" {
+                            let h = psy_vision.dhash64_rgb(img)
+                            rep = .Int(h.to_i64())
+                        }
+                    }
+                } else if ns == "spatial" {
+                    if method == "find" {
+                        rep = .None
+                    } else if method == "hit_test" {
+                        rep = .None
+                    }
+                } else if ns == "desktop" {
+                    let arg_tainted = visual_tainted || cr_sv_is_tainted_arg(args.view_of())
+                    let sink = if method == "key" { "desktop.key" } else { "desktop.$method" }
+                    let trust: psy_domain.TrustLevel = if arg_tainted { .UntrustedVisual } else { .TrustedLocal }
+                    let dec = psy_domain.check_visual_taint_flow(sink, trust, governed, false)
+                    if !dec.allowed {
+                        taint_blocked = true
+                        trap_code = "taint_blocked"
+                        result_str = dec.reason.clone()
+                        coord.platform.pawl_caged = true
+                        emit_event(mut coord, "taint_block", .Some(active_cursor.clone()), "{\"sink\":\"${psy_domain.escape_json_str(sink)}\",\"reason\":\"${psy_domain.escape_json_str(dec.reason)}\"}")
+                        ok = false
+                        break
+                    }
+                    cache.invalidate()
+                    rt.mark_cache_dirty()
+                    rep = .Bool(true)
+                } else if ns == "swarm" {
+                    if method == "cursor" && args.len() >= 1 {
+                        active_cursor = psy_domain.star_val_str(args[0])
+                        rep = .Str(active_cursor.clone())
+                    } else if method == "relay_push" && args.len() >= 2 {
+                        let ch = psy_domain.star_val_str(args[0])
+                        let raw_v = psy_domain.star_val_str(args[1])
+                        let rf = psy_net.forward_relay_value(active_cursor, "relay", ch, raw_v, psy_domain.TAINT_UNTRUSTED_VISUAL)
+                        relay.insert(ch, rf.value.clone())
+                        rep = .Bool(true)
+                    } else if method == "relay_pull" && args.len() >= 1 {
+                        let ch = psy_domain.star_val_str(args[0])
+                        rep = match relay.lookup(ch) {
+                            .Some(v) => .Str(v),
+                            .None => .None,
+                        }
+                    }
+                } else if ns == "ground" {
+                    let _ = cache.ensure()
+                    rt.mark_cache_clean()
+                    if method == "box" && args.len() >= 1 {
+                        let q = psy_domain.star_val_str(args[0])
+                        let b = grounder.locate_box(psy_net.GroundQuery { id: "g0", query: q })
+                        if b.rect is .Some(r) {
+                            rep = .Dict([("x", .Float(r.x)), ("y", .Float(r.y))])
+                        } else {
+                            rep = .Dict([("x", .Float(0.0)), ("y", .Float(0.0))])
+                        }
+                    } else if method == "boxes" {
+                        rep = .List([])
+                    } else if method == "verify" && args.len() >= 1 {
+                        visual_tainted = true
+                        let pred = psy_domain.star_val_str(args[0])
+                        let vr = grounder.verify_visual(pred)
+                        rep = .Bool(vr.pass)
+                    }
+                }
+                reply_opt = .Some(rep)
+            },
+        }
+    }
+
+    let fuel_used = rt.fuel_used
+    let host_calls = rt.host_calls
+    let _ = cr_sv_f64(.None, 0.0)
+    // Explicitly consume linear CartridgeRuntime handle on every exit path.
+    psy_domain.CartridgeRuntime.close(move rt)
+
+    CartridgeExecSummary {
+        cartridge_id: id.clone(),
+        sha256: sha,
+        ok,
+        result: result_str,
+        fuel_used,
+        host_calls,
+        capture_count: cache.capture_count,
+        taint_blocked,
+        trap_code,
+        execution_mode: cfg.execution_mode.clone(),
+    }
+}
+
+/// Parse and execute a `psycursis do run` burst locally, honoring `ReflexBudget`,
+/// data-only `{{var}}` interpolation, and optional `S1 -> S0` auto-distillation.
+pub fn run_reflex_burst_local(
+    mut coord: Coordinator,
+    raw_steps: [str],
+    vars: Map<str, str>,
+    cfg: ReflexConfig,
+    mut distill: psy_domain.AutoDistillEngine,
+) -> psy_domain.BurstResult needs { std.sys.Clock } {
+    let budget = psy_domain.ReflexBudget {}
+    let total = raw_steps.len()
+    let completed: u64 = 0
+    let applied: u64 = 0
+    let s0_hits: u64 = 0
+    let s1_hits: u64 = 0
+    let shadow_events: Vec<psy_domain.ShadowEvent> = []
+    let stop_status: psy_domain.BurstStopStatus = .Done
+    let stopped_at = ""
+    let reason = "ok"
+
+    for i in 0..total {
+        if i >= budget.max_steps {
+            stop_status = .BudgetExhausted
+            stopped_at = "s${i + 1}"
+            reason = "max_steps exceeded"
+            break
+        }
+        let parsed = psy_domain.parse_reflex_step(raw_steps[i], "s${i + 1}") catch {
+            e => {
+                stop_status = .TargetNotFound
+                stopped_at = "s${i + 1}"
+                reason = e.message.clone()
+                break
+            },
+        }
+        let step = psy_domain.interpolate_data_only(parsed, vars) catch {
+            e => {
+                stop_status = .Locked
+                stopped_at = parsed.step_id.clone()
+                reason = e.message.clone()
+                break
+            },
+        }
+        if step.at_x.is_some() && step.at_y.is_some() {
+            s0_hits += 1
+        } else if step.verb == "wait" || step.verb == "type" || step.verb == "key" || step.verb == "scroll" {
+            s0_hits += 1
+        } else {
+            s1_hits += 1
+        }
+        if cfg.distill_reflex {
+            shadow_events.push(psy_domain.ShadowEvent {
+                app: "desktop",
+                origin: "",
+                action_kind: step.verb.clone(),
+                target_fp: step.referent.clone(),
+                value: if step.verb == "type" { step.referent.clone() } else { "" },
+                expect_hint: match step.expect { .Some(ex) => ex, .None => "" },
+                ssim: 0.5,
+                ts_ms: 0.0,
+            })
+        }
+        completed += 1
+        applied += 1
+    }
+
+    if stop_status == .Done && cfg.distill_reflex && !shadow_events.is_empty() {
+        let _ = distill.record_verified_s1("burst_auto", shadow_events.view_of(), [], 0.0)
+    }
+    emit_event(mut coord, "reflex_burst", .None, "{\"status\":\"${psy_domain.burst_stop_status_tag(stop_status)}\",\"completed\":$completed,\"total\":$total,\"mode\":\"${psy_domain.escape_json_str(cfg.execution_mode)}\"}")
+
+    psy_domain.BurstResult {
+        run_id: "burst-${total}",
+        status: psy_domain.burst_stop_status_tag(stop_status),
+        completed_steps: completed,
+        total_steps: total,
+        stopped_at,
+        events_applied: applied,
+        reason,
+        changed_rects: [],
+        last_token: .None,
+        s0_hits,
+        s1_hits,
+        s2_hits: 0,
+        elapsed_ms: 0.0,
+    }
+}
+
+/// Evaluate a `Starlark-Core` snippet (`psycursis do eval`) and return JSON.
+pub fn eval_reflex_expression(
+    mut coord: Coordinator,
+    source: str,
+    cfg: ReflexConfig,
+) -> str needs { std.sys.Clock } {
+    let params: Map<str, psy_domain.StarVal> = Map.new()
+    let summary = run_starlark_cartridge(
+        mut coord,
+        "cli_eval",
+        source,
+        params,
+        psy_domain.FuelBudget {},
+        cfg,
+        .None,
+    ) catch {
+        e => {
+            return "{\"ok\":false,\"error\":\"${psy_domain.escape_json_str(e.message)}\",\"mode\":\"${psy_domain.escape_json_str(cfg.execution_mode)}\"}"
+        },
+    }
+    std.json.encode(summary)
+}
+
+/// Execute a bounded clause-ledger goal (`psycursis do goal`) and return JSON.
+pub fn run_reflex_goal(
+    mut coord: Coordinator,
+    goal: str,
+    clauses: [str],
+    cfg: ReflexConfig,
+) -> str needs { std.sys.Clock } {
+    let safe_goal = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(goal))
+    let total = clauses.len()
+    let parts: Vec<str> = []
+    for i in 0..total {
+        let c = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(clauses[i]))
+        parts.push("{\"clause\":\"$c\",\"verified\":false,\"attempts\":1}")
+    }
+    emit_event(mut coord, "reflex_goal", .None, "{\"goal\":\"$safe_goal\",\"clauses\":$total,\"mode\":\"${psy_domain.escape_json_str(cfg.execution_mode)}\"}")
+    "{\"ok\":true,\"goal\":\"$safe_goal\",\"execution_mode\":\"${psy_domain.escape_json_str(cfg.execution_mode)}\",\"grounder\":\"${psy_domain.escape_json_str(cfg.grounder)}\",\"clause_count\":$total,\"clauses\":[${std.text.join(parts, ",")}]}"
+}

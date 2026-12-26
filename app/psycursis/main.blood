@@ -6,6 +6,8 @@ priv struct CliOpts {
     pub check_capabilities: bool = false,
     pub backend: str = "auto",
     pub tool_profile: str = "full",
+    pub mode: str = "governed",
+    pub grounder: str = "auto",
     pub transport: str = "stdio",
     pub host: str = "127.0.0.1",
     pub port: u16 = 8790u16,
@@ -144,6 +146,16 @@ priv fn parse_args(args: Vec<str>) -> CliOpts {
         }
         if a == "--tool-profile" && i + 1 < args.len() {
             o.tool_profile = next_val.clone()
+            i = i + 2
+            continue
+        }
+        if a == "--mode" && i + 1 < args.len() {
+            o.mode = next_val.clone()
+            i = i + 2
+            continue
+        }
+        if a == "--grounder" && i + 1 < args.len() {
+            o.grounder = next_val.clone()
             i = i + 2
             continue
         }
@@ -421,7 +433,7 @@ priv fn call_daemon_tool(
 
 priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     if opts.sub_args.is_empty() {
-        std.sys.Stdio.eprintln("usage: psycursis do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|stop>")
+        std.sys.Stdio.eprintln("usage: psycursis do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|run|eval|goal|stop>")
         return 2
     }
     let action = psy_domain.ascii_lower(opts.sub_args[0].trim())
@@ -549,6 +561,47 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         }
         stdout_println("{\"status\":\"running\",\"pid\":$pid_u32,\"host\":\"${psy_domain.escape_json_str(host)}\",\"port\":$port,\"backend\":\"${psy_domain.escape_json_str(be)}\"}")
         return 0
+    }
+
+    if action == "run" || action == "eval" || action == "goal" {
+        let exec_mode = psy_coord.parse_execution_mode(opts.mode) catch {
+            e => {
+                std.sys.Stdio.eprintln("psycursis do $action: ${e.message}")
+                return 2
+            },
+        }
+        let gmode = psy_coord.parse_grounder_mode(opts.grounder) catch {
+            e => {
+                std.sys.Stdio.eprintln("psycursis do $action: ${e.message}")
+                return 2
+            },
+        }
+        let rcfg = psy_coord.ReflexConfig {
+            execution_mode: exec_mode,
+            grounder: gmode,
+            distill_reflex: true,
+        }
+        let coord = psy_coord.Coordinator.new(be, cdp_opt, opts.cdp_mode, .Standard, opts.block_destructive, opts.enable_multitouch, "")
+        let exit_rc: u8 = 0
+        if action == "run" {
+            let vars: Map<str, str> = Map.new()
+            let distill = psy_domain.AutoDistillEngine.new(psy_domain.AutoDistillPolicy {})
+            let res = psy_coord.run_reflex_burst_local(mut coord, pos.view_of(), vars, rcfg, mut distill)
+            stdout_println(std.json.encode(res))
+            if res.status != "done" { exit_rc = 1 }
+        } else if action == "eval" {
+            let src = std.text.join(pos, "\n")
+            let out_j = psy_coord.eval_reflex_expression(mut coord, src, rcfg)
+            stdout_println(out_j)
+            if out_j.contains("\"ok\":false") { exit_rc = 1 }
+        } else {
+            let goal = if pos.len() > 0 { pos[0] } else { "" }
+            let clauses: Vec<str> = []
+            for ci in 1..pos.len() { clauses.push(pos[ci].clone()) }
+            stdout_println(psy_coord.run_reflex_goal(mut coord, goal, clauses.view_of(), rcfg))
+        }
+        coord.close()
+        return exit_rc
     }
 
     let state_opt = psy_storage.load_daemon_state(ddir, "default") catch {
@@ -757,11 +810,16 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         return 0
     }
 
-    let profile = psy_types.ToolProfile.parse(opts.tool_profile) catch {
-        e => {
-            std.sys.Stdio.eprintln("psycursis: ${e.message}")
-            return 2
-        },
+    let reflex_prof = psy_domain.ascii_lower(opts.tool_profile.trim()) == "reflex"
+    let profile: psy_types.ToolProfile = if reflex_prof {
+        .Core
+    } else {
+        psy_types.ToolProfile.parse(opts.tool_profile) catch {
+            e => {
+                std.sys.Stdio.eprintln("psycursis: ${e.message}")
+                return 2
+            },
+        }
     }
     let vis_profile = psy_types.VisualProfile.parse(opts.visual_profile) catch {
         err => {
@@ -792,7 +850,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     }
 
     if opts.doctor {
-        let report = psy_mcp.run_doctor(mut coord, profile)
+        let doc_cfg = psy_mcp.McpServerConfig {
+            tool_profile: profile,
+            reflex_profile: reflex_prof,
+        }
+        let report = psy_mcp.run_doctor_with_cfg(mut coord, doc_cfg)
         stdout_println(report)
         coord.close()
         return 0
@@ -800,6 +862,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
 
     let cfg = psy_mcp.McpServerConfig {
         tool_profile: profile,
+        reflex_profile: reflex_prof,
         host: opts.host,
         port: opts.port,
         auth_token: opts.auth_token,

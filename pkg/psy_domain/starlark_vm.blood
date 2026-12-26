@@ -1,0 +1,1530 @@
+namespace psy_domain
+
+/// Fuel and memory caps governing a hermetic `Starlark-Core` cartridge execution.
+@derive(Copy, std.Json)
+pub struct FuelBudget {
+    pub max_instructions: u64 = 250_000,
+    pub max_heap_bytes: u64 = 8_388_608,
+    pub max_host_calls: u64 = 512,
+    pub max_wall_ms: u64 = 10_000,
+    pub max_source_bytes: u64 = 65_536,
+}
+
+pub const HARD_MAX_INSTRUCTIONS: u64 = 2_000_000
+
+pub fn FuelBudget.clamp_hard(b: FuelBudget) -> FuelBudget {
+    FuelBudget {
+        max_instructions: if b.max_instructions == 0 {
+            250_000
+        } else if b.max_instructions > HARD_MAX_INSTRUCTIONS {
+            HARD_MAX_INSTRUCTIONS
+        } else {
+            b.max_instructions
+        },
+        max_heap_bytes: if b.max_heap_bytes == 0 { 8_388_608 } else { b.max_heap_bytes },
+        max_host_calls: if b.max_host_calls == 0 { 512 } else { b.max_host_calls },
+        max_wall_ms: if b.max_wall_ms == 0 { 10_000 } else { b.max_wall_ms },
+        max_source_bytes: if b.max_source_bytes == 0 { 65_536 } else { b.max_source_bytes },
+    }
+}
+
+/// Canonical NaN normalization: returns IEEE quiet canonical `0.0`? No, preserves NaN identity via canonical float bits.
+/// Returns `v` unchanged for finite/inf values and canonical `0.0 / 0.0` for any NaN.
+pub fn star_canon_f64(v: f64) -> f64 {
+    if v != v {
+        0.0 / 0.0
+    } else if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+/// Deterministic value domain for `Starlark-Core`.
+pub enum StarVal {
+    None,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(str),
+    List(Vec<StarVal>),
+    Tuple(Vec<StarVal>),
+    Dict(Vec<(str, StarVal)>),
+}
+
+priv fn sv_clone(v: StarVal) -> StarVal {
+    match v {
+        .None => .None,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int(n),
+        .Float(f) => .Float(f),
+        .Str(s) => .Str(s.clone()),
+        .List(xs) => {
+            let out: Vec<StarVal> = []
+            for i in 0..xs.len() { out.push(sv_clone(xs[i])) }
+            .List(out)
+        },
+        .Tuple(xs) => {
+            let out: Vec<StarVal> = []
+            for i in 0..xs.len() { out.push(sv_clone(xs[i])) }
+            .Tuple(out)
+        },
+        .Dict(es) => {
+            let out: Vec<(str, StarVal)> = []
+            for i in 0..es.len() { out.push((es[i].0.clone(), sv_clone(es[i].1))) }
+            .Dict(out)
+        },
+    }
+}
+
+priv fn sv_dict_set(entries: Vec<(str, StarVal)>, key: str, val: StarVal) -> Vec<(str, StarVal)> {
+    let out: Vec<(str, StarVal)> = []
+    let inserted = false
+    for i in 0..entries.len() {
+        let ek = entries[i].0
+        if ek == key {
+            out.push((key.clone(), sv_clone(val)))
+            inserted = true
+        } else {
+            if !inserted && key < ek {
+                out.push((key.clone(), sv_clone(val)))
+                inserted = true
+            }
+            out.push((ek.clone(), sv_clone(entries[i].1)))
+        }
+    }
+    if !inserted {
+        out.push((key.clone(), sv_clone(val)))
+    }
+    out
+}
+
+priv fn sv_heap_est(v: StarVal) -> u64 {
+    match v {
+        .None => 8,
+        .Bool(_) => 8,
+        .Int(_) => 16,
+        .Float(_) => 16,
+        .Str(s) => 24 + s.len(),
+        .List(xs) => {
+            let sum: u64 = 32
+            for i in 0..xs.len() { sum += sv_heap_est(xs[i]) }
+            sum
+        },
+        .Tuple(xs) => {
+            let sum: u64 = 32
+            for i in 0..xs.len() { sum += sv_heap_est(xs[i]) }
+            sum
+        },
+        .Dict(es) => {
+            let sum: u64 = 32
+            for i in 0..es.len() { sum += 24 + es[i].0.len() + sv_heap_est(es[i].1) }
+            sum
+        },
+    }
+}
+
+pub fn star_val_truthy(v: StarVal) -> bool {
+    match v {
+        .None => false,
+        .Bool(b) => b,
+        .Int(n) => n != 0,
+        .Float(f) => f != 0.0 && f == f,
+        .Str(s) => !s.is_empty(),
+        .List(xs) => !xs.is_empty(),
+        .Tuple(xs) => !xs.is_empty(),
+        .Dict(es) => !es.is_empty(),
+    }
+}
+
+pub fn star_val_str(v: StarVal) -> str {
+    match v {
+        .None => "None",
+        .Bool(b) => if b { "True" } else { "False" },
+        .Int(n) => "$n",
+        .Float(f) => if f != f { "NaN" } else { "$f" },
+        .Str(s) => s.clone(),
+        .List(xs) => {
+            let p: Vec<str> = []
+            for i in 0..xs.len() { p.push(star_val_str(xs[i])) }
+            "[${std.text.join(p, ", ")}]"
+        },
+        .Tuple(xs) => {
+            let p: Vec<str> = []
+            for i in 0..xs.len() { p.push(star_val_str(xs[i])) }
+            "(${std.text.join(p, ", ")})"
+        },
+        .Dict(es) => {
+            let p: Vec<str> = []
+            for i in 0..es.len() {
+                p.push("\"${escape_json_str(es[i].0)}\": ${star_val_str(es[i].1)}")
+            }
+            "{${std.text.join(p, ", ")}}"
+        },
+    }
+}
+
+priv fn sv_eq(a: StarVal, b: StarVal) -> bool {
+    match a {
+        .None => match b { .None => true, _ => false },
+        .Bool(ba) => match b { .Bool(bb) => ba == bb, _ => false },
+        .Int(ia) => match b {
+            .Int(ib) => ia == ib,
+            .Float(fb) => ia.to_f64() == fb,
+            _ => false,
+        },
+        .Float(fa) => match b {
+            .Float(fb) => fa == fb,
+            .Int(ib) => fa == ib.to_f64(),
+            _ => false,
+        },
+        .Str(sa) => match b { .Str(sb) => sa == sb, _ => false },
+        .List(xa) => match b {
+            .List(xb) => {
+                if xa.len() != xb.len() { return false }
+                for i in 0..xa.len() { if !sv_eq(xa[i], xb[i]) { return false } }
+                true
+            },
+            _ => false,
+        },
+        .Tuple(xa) => match b {
+            .Tuple(xb) => {
+                if xa.len() != xb.len() { return false }
+                for i in 0..xa.len() { if !sv_eq(xa[i], xb[i]) { return false } }
+                true
+            },
+            _ => false,
+        },
+        .Dict(ea) => match b {
+            .Dict(eb) => {
+                if ea.len() != eb.len() { return false }
+                for i in 0..ea.len() {
+                    if ea[i].0 != eb[i].0 || !sv_eq(ea[i].1, eb[i].1) { return false }
+                }
+                true
+            },
+            _ => false,
+        },
+    }
+}
+
+priv fn sv_as_f64(v: StarVal) -> Option<f64> {
+    match v {
+        .Int(n) => .Some(n.to_f64()),
+        .Float(f) => .Some(f),
+        _ => .None,
+    }
+}
+
+priv fn sv_cmp_i64(a: i64, b: i64) -> i64 {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+priv fn sv_cmp_f64(a: f64, b: f64) -> i64 {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+priv fn sv_is_host_ns(name: str) -> bool {
+    name == "vision" || name == "spatial" || name == "desktop" || name == "swarm" || name == "ground"
+}
+
+priv fn sv_is_forbidden_kw(w: str) -> bool {
+    w == "while" || w == "import" || w == "from" || w == "lambda" || w == "class"
+        || w == "try" || w == "except" || w == "finally" || w == "raise"
+        || w == "with" || w == "global" || w == "nonlocal" || w == "async"
+        || w == "await" || w == "yield" || w == "del"
+}
+
+priv fn sv_is_forbidden_builtin(w: str) -> bool {
+    w == "open" || w == "eval" || w == "exec" || w == "compile" || w == "input"
+        || w == "__import__" || w == "globals" || w == "locals" || w == "getattr"
+        || w == "setattr" || w == "time" || w == "clock" || w == "random"
+}
+
+/// Resumable execution result from `CartridgeRuntime.run_step`.
+pub enum VmRunOutcome {
+    Done {
+        value: StarVal,
+        fuel_used: u64,
+        host_calls: u64,
+        trace: Vec<str>,
+    },
+    HostCall {
+        ns: str,
+        method: str,
+        args: Vec<StarVal>,
+        resume_id: u64,
+        fuel_used: u64,
+        host_calls: u64,
+    },
+    Trap {
+        code: str,
+        message: str,
+        fuel_used: u64,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Lexer
+// ---------------------------------------------------------------------------
+
+priv struct SvTok {
+    pub kind: str, // "ID"|"INT"|"FLT"|"STR"|"OP"|"NL"|"IND"|"DED"|"EOF"
+    pub text: str,
+    pub line: u64,
+}
+
+priv fn sv_is_ident_start(b: u8) -> bool {
+    is_ascii_alpha(b) || b == 95
+}
+
+priv fn sv_is_ident_cont(b: u8) -> bool {
+    is_ascii_alnum(b) || b == 95
+}
+
+priv fn sv_lex(src: str) -> Vec<SvTok> fails { psy_types.PsyError } {
+    let toks: Vec<SvTok> = []
+    let indents: Vec<u64> = [0]
+    let n = src.len()
+    let pos: u64 = 0
+    let line: u64 = 1
+    let paren_depth: u64 = 0
+    let at_bol = true
+
+    while pos < n {
+        if at_bol && paren_depth == 0 {
+            let spaces: u64 = 0
+            while pos < n && (src.byte(pos) == 32 || src.byte(pos) == 9) {
+                spaces += if src.byte(pos) == 9 { 4 } else { 1 }
+                pos += 1
+            }
+            if pos >= n {
+                break
+            }
+            let nb = src.byte(pos)
+            if nb == 10 || nb == 13 || nb == 35 {
+                if nb == 35 {
+                    while pos < n && src.byte(pos) != 10 { pos += 1 }
+                }
+                if pos < n && src.byte(pos) == 13 { pos += 1 }
+                if pos < n && src.byte(pos) == 10 { pos += 1; line += 1 }
+                continue
+            }
+            let top = indents[indents.len() - 1]
+            if spaces > top {
+                indents.push(spaces)
+                toks.push(SvTok { kind: "IND", text: "", line })
+            } else {
+                while spaces < indents[indents.len() - 1] {
+                    let _ = try indents.pop()
+                    toks.push(SvTok { kind: "DED", text: "", line })
+                }
+                if spaces != indents[indents.len() - 1] {
+                    fail psy_types.PsyError.invalid("starlark line $line: inconsistent indentation")
+                }
+            }
+            at_bol = false
+        }
+
+        let b = src.byte(pos)
+        if b == 32 || b == 9 {
+            pos += 1
+            continue
+        }
+        if b == 35 {
+            while pos < n && src.byte(pos) != 10 { pos += 1 }
+            continue
+        }
+        if b == 13 {
+            pos += 1
+            continue
+        }
+        if b == 10 {
+            if paren_depth == 0 {
+                toks.push(SvTok { kind: "NL", text: "", line })
+                at_bol = true
+            }
+            line += 1
+            pos += 1
+            continue
+        }
+        if b == 34 || b == 39 {
+            let q = b
+            pos += 1
+            let buf = std.bytes.Bytes.new()
+            let closed = false
+            while pos < n {
+                let c = src.byte(pos)
+                if c == 92 && pos + 1 < n {
+                    let esc = src.byte(pos + 1)
+                    if esc == 110 { buf.push_byte(10) }
+                    else if esc == 116 { buf.push_byte(9) }
+                    else if esc == 114 { buf.push_byte(13) }
+                    else { buf.push_byte(esc) }
+                    pos += 2
+                } else if c == q {
+                    pos += 1
+                    closed = true
+                    break
+                } else if c == 10 {
+                    fail psy_types.PsyError.invalid("starlark line $line: unterminated string")
+                } else {
+                    buf.push_byte(c)
+                    pos += 1
+                }
+            }
+            if !closed {
+                fail psy_types.PsyError.invalid("starlark line $line: unterminated string")
+            }
+            toks.push(SvTok { kind: "STR", text: std.text.from_utf8_lossy(buf.view_of()), line })
+            continue
+        }
+        if is_ascii_digit(b) {
+            let start = pos
+            let is_flt = false
+            while pos < n && is_ascii_digit(src.byte(pos)) { pos += 1 }
+            if pos < n && src.byte(pos) == 46 {
+                is_flt = true
+                pos += 1
+                while pos < n && is_ascii_digit(src.byte(pos)) { pos += 1 }
+            }
+            toks.push(SvTok {
+                kind: if is_flt { "FLT" } else { "INT" },
+                text: src[start..pos].clone(),
+                line,
+            })
+            continue
+        }
+        if sv_is_ident_start(b) {
+            let start = pos
+            while pos < n && sv_is_ident_cont(src.byte(pos)) { pos += 1 }
+            let word = src[start..pos].clone()
+            if sv_is_forbidden_kw(word) {
+                fail psy_types.PsyError.invalid("starlark line $line: forbidden keyword '$word'")
+            }
+            if word.starts_with("__") && word.ends_with("__") {
+                fail psy_types.PsyError.invalid("starlark line $line: forbidden dunder '$word'")
+            }
+            if sv_is_forbidden_builtin(word) {
+                fail psy_types.PsyError.invalid("starlark line $line: forbidden builtin '$word'")
+            }
+            toks.push(SvTok { kind: "ID", text: word, line })
+            continue
+        }
+        // Two-char ops
+        if pos + 1 < n {
+            let pair = src[pos..(pos + 2)].clone()
+            if pair == "==" || pair == "!=" || pair == "<=" || pair == ">=" || pair == "//" || pair == "+=" || pair == "-=" {
+                toks.push(SvTok { kind: "OP", text: pair, line })
+                pos += 2
+                continue
+            }
+        }
+        let ch = src[pos..(pos + 1)].clone()
+        if ch == "(" || ch == "[" || ch == "{" { paren_depth += 1 }
+        if ch == ")" || ch == "]" || ch == "}" {
+            if paren_depth > 0 { paren_depth -= 1 }
+        }
+        toks.push(SvTok { kind: "OP", text: ch, line })
+        pos += 1
+    }
+    while indents.len() > 1 {
+        let _ = try indents.pop()
+        toks.push(SvTok { kind: "DED", text: "", line })
+    }
+    toks.push(SvTok { kind: "EOF", text: "", line })
+    toks
+}
+
+// ---------------------------------------------------------------------------
+// Flat AST Pool + Recursive-Descent Parser
+// ---------------------------------------------------------------------------
+
+priv struct SvExpr {
+    pub kind: str,
+    pub sval: str,
+    pub ival: i64,
+    pub fval: f64,
+    pub a: u64,
+    pub b: u64,
+    pub items: Vec<u64>,
+    pub keys: Vec<str>,
+}
+
+priv struct SvStmt {
+    pub kind: str, // "assign"|"aug"|"expr"|"return"|"if"|"for"|"break"|"continue"|"pass"
+    pub name: str,
+    pub op: str,
+    pub expr: u64,
+    pub body: Vec<u64>,
+    pub else_body: Vec<u64>,
+    pub cond_branches: Vec<(u64, Vec<u64>)>,
+}
+
+priv struct SvFunc {
+    pub name: str,
+    pub params: Vec<str>,
+    pub body: Vec<u64>,
+}
+
+priv struct StarProgram {
+    pub exprs: Vec<SvExpr>,
+    pub stmts: Vec<SvStmt>,
+    pub funcs: Vec<SvFunc>,
+    pub top: Vec<u64>,
+}
+
+priv fn sv_parse_f64(raw: str) -> f64 {
+    let i: u64 = 0
+    let ip: f64 = 0.0
+    let fp: f64 = 0.0
+    let div: f64 = 1.0
+    let dot = false
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 46 { dot = true }
+        else if is_ascii_digit(b) {
+            let d = (b - 48).to_f64()
+            if !dot { ip = ip * 10.0 + d }
+            else { div *= 10.0; fp += d / div }
+        }
+        i += 1
+    }
+    ip + fp
+}
+
+priv struct SvParser {
+    pub toks: Vec<SvTok>,
+    pub pos: u64,
+    pub prog: StarProgram,
+}
+
+priv fn SvParser.peek(p: SvParser) -> SvTok {
+    if p.pos < p.toks.len() { p.toks[p.pos].clone() } else { SvTok { kind: "EOF", text: "", line: 0 } }
+}
+
+priv fn SvParser.bump(mut p: SvParser) -> SvTok {
+    let t = p.peek()
+    if p.pos < p.toks.len() { p.pos += 1 }
+    t
+}
+
+priv fn SvParser.skip_nl(mut p: SvParser) {
+    while p.peek().kind == "NL" { let _ = p.bump() }
+}
+
+priv fn SvParser.expect_op(mut p: SvParser, op: str) fails { psy_types.PsyError } {
+    let t = p.bump()
+    if t.kind != "OP" || t.text != op {
+        fail psy_types.PsyError.invalid("starlark line ${t.line}: expected '$op', got '${t.text}'")
+    }
+}
+
+priv fn SvParser.add_expr(mut p: SvParser, e: SvExpr) -> u64 {
+    let id = p.prog.exprs.len()
+    p.prog.exprs.push(e.clone())
+    id
+}
+
+priv fn SvParser.add_stmt(mut p: SvParser, s: SvStmt) -> u64 {
+    let id = p.prog.stmts.len()
+    p.prog.stmts.push(s.clone())
+    id
+}
+
+priv fn SvParser.parse_expr(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    p.parse_or()?
+}
+
+priv fn SvParser.parse_or(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    let left = p.parse_and()?
+    while p.peek().kind == "ID" && p.peek().text == "or" {
+        let _ = p.bump()
+        let right = p.parse_and()?
+        left = p.add_expr(SvExpr { kind: "bin", sval: "or", ival: 0, fval: 0.0, a: left, b: right, items: [], keys: [] })
+    }
+    left
+}
+
+priv fn SvParser.parse_and(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    let left = p.parse_not()?
+    while p.peek().kind == "ID" && p.peek().text == "and" {
+        let _ = p.bump()
+        let right = p.parse_not()?
+        left = p.add_expr(SvExpr { kind: "bin", sval: "and", ival: 0, fval: 0.0, a: left, b: right, items: [], keys: [] })
+    }
+    left
+}
+
+priv fn SvParser.parse_not(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    if p.peek().kind == "ID" && p.peek().text == "not" {
+        let _ = p.bump()
+        let inner = p.parse_not()?
+        return p.add_expr(SvExpr { kind: "un", sval: "not", ival: 0, fval: 0.0, a: inner, b: 0, items: [], keys: [] })
+    }
+    p.parse_cmp()?
+}
+
+priv fn SvParser.parse_cmp(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    let left = p.parse_add()?
+    let t = p.peek()
+    if (t.kind == "OP" && (t.text == "==" || t.text == "!=" || t.text == "<" || t.text == "<=" || t.text == ">" || t.text == ">="))
+        || (t.kind == "ID" && t.text == "in")
+    {
+        let op = p.bump().text
+        let right = p.parse_add()?
+        left = p.add_expr(SvExpr { kind: "bin", sval: op, ival: 0, fval: 0.0, a: left, b: right, items: [], keys: [] })
+    }
+    left
+}
+
+priv fn SvParser.parse_add(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    let left = p.parse_mul()?
+    while p.peek().kind == "OP" && (p.peek().text == "+" || p.peek().text == "-") {
+        let op = p.bump().text
+        let right = p.parse_mul()?
+        left = p.add_expr(SvExpr { kind: "bin", sval: op, ival: 0, fval: 0.0, a: left, b: right, items: [], keys: [] })
+    }
+    left
+}
+
+priv fn SvParser.parse_mul(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    let left = p.parse_unary()?
+    while p.peek().kind == "OP" && (p.peek().text == "*" || p.peek().text == "/" || p.peek().text == "//" || p.peek().text == "%") {
+        let op = p.bump().text
+        let right = p.parse_unary()?
+        left = p.add_expr(SvExpr { kind: "bin", sval: op, ival: 0, fval: 0.0, a: left, b: right, items: [], keys: [] })
+    }
+    left
+}
+
+priv fn SvParser.parse_unary(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    if p.peek().kind == "OP" && p.peek().text == "-" {
+        let _ = p.bump()
+        let inner = p.parse_unary()?
+        return p.add_expr(SvExpr { kind: "un", sval: "-", ival: 0, fval: 0.0, a: inner, b: 0, items: [], keys: [] })
+    }
+    p.parse_postfix()?
+}
+
+priv fn SvParser.parse_postfix(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    let base = p.parse_primary()?
+    while true {
+        let t = p.peek()
+        if t.kind == "OP" && t.text == "(" {
+            let _ = p.bump()
+            let args: Vec<u64> = []
+            if !(p.peek().kind == "OP" && p.peek().text == ")") {
+                while true {
+                    args.push(p.parse_expr()?)
+                    if p.peek().kind == "OP" && p.peek().text == "," {
+                        let _ = p.bump()
+                        if p.peek().kind == "OP" && p.peek().text == ")" { break }
+                    } else {
+                        break
+                    }
+                }
+            }
+            p.expect_op(")")?
+            base = p.add_expr(SvExpr { kind: "call", sval: "", ival: 0, fval: 0.0, a: base, b: 0, items: args, keys: [] })
+        } else if t.kind == "OP" && t.text == "." {
+            let _ = p.bump()
+            let attr = p.bump()
+            if attr.kind != "ID" {
+                fail psy_types.PsyError.invalid("starlark line ${attr.line}: expected attribute name")
+            }
+            if attr.text.starts_with("__") {
+                fail psy_types.PsyError.invalid("starlark line ${attr.line}: forbidden dunder attribute '${attr.text}'")
+            }
+            base = p.add_expr(SvExpr { kind: "attr", sval: attr.text, ival: 0, fval: 0.0, a: base, b: 0, items: [], keys: [] })
+        } else if t.kind == "OP" && t.text == "[" {
+            let _ = p.bump()
+            let idx = p.parse_expr()?
+            p.expect_op("]")?
+            base = p.add_expr(SvExpr { kind: "index", sval: "", ival: 0, fval: 0.0, a: base, b: idx, items: [], keys: [] })
+        } else {
+            break
+        }
+    }
+    base
+}
+
+priv fn SvParser.parse_primary(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    let t = p.bump()
+    if t.kind == "INT" {
+        let v = std.text.parse_u64(t.text) catch {
+            std.Malformed { .. } => fail psy_types.PsyError.invalid("starlark line ${t.line}: invalid integer '${t.text}'"),
+            std.Overflow { .. } => fail psy_types.PsyError.invalid("starlark line ${t.line}: integer overflow '${t.text}'"),
+        }
+        return p.add_expr(SvExpr { kind: "int", sval: "", ival: v.to_i64(), fval: 0.0, a: 0, b: 0, items: [], keys: [] })
+    }
+    if t.kind == "FLT" {
+        return p.add_expr(SvExpr { kind: "flt", sval: "", ival: 0, fval: star_canon_f64(sv_parse_f64(t.text)), a: 0, b: 0, items: [], keys: [] })
+    }
+    if t.kind == "STR" {
+        return p.add_expr(SvExpr { kind: "str", sval: t.text, ival: 0, fval: 0.0, a: 0, b: 0, items: [], keys: [] })
+    }
+    if t.kind == "ID" {
+        if t.text == "True" { return p.add_expr(SvExpr { kind: "bool", sval: "", ival: 1, fval: 0.0, a: 0, b: 0, items: [], keys: [] }) }
+        if t.text == "False" { return p.add_expr(SvExpr { kind: "bool", sval: "", ival: 0, fval: 0.0, a: 0, b: 0, items: [], keys: [] }) }
+        if t.text == "None" { return p.add_expr(SvExpr { kind: "none", sval: "", ival: 0, fval: 0.0, a: 0, b: 0, items: [], keys: [] }) }
+        return p.add_expr(SvExpr { kind: "var", sval: t.text, ival: 0, fval: 0.0, a: 0, b: 0, items: [], keys: [] })
+    }
+    if t.kind == "OP" && t.text == "(" {
+        if p.peek().kind == "OP" && p.peek().text == ")" {
+            let _ = p.bump()
+            return p.add_expr(SvExpr { kind: "tuple", sval: "", ival: 0, fval: 0.0, a: 0, b: 0, items: [], keys: [] })
+        }
+        let first = p.parse_expr()?
+        if p.peek().kind == "OP" && p.peek().text == "," {
+            let items: Vec<u64> = [first]
+            while p.peek().kind == "OP" && p.peek().text == "," {
+                let _ = p.bump()
+                if p.peek().kind == "OP" && p.peek().text == ")" { break }
+                items.push(p.parse_expr()?)
+            }
+            p.expect_op(")")?
+            return p.add_expr(SvExpr { kind: "tuple", sval: "", ival: 0, fval: 0.0, a: 0, b: 0, items, keys: [] })
+        }
+        p.expect_op(")")?
+        return first
+    }
+    if t.kind == "OP" && t.text == "[" {
+        let items: Vec<u64> = []
+        if !(p.peek().kind == "OP" && p.peek().text == "]") {
+            while true {
+                items.push(p.parse_expr()?)
+                if p.peek().kind == "OP" && p.peek().text == "," {
+                    let _ = p.bump()
+                    if p.peek().kind == "OP" && p.peek().text == "]" { break }
+                } else {
+                    break
+                }
+            }
+        }
+        p.expect_op("]")?
+        return p.add_expr(SvExpr { kind: "list", sval: "", ival: 0, fval: 0.0, a: 0, b: 0, items, keys: [] })
+    }
+    if t.kind == "OP" && t.text == "{" {
+        let keys: Vec<str> = []
+        let vals: Vec<u64> = []
+        if !(p.peek().kind == "OP" && p.peek().text == "}") {
+            while true {
+                let kt = p.bump()
+                if kt.kind != "STR" {
+                    fail psy_types.PsyError.invalid("starlark line ${kt.line}: dict keys must be strings")
+                }
+                p.expect_op(":")?
+                let ve = p.parse_expr()?
+                keys.push(kt.text)
+                vals.push(ve)
+                if p.peek().kind == "OP" && p.peek().text == "," {
+                    let _ = p.bump()
+                    if p.peek().kind == "OP" && p.peek().text == "}" { break }
+                } else {
+                    break
+                }
+            }
+        }
+        p.expect_op("}")?
+        return p.add_expr(SvExpr { kind: "dict", sval: "", ival: 0, fval: 0.0, a: 0, b: 0, items: vals, keys })
+    }
+    fail psy_types.PsyError.invalid("starlark line ${t.line}: unexpected token '${t.text}'")
+}
+
+priv fn SvParser.parse_block(mut p: SvParser) -> Vec<u64> fails { psy_types.PsyError } {
+    p.expect_op(":")?
+    p.skip_nl()
+    let t = p.bump()
+    if t.kind != "IND" {
+        fail psy_types.PsyError.invalid("starlark line ${t.line}: expected indented block")
+    }
+    let out: Vec<u64> = []
+    while p.peek().kind != "DED" && p.peek().kind != "EOF" {
+        p.skip_nl()
+        if p.peek().kind == "DED" || p.peek().kind == "EOF" { break }
+        out.push(p.parse_stmt()?)
+        p.skip_nl()
+    }
+    if p.peek().kind == "DED" { let _ = p.bump() }
+    out
+}
+
+priv fn SvParser.parse_stmt(mut p: SvParser) -> u64 fails { psy_types.PsyError } {
+    let t = p.peek()
+    if t.kind == "ID" && t.text == "pass" {
+        let _ = p.bump()
+        return p.add_stmt(SvStmt { kind: "pass", name: "", op: "", expr: 0, body: [], else_body: [], cond_branches: [] })
+    }
+    if t.kind == "ID" && t.text == "break" {
+        let _ = p.bump()
+        return p.add_stmt(SvStmt { kind: "break", name: "", op: "", expr: 0, body: [], else_body: [], cond_branches: [] })
+    }
+    if t.kind == "ID" && t.text == "continue" {
+        let _ = p.bump()
+        return p.add_stmt(SvStmt { kind: "continue", name: "", op: "", expr: 0, body: [], else_body: [], cond_branches: [] })
+    }
+    if t.kind == "ID" && t.text == "return" {
+        let _ = p.bump()
+        let next = p.peek()
+        if next.kind == "NL" || next.kind == "DED" || next.kind == "EOF" {
+            let ne = p.add_expr(SvExpr { kind: "none", sval: "", ival: 0, fval: 0.0, a: 0, b: 0, items: [], keys: [] })
+            return p.add_stmt(SvStmt { kind: "return", name: "", op: "", expr: ne, body: [], else_body: [], cond_branches: [] })
+        }
+        let ex = p.parse_expr()?
+        return p.add_stmt(SvStmt { kind: "return", name: "", op: "", expr: ex, body: [], else_body: [], cond_branches: [] })
+    }
+    if t.kind == "ID" && t.text == "if" {
+        let _ = p.bump()
+        let branches: Vec<(u64, Vec<u64>)> = []
+        let cond = p.parse_expr()?
+        let body = p.parse_block()?
+        branches.push((cond, body))
+        p.skip_nl()
+        while p.peek().kind == "ID" && p.peek().text == "elif" {
+            let _ = p.bump()
+            let ec = p.parse_expr()?
+            let eb = p.parse_block()?
+            branches.push((ec, eb))
+            p.skip_nl()
+        }
+        let else_body: Vec<u64> = []
+        if p.peek().kind == "ID" && p.peek().text == "else" {
+            let _ = p.bump()
+            else_body = p.parse_block()?
+        }
+        return p.add_stmt(SvStmt { kind: "if", name: "", op: "", expr: 0, body: [], else_body, cond_branches: branches })
+    }
+    if t.kind == "ID" && t.text == "for" {
+        let _ = p.bump()
+        let var_tok = p.bump()
+        if var_tok.kind != "ID" {
+            fail psy_types.PsyError.invalid("starlark line ${var_tok.line}: expected loop variable")
+        }
+        let in_tok = p.bump()
+        if in_tok.kind != "ID" || in_tok.text != "in" {
+            fail psy_types.PsyError.invalid("starlark line ${in_tok.line}: expected 'in'")
+        }
+        let iter_ex = p.parse_expr()?
+        let body = p.parse_block()?
+        return p.add_stmt(SvStmt { kind: "for", name: var_tok.text, op: "", expr: iter_ex, body, else_body: [], cond_branches: [] })
+    }
+    // Assignment or augmented assignment or expression statement
+    if t.kind == "ID" && p.pos + 1 < p.toks.len() {
+        let nt = p.toks[p.pos + 1]
+        if nt.kind == "OP" && (nt.text == "=" || nt.text == "+=" || nt.text == "-=") {
+            let name = p.bump().text
+            let op = p.bump().text
+            let ex = p.parse_expr()?
+            return p.add_stmt(SvStmt {
+                kind: if op == "=" { "assign" } else { "aug" },
+                name,
+                op,
+                expr: ex,
+                body: [],
+                else_body: [],
+                cond_branches: [],
+            })
+        }
+    }
+    let ex = p.parse_expr()?
+    p.add_stmt(SvStmt { kind: "expr", name: "", op: "", expr: ex, body: [], else_body: [], cond_branches: [] })
+}
+
+priv fn SvParser.parse_def(mut p: SvParser) fails { psy_types.PsyError } {
+    let _ = p.bump() // "def"
+    let name_tok = p.bump()
+    if name_tok.kind != "ID" {
+        fail psy_types.PsyError.invalid("starlark line ${name_tok.line}: expected function name")
+    }
+    p.expect_op("(")?
+    let params: Vec<str> = []
+    if !(p.peek().kind == "OP" && p.peek().text == ")") {
+        while true {
+            let pt = p.bump()
+            if pt.kind != "ID" {
+                fail psy_types.PsyError.invalid("starlark line ${pt.line}: expected parameter name")
+            }
+            params.push(pt.text)
+            if p.peek().kind == "OP" && p.peek().text == "," {
+                let _ = p.bump()
+                if p.peek().kind == "OP" && p.peek().text == ")" { break }
+            } else {
+                break
+            }
+        }
+    }
+    p.expect_op(")")?
+    let body = p.parse_block()?
+    p.prog.funcs.push(SvFunc { name: name_tok.text, params, body })
+}
+
+priv fn sv_collect_calls_in_expr(prog: StarProgram, eid: u64, mut out: Vec<str>) {
+    let e = prog.exprs[eid]
+    if e.kind == "call" {
+        let callee = prog.exprs[e.a]
+        if callee.kind == "var" {
+            out.push(callee.sval.clone())
+        }
+        sv_collect_calls_in_expr(prog, e.a, mut out)
+    }
+    if e.kind == "bin" || e.kind == "index" {
+        sv_collect_calls_in_expr(prog, e.a, mut out)
+        sv_collect_calls_in_expr(prog, e.b, mut out)
+    } else if e.kind == "un" || e.kind == "attr" {
+        sv_collect_calls_in_expr(prog, e.a, mut out)
+    }
+    for i in 0..e.items.len() {
+        sv_collect_calls_in_expr(prog, e.items[i], mut out)
+    }
+}
+
+priv fn sv_collect_calls_in_stmt(prog: StarProgram, sid: u64, mut out: Vec<str>) {
+    let s = prog.stmts[sid]
+    if s.kind == "assign" || s.kind == "aug" || s.kind == "expr" || s.kind == "return" || s.kind == "for" {
+        sv_collect_calls_in_expr(prog, s.expr, mut out)
+    }
+    for i in 0..s.body.len() { sv_collect_calls_in_stmt(prog, s.body[i], mut out) }
+    for i in 0..s.else_body.len() { sv_collect_calls_in_stmt(prog, s.else_body[i], mut out) }
+    for i in 0..s.cond_branches.len() {
+        let br = s.cond_branches[i]
+        sv_collect_calls_in_expr(prog, br.0, mut out)
+        for j in 0..br.1.len() { sv_collect_calls_in_stmt(prog, br.1[j], mut out) }
+    }
+}
+
+priv fn sv_find_func(prog: StarProgram, name: str) -> Option<u64> {
+    for i in 0..prog.funcs.len() {
+        if prog.funcs[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn sv_dfs_cycle(prog: StarProgram, idx: u64, mut color: Vec<u8>) -> bool {
+    color[idx] = 1u8
+    let calls: Vec<str> = []
+    let f = prog.funcs[idx]
+    for i in 0..f.body.len() {
+        sv_collect_calls_in_stmt(prog, f.body[i], mut calls)
+    }
+    for i in 0..calls.len() {
+        if sv_find_func(prog, calls[i]) is .Some(ci) {
+            if color[ci] == 1u8 { return true }
+            if color[ci] == 0u8 && sv_dfs_cycle(prog, ci, mut color) { return true }
+        }
+    }
+    color[idx] = 2u8
+    false
+}
+
+priv fn sv_parse_program(src: str) -> StarProgram fails { psy_types.PsyError } {
+    let toks = sv_lex(src)?
+    let p = SvParser {
+        toks,
+        pos: 0,
+        prog: StarProgram { exprs: [], stmts: [], funcs: [], top: [] },
+    }
+    p.skip_nl()
+    while p.peek().kind != "EOF" {
+        if p.peek().kind == "ID" && p.peek().text == "def" {
+            p.parse_def()?
+        } else {
+            let sid = p.parse_stmt()?
+            p.prog.top.push(sid)
+        }
+        p.skip_nl()
+    }
+    // Reject direct or mutual recursion statically before execution.
+    let nf = p.prog.funcs.len()
+    let color = Vec.zeroed_u8(nf)
+    for i in 0..nf {
+        if color[i] == 0u8 && sv_dfs_cycle(p.prog, i, mut color) {
+            fail psy_types.PsyError.invalid("starlark recursion rejected in def '${p.prog.funcs[i].name}'")
+        }
+    }
+    p.prog
+}
+
+// ---------------------------------------------------------------------------
+// Fuel-metered resumable evaluator
+// ---------------------------------------------------------------------------
+
+priv struct SvPendingCall {
+    pub ns: str,
+    pub method: str,
+    pub args: Vec<StarVal>,
+}
+
+priv enum SvFlow {
+    Next,
+    Break,
+    Continue,
+    Return(StarVal),
+    YieldHost(SvPendingCall),
+    Trap(str, str),
+}
+
+priv struct SvExec {
+    pub prog: StarProgram,
+    pub budget: FuelBudget,
+    pub fuel_used: u64,
+    pub host_calls: u64,
+    pub replay_idx: u64,
+    pub host_replies: Vec<StarVal>,
+    pub trace: Vec<str>,
+    pub heap_est: u64,
+}
+
+priv fn SvExec.charge(mut ex: SvExec, cost: u64) -> Option<(str, str)> {
+    ex.fuel_used += cost
+    if ex.fuel_used > ex.budget.max_instructions {
+        return .Some(("fuel_exhausted", "instruction budget exceeded (${ex.budget.max_instructions})"))
+    }
+    .None
+}
+
+priv fn SvExec.eval_builtin(mut ex: SvExec, name: str, args: Vec<StarVal>) -> Result<StarVal, (str, str)> {
+    if name == "len" {
+        if args.len() != 1 { return .Err(("arity", "len() expects 1 argument")) }
+        return match args[0] {
+            .Str(s) => .Ok(.Int(s.len().to_i64())),
+            .List(xs) => .Ok(.Int(xs.len().to_i64())),
+            .Tuple(xs) => .Ok(.Int(xs.len().to_i64())),
+            .Dict(es) => .Ok(.Int(es.len().to_i64())),
+            _ => .Err(("type", "len() unsupported type")),
+        }
+    }
+    if name == "str" {
+        return if args.is_empty() { .Ok(.Str("")) } else { .Ok(.Str(star_val_str(args[0]))) }
+    }
+    if name == "bool" {
+        return if args.is_empty() { .Ok(.Bool(false)) } else { .Ok(.Bool(star_val_truthy(args[0]))) }
+    }
+    if name == "int" {
+        if args.is_empty() { return .Ok(.Int(0)) }
+        return match args[0] {
+            .Int(n) => .Ok(.Int(n)),
+            .Float(f) => .Ok(.Int(f.to_i64())),
+            .Bool(b) => .Ok(.Int(if b { 1 } else { 0 })),
+            .Str(s) => {
+                let u_opt: Option<u64> = try std.text.parse_u64(s.trim())
+                match u_opt {
+                    .Some(u) => .Ok(.Int(u.to_i64())),
+                    .None => .Err(("value", "cannot convert '$s' to int")),
+                }
+            },
+            _ => .Err(("type", "int() unsupported type")),
+        }
+    }
+    if name == "float" {
+        if args.is_empty() { return .Ok(.Float(0.0)) }
+        return match args[0] {
+            .Float(f) => .Ok(.Float(star_canon_f64(f))),
+            .Int(n) => .Ok(.Float(n.to_f64())),
+            .Str(s) => .Ok(.Float(star_canon_f64(sv_parse_f64(s.trim())))),
+            _ => .Err(("type", "float() unsupported type")),
+        }
+    }
+    if name == "abs" {
+        if args.len() != 1 { return .Err(("arity", "abs() expects 1 argument")) }
+        return match args[0] {
+            .Int(n) => .Ok(.Int(if n < 0 { -n } else { n })),
+            .Float(f) => .Ok(.Float(f.abs())),
+            _ => .Err(("type", "abs() expects number")),
+        }
+    }
+    if name == "range" {
+        let start: i64 = 0
+        let stop: i64 = 0
+        let step: i64 = 1
+        if args.len() == 1 {
+            match args[0] { .Int(n) => { stop = n }, _ => return .Err(("type", "range expects int")) }
+        } else if args.len() >= 2 {
+            match args[0] { .Int(n) => { start = n }, _ => return .Err(("type", "range expects int")) }
+            match args[1] { .Int(n) => { stop = n }, _ => return .Err(("type", "range expects int")) }
+            if args.len() >= 3 {
+                match args[2] { .Int(n) => { step = n }, _ => return .Err(("type", "range expects int")) }
+            }
+        }
+        if step == 0 { return .Err(("value", "range() step cannot be 0")) }
+        let out: Vec<StarVal> = []
+        let cur = start
+        while (step > 0 && cur < stop) || (step < 0 && cur > stop) {
+            if ex.charge(1) is .Some(tr) { return .Err(tr) }
+            out.push(.Int(cur))
+            cur += step
+        }
+        return .Ok(.List(out))
+    }
+    if name == "min" || name == "max" {
+        if args.is_empty() { return .Err(("arity", "$name() expects >= 1 arg")) }
+        let best = sv_clone(args[0])
+        for i in 1..args.len() {
+            if sv_as_f64(best) is .Some(bf) {
+                if sv_as_f64(args[i]) is .Some(af) {
+                    if (name == "min" && af < bf) || (name == "max" && af > bf) {
+                        best = sv_clone(args[i])
+                    }
+                }
+            }
+        }
+        return .Ok(best)
+    }
+    .Err(("name", "unknown function '$name'"))
+}
+
+priv fn sv_env_get(env: Vec<(str, StarVal)>, key: str) -> Option<StarVal> {
+    let i = env.len()
+    while i > 0 {
+        i -= 1
+        if env[i].0 == key { return .Some(sv_clone(env[i].1)) }
+    }
+    .None
+}
+
+priv fn sv_env_set(mut env: Vec<(str, StarVal)>, key: str, val: StarVal) {
+    for i in 0..env.len() {
+        if env[i].0 == key {
+            env[i] = (key.clone(), sv_clone(val))
+            return
+        }
+    }
+    env.push((key.clone(), sv_clone(val)))
+}
+
+priv fn SvExec.eval_expr(mut ex: SvExec, eid: u64, mut env: Vec<(str, StarVal)>) -> Result<StarVal, SvFlow> {
+    if ex.charge(1) is .Some(tr) { return .Err(.Trap(tr.0, tr.1)) }
+    let e = ex.prog.exprs[eid].clone()
+    if e.kind == "none" { return .Ok(.None) }
+    if e.kind == "bool" { return .Ok(.Bool(e.ival != 0)) }
+    if e.kind == "int" { return .Ok(.Int(e.ival)) }
+    if e.kind == "flt" { return .Ok(.Float(star_canon_f64(e.fval))) }
+    if e.kind == "str" { return .Ok(.Str(e.sval.clone())) }
+    if e.kind == "var" {
+        if sv_env_get(env, e.sval) is .Some(v) { return .Ok(v) }
+        return .Err(.Trap("name_error", "undefined variable '${e.sval}'"))
+    }
+    if e.kind == "list" || e.kind == "tuple" {
+        let vals: Vec<StarVal> = []
+        for i in 0..e.items.len() {
+            vals.push(ex.eval_expr(e.items[i], mut env)?)
+        }
+        let v: StarVal = if e.kind == "list" { .List(vals) } else { .Tuple(vals) }
+        ex.heap_est += sv_heap_est(v)
+        if ex.heap_est > ex.budget.max_heap_bytes {
+            return .Err(.Trap("heap_exhausted", "heap budget exceeded"))
+        }
+        return .Ok(v)
+    }
+    if e.kind == "dict" {
+        let entries: Vec<(str, StarVal)> = []
+        for i in 0..e.items.len() {
+            let val = ex.eval_expr(e.items[i], mut env)?
+            entries = sv_dict_set(entries, e.keys[i], val)
+        }
+        let d = StarVal.Dict(entries)
+        ex.heap_est += sv_heap_est(d)
+        if ex.heap_est > ex.budget.max_heap_bytes {
+            return .Err(.Trap("heap_exhausted", "heap budget exceeded"))
+        }
+        return .Ok(d)
+    }
+    if e.kind == "un" {
+        let v = ex.eval_expr(e.a, mut env)?
+        if e.sval == "not" { return .Ok(.Bool(!star_val_truthy(v))) }
+        return match v {
+            .Int(n) => .Ok(.Int(-n)),
+            .Float(f) => .Ok(.Float(star_canon_f64(-f))),
+            _ => .Err(.Trap("type_error", "unary '-' expects number")),
+        }
+    }
+    if e.kind == "bin" {
+        if e.sval == "and" {
+            let lv = ex.eval_expr(e.a, mut env)?
+            if !star_val_truthy(lv) { return .Ok(lv) }
+            return ex.eval_expr(e.b, mut env)
+        }
+        if e.sval == "or" {
+            let lv = ex.eval_expr(e.a, mut env)?
+            if star_val_truthy(lv) { return .Ok(lv) }
+            return ex.eval_expr(e.b, mut env)
+        }
+        let lv = ex.eval_expr(e.a, mut env)?
+        let rv = ex.eval_expr(e.b, mut env)?
+        if e.sval == "==" { return .Ok(.Bool(sv_eq(lv, rv))) }
+        if e.sval == "!=" { return .Ok(.Bool(!sv_eq(lv, rv))) }
+        if e.sval == "in" {
+            return match rv {
+                .Str(s) => .Ok(.Bool(s.contains(star_val_str(lv)))),
+                .List(xs) => {
+                    for i in 0..xs.len() { if sv_eq(lv, xs[i]) { return .Ok(.Bool(true)) } }
+                    .Ok(.Bool(false))
+                },
+                .Tuple(xs) => {
+                    for i in 0..xs.len() { if sv_eq(lv, xs[i]) { return .Ok(.Bool(true)) } }
+                    .Ok(.Bool(false))
+                },
+                .Dict(es) => {
+                    let ks = star_val_str(lv)
+                    for i in 0..es.len() { if es[i].0 == ks { return .Ok(.Bool(true)) } }
+                    .Ok(.Bool(false))
+                },
+                _ => .Err(.Trap("type_error", "'in' unsupported rhs")),
+            }
+        }
+        if e.sval == "+" {
+            if lv is .Str(ls) {
+                if rv is .Str(rs) { return .Ok(.Str("$ls$rs")) }
+            }
+            if lv is .Int(li) {
+                if rv is .Int(ri) { return .Ok(.Int(li + ri)) }
+            }
+            if sv_as_f64(lv) is .Some(lf) {
+                if sv_as_f64(rv) is .Some(rf) { return .Ok(.Float(star_canon_f64(lf + rf))) }
+            }
+            return .Err(.Trap("type_error", "unsupported '+' operands"))
+        }
+        if e.sval == "-" || e.sval == "*" || e.sval == "/" || e.sval == "//" || e.sval == "%"
+            || e.sval == "<" || e.sval == "<=" || e.sval == ">" || e.sval == ">="
+        {
+            if lv is .Int(li) {
+                if rv is .Int(ri) {
+                    if e.sval == "-" { return .Ok(.Int(li - ri)) }
+                    if e.sval == "*" { return .Ok(.Int(li * ri)) }
+                    if e.sval == "<" { return .Ok(.Bool(sv_cmp_i64(li, ri) < 0)) }
+                    if e.sval == "<=" { return .Ok(.Bool(sv_cmp_i64(li, ri) <= 0)) }
+                    if e.sval == ">" { return .Ok(.Bool(sv_cmp_i64(li, ri) > 0)) }
+                    if e.sval == ">=" { return .Ok(.Bool(sv_cmp_i64(li, ri) >= 0)) }
+                    if ri == 0 { return .Err(.Trap("div_zero", "division by zero")) }
+                    if e.sval == "//" { return .Ok(.Int(li / ri)) }
+                    if e.sval == "%" { return .Ok(.Int(li % ri)) }
+                    return .Ok(.Float(star_canon_f64(li.to_f64() / ri.to_f64())))
+                }
+            }
+            if sv_as_f64(lv) is .Some(lf) {
+                if sv_as_f64(rv) is .Some(rf) {
+                    if e.sval == "-" { return .Ok(.Float(star_canon_f64(lf - rf))) }
+                    if e.sval == "*" { return .Ok(.Float(star_canon_f64(lf * rf))) }
+                    if e.sval == "<" { return .Ok(.Bool(sv_cmp_f64(lf, rf) < 0)) }
+                    if e.sval == "<=" { return .Ok(.Bool(sv_cmp_f64(lf, rf) <= 0)) }
+                    if e.sval == ">" { return .Ok(.Bool(sv_cmp_f64(lf, rf) > 0)) }
+                    if e.sval == ">=" { return .Ok(.Bool(sv_cmp_f64(lf, rf) >= 0)) }
+                    if rf == 0.0 { return .Err(.Trap("div_zero", "division by zero")) }
+                    if e.sval == "/" { return .Ok(.Float(star_canon_f64(lf / rf))) }
+                    return .Ok(.Float(star_canon_f64(std.f64.floor(lf / rf))))
+                }
+            }
+            return .Err(.Trap("type_error", "unsupported operands for '${e.sval}'"))
+        }
+        return .Err(.Trap("eval", "unknown operator '${e.sval}'"))
+    }
+    if e.kind == "index" {
+        let obj = ex.eval_expr(e.a, mut env)?
+        let idx = ex.eval_expr(e.b, mut env)?
+        return match obj {
+            .List(xs) => match idx {
+                .Int(n) => {
+                    let pos = if n < 0 { xs.len().to_i64() + n } else { n }
+                    if pos < 0 || pos.to_u64() >= xs.len() { .Err(.Trap("index", "list index out of range")) }
+                    else { .Ok(sv_clone(xs[pos.to_u64()])) }
+                },
+                _ => .Err(.Trap("type_error", "list index must be int")),
+            },
+            .Tuple(xs) => match idx {
+                .Int(n) => {
+                    let pos = if n < 0 { xs.len().to_i64() + n } else { n }
+                    if pos < 0 || pos.to_u64() >= xs.len() { .Err(.Trap("index", "tuple index out of range")) }
+                    else { .Ok(sv_clone(xs[pos.to_u64()])) }
+                },
+                _ => .Err(.Trap("type_error", "tuple index must be int")),
+            },
+            .Dict(es) => {
+                let ks = star_val_str(idx)
+                for i in 0..es.len() { if es[i].0 == ks { return .Ok(sv_clone(es[i].1)) } }
+                .Err(.Trap("key_error", "key '$ks' not found"))
+            },
+            _ => .Err(.Trap("type_error", "object is not subscriptable")),
+        }
+    }
+    if e.kind == "call" {
+        let args: Vec<StarVal> = []
+        for i in 0..e.items.len() {
+            args.push(ex.eval_expr(e.items[i], mut env)?)
+        }
+        let callee = ex.prog.exprs[e.a].clone()
+        // Host call: ns.method(args...)
+        if callee.kind == "attr" {
+            let base = ex.prog.exprs[callee.a].clone()
+            if base.kind == "var" && sv_is_host_ns(base.sval) {
+                if ex.replay_idx < ex.host_replies.len() {
+                    let rep = sv_clone(ex.host_replies[ex.replay_idx])
+                    ex.replay_idx += 1
+                    return .Ok(rep)
+                }
+                if ex.host_calls >= ex.budget.max_host_calls {
+                    return .Err(.Trap("host_call_limit", "host call budget exceeded (${ex.budget.max_host_calls})"))
+                }
+                ex.host_calls += 1
+                ex.trace.push("${base.sval}.${callee.sval}")
+                return .Err(.YieldHost(SvPendingCall { ns: base.sval, method: callee.sval, args }))
+            }
+            // Dict helper methods: .keys(), .values(), .get(k, default)
+            let obj = ex.eval_expr(callee.a, mut env)?
+            if obj is .Dict(es) {
+                if callee.sval == "keys" {
+                    let out: Vec<StarVal> = []
+                    for i in 0..es.len() { out.push(.Str(es[i].0.clone())) }
+                    return .Ok(.List(out))
+                }
+                if callee.sval == "values" {
+                    let out: Vec<StarVal> = []
+                    for i in 0..es.len() { out.push(sv_clone(es[i].1)) }
+                    return .Ok(.List(out))
+                }
+                if callee.sval == "get" && !args.is_empty() {
+                    let ks = star_val_str(args[0])
+                    for i in 0..es.len() { if es[i].0 == ks { return .Ok(sv_clone(es[i].1)) } }
+                    return if args.len() >= 2 { .Ok(sv_clone(args[1])) } else { .Ok(.None) }
+                }
+            }
+            return .Err(.Trap("attr_error", "unknown method '${callee.sval}'"))
+        }
+        if callee.kind == "var" {
+            if sv_find_func(ex.prog, callee.sval) is .Some(fi) {
+                let f = ex.prog.funcs[fi].clone()
+                if args.len() != f.params.len() {
+                    return .Err(.Trap("arity", "${f.name}() expects ${f.params.len()} args, got ${args.len()}"))
+                }
+                let local_env: Vec<(str, StarVal)> = []
+                for i in 0..f.params.len() {
+                    local_env.push((f.params[i].clone(), sv_clone(args[i])))
+                }
+                let flow = ex.exec_block(f.body.view_of(), mut local_env)
+                return match flow {
+                    .Return(rv) => .Ok(rv),
+                    .Next => .Ok(.None),
+                    .YieldHost(hc) => .Err(.YieldHost(hc)),
+                    .Trap(c, m) => .Err(.Trap(c, m)),
+                    _ => .Ok(.None),
+                }
+            }
+            return match ex.eval_builtin(callee.sval, args) {
+                .Ok(v) => .Ok(v),
+                .Err(tr) => .Err(.Trap(tr.0, tr.1)),
+            }
+        }
+        return .Err(.Trap("call_error", "expression is not callable"))
+    }
+    .Err(.Trap("eval", "unsupported expression '${e.kind}'"))
+}
+
+priv fn SvExec.exec_block(mut ex: SvExec, sids: [u64], mut env: Vec<(str, StarVal)>) -> SvFlow {
+    for i in 0..sids.len() {
+        let fl = ex.exec_stmt(sids[i], mut env)
+        match fl {
+            .Next => {},
+            _ => return fl,
+        }
+    }
+    .Next
+}
+
+priv fn SvExec.exec_stmt(mut ex: SvExec, sid: u64, mut env: Vec<(str, StarVal)>) -> SvFlow {
+    if ex.charge(1) is .Some(tr) { return .Trap(tr.0, tr.1) }
+    let s = ex.prog.stmts[sid].clone()
+    if s.kind == "pass" { return .Next }
+    if s.kind == "break" { return .Break }
+    if s.kind == "continue" { return .Continue }
+    if s.kind == "return" {
+        return match ex.eval_expr(s.expr, mut env) {
+            .Ok(v) => .Return(v),
+            .Err(fl) => fl,
+        }
+    }
+    if s.kind == "expr" {
+        return match ex.eval_expr(s.expr, mut env) {
+            .Ok(_) => .Next,
+            .Err(fl) => fl,
+        }
+    }
+    if s.kind == "assign" {
+        let v = match ex.eval_expr(s.expr, mut env) {
+            .Ok(val) => val,
+            .Err(fl) => return fl,
+        }
+        sv_env_set(mut env, s.name, v)
+        return .Next
+    }
+    if s.kind == "aug" {
+        let cur = match sv_env_get(env, s.name) {
+            .Some(v) => v,
+            .None => return .Trap("name_error", "undefined variable '${s.name}'"),
+        }
+        let rhs = match ex.eval_expr(s.expr, mut env) {
+            .Ok(val) => val,
+            .Err(fl) => return fl,
+        }
+        if cur is .Int(ci) {
+            if rhs is .Int(ri) {
+                sv_env_set(mut env, s.name, .Int(if s.op == "+=" { ci + ri } else { ci - ri }))
+                return .Next
+            }
+        }
+        if sv_as_f64(cur) is .Some(cf) {
+            if sv_as_f64(rhs) is .Some(rf) {
+                sv_env_set(mut env, s.name, .Float(star_canon_f64(if s.op == "+=" { cf + rf } else { cf - rf })))
+                return .Next
+            }
+        }
+        return .Trap("type_error", "unsupported '${s.op}' operands")
+    }
+    if s.kind == "if" {
+        for i in 0..s.cond_branches.len() {
+            let br = s.cond_branches[i]
+            let cv = match ex.eval_expr(br.0, mut env) {
+                .Ok(v) => v,
+                .Err(fl) => return fl,
+            }
+            if star_val_truthy(cv) {
+                return ex.exec_block(br.1.view_of(), mut env)
+            }
+        }
+        return ex.exec_block(s.else_body.view_of(), mut env)
+    }
+    if s.kind == "for" {
+        let itv = match ex.eval_expr(s.expr, mut env) {
+            .Ok(v) => v,
+            .Err(fl) => return fl,
+        }
+        let items: Vec<StarVal> = match itv {
+            .List(xs) => xs,
+            .Tuple(xs) => xs,
+            .Dict(es) => {
+                let ks: Vec<StarVal> = []
+                for i in 0..es.len() { ks.push(.Str(es[i].0.clone())) }
+                ks
+            },
+            _ => return .Trap("type_error", "for loop expects list, tuple, or dict"),
+        }
+        for i in 0..items.len() {
+            sv_env_set(mut env, s.name, sv_clone(items[i]))
+            let fl = ex.exec_block(s.body.view_of(), mut env)
+            match fl {
+                .Next => {},
+                .Continue => {},
+                .Break => break,
+                _ => return fl,
+            }
+        }
+        return .Next
+    }
+    .Trap("eval", "unsupported statement '${s.kind}'")
+}
+
+/// Linearly owned sandboxed `Starlark-Core` cartridge runtime handle.
+/// Must be explicitly closed via `CartridgeRuntime.close(move rt)`.
+pub linear struct CartridgeRuntime {
+    pub id: str,
+    pub source: str,
+    pub sha256: str,
+    pub budget: FuelBudget,
+    pub fuel_used: u64,
+    pub host_calls: u64,
+    pub cache_dirty: bool,
+    pub trace: Vec<str>,
+    pub closed: bool,
+    priv params: Vec<(str, StarVal)>,
+    priv host_replies: Vec<StarVal>,
+    priv prog: StarProgram,
+}
+
+/// Compile and validate a `Starlark-Core` cartridge, returning a linear `CartridgeRuntime`.
+pub fn CartridgeRuntime.open(
+    id: str,
+    source: str,
+    raw_budget: FuelBudget,
+) -> CartridgeRuntime fails { psy_types.PsyError } {
+    let budget = raw_budget.clamp_hard()
+    if source.len() > budget.max_source_bytes {
+        fail psy_types.PsyError.invalid("starlark source exceeds max_source_bytes (${budget.max_source_bytes})")
+    }
+    let prog = sv_parse_program(source)?
+    let digest = sha256_hex(source)
+    CartridgeRuntime {
+        id: id.clone(),
+        source: source.clone(),
+        sha256: digest,
+        budget,
+        fuel_used: 0,
+        host_calls: 0,
+        cache_dirty: true,
+        trace: [],
+        closed: false,
+        params: [],
+        host_replies: [],
+        prog,
+    }
+}
+
+pub fn CartridgeRuntime.bind_param(mut rt: CartridgeRuntime, name: str, val: StarVal) {
+    sv_env_set(mut rt.params, name, val)
+}
+
+pub fn CartridgeRuntime.mark_cache_dirty(mut rt: CartridgeRuntime) {
+    rt.cache_dirty = true
+}
+
+pub fn CartridgeRuntime.mark_cache_clean(mut rt: CartridgeRuntime) {
+    rt.cache_dirty = false
+}
+
+/// Advance cartridge execution. Pass `.Some(reply)` to resume after a `VmRunOutcome.HostCall`.
+pub fn CartridgeRuntime.run_step(mut rt: CartridgeRuntime, host_reply: Option<StarVal>) -> VmRunOutcome {
+    if rt.closed {
+        return .Trap { code: "closed", message: "cartridge runtime is closed", fuel_used: rt.fuel_used }
+    }
+    if host_reply is .Some(rep) {
+        rt.host_replies.push(sv_clone(rep))
+    }
+    let ex = SvExec {
+        prog: rt.prog.clone(),
+        budget: rt.budget,
+        fuel_used: 0,
+        host_calls: rt.host_calls,
+        replay_idx: 0,
+        host_replies: rt.host_replies.clone(),
+        trace: rt.trace.clone(),
+        heap_est: 0,
+    }
+    let env: Vec<(str, StarVal)> = []
+    for i in 0..rt.params.len() {
+        env.push((rt.params[i].0.clone(), sv_clone(rt.params[i].1)))
+    }
+    let flow = ex.exec_block(ex.prog.top.view_of(), mut env)
+    rt.fuel_used = ex.fuel_used
+    rt.host_calls = ex.host_calls
+    rt.trace = ex.trace.clone()
+    match flow {
+        .YieldHost(hc) => .HostCall {
+            ns: hc.ns,
+            method: hc.method,
+            args: hc.args,
+            resume_id: rt.host_replies.len(),
+            fuel_used: rt.fuel_used,
+            host_calls: rt.host_calls,
+        },
+        .Trap(code, message) => .Trap { code, message, fuel_used: rt.fuel_used },
+        .Return(v) => .Done { value: v, fuel_used: rt.fuel_used, host_calls: rt.host_calls, trace: rt.trace.clone() },
+        .Next => {
+            let final_val: StarVal = if sv_env_get(env, "result") is .Some(rv) { rv } else { .None }
+            .Done { value: final_val, fuel_used: rt.fuel_used, host_calls: rt.host_calls, trace: rt.trace.clone() }
+        },
+        _ => .Done { value: .None, fuel_used: rt.fuel_used, host_calls: rt.host_calls, trace: rt.trace.clone() },
+    }
+}
+
+/// Explicitly release a linear `CartridgeRuntime`.
+pub fn CartridgeRuntime.close(move rt: CartridgeRuntime) {
+    let CartridgeRuntime { id, .. } = move rt
+    let _ = id
+}
