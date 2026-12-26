@@ -181,6 +181,32 @@ pub fn is_local_host(host: str) -> bool {
     false
 }
 
+/// Return true if `host` is a Tailscale WireGuard IP (`100.64.0.0/10`,
+/// `fd7a:115c:a1e0::/48`) or a `*.ts.net` MagicDNS subdomain.
+pub fn is_tailscale_host(host: str) -> bool {
+    let trimmed = host.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b <= 32 || b >= 127 || b == 64 || b == 47 || b == 92 || b == 63 || b == 35 {
+            return false
+        }
+    }
+    let h = strip_host_brackets_and_dot(trimmed)
+    if h.is_empty() {
+        return false
+    }
+    if parse_ipv4_octets(h) is .Some((a, b, _, _)) {
+        return a == 100u8 && b >= 64u8 && b <= 127u8
+    }
+    if h.contains(":") {
+        return h.starts_with("fd7a:115c:a1e0:")
+    }
+    h.ends_with(".ts.net") && h.len() > 7
+}
+
 /// Return true if `host` targets cloud metadata, IPv4 link-local (`169.254.0.0/16`),
 /// IPv6 link-local (`fe80::/10`), or IPv6 ULA (`fc00::/7`).
 pub fn is_metadata_or_link_local_host(host: str) -> bool {
