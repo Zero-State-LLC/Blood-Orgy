@@ -1,0 +1,82 @@
+# PSYCURSIS-BLOOD ATLAS
+
+Architecture, capability-isolation, and cross-repo parity atlas for **Zero-State-LLC/Psycursis-blood** (`v9.2.4` + unreleased `ADR-0007` / Spec 07 on `feat/adr-0007-sovereign-reflex`). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/feat/adr-0007-sovereign-reflex/docs/ATLAS.md).
+
+## Identity
+
+- **What it is:** Single-binary native **Blood `0.0.23`** rewrite of Psycursis (**9-member capability-isolated workspace**, **`3,998,832 B` / `3.81 MiB`** `-O3` executable, zero external runtime dependencies) shipping exact **75 MCP tool** parity, pure `caps: []` perceptual freshness & `Starlark-Core`/`WASM` MVP cartridges, universal cross-OS surface adapters, and Swarmsight `/watch` + Reflex Observatory.
+- **What it is not:** A Python/Rust wrapper, an external-crate project, a JS/TS runtime host, a wlroots-only Wayland stack, or an unaudited TLS/crypto provider (see **Security Caveats** below).
+- **Evidence paths:** `VERSION` (`9.2.4`), `pawl.toml`, `pawl.baseline.json`, `scripts/gates/g1..g10`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
+- **Governance posture:** Compile-time `caps: []` purity on `psy_types`, `psy_vision`, and `psy_domain`; linear resource ownership on OS/VM/CDP handles; `pkg/psy_mcp/catalog.blood` protected at 75 tools; header-only Bearer auth; fail-closed `TaintFirewall` (`TAINT_UNTRUSTED_VISUAL`).
+
+## Capability-Isolated 9-Package DAG
+
+```mermaid
+flowchart TB
+  TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (9.2.4)"]
+  VISION["pkg/psy_vision\ncaps: []\nPNG, diff, SSIM/dHash, Boids/Kerr/Beltrami,\ncoherence, reflex_vision"]
+  DOMAIN["pkg/psy_domain\ncaps: []\npolicy, taint_firewall, shadow_cascade, reflex_core,\nstarlark_vm, wasm_vm, ag_ui_pawl, overlay_watch"]
+  STORAGE["pkg/psy_storage\ncaps: [Fs, Env, Random, Clock]\natomic I/O, ActionCache, AuthProfileStore, Trace"]
+  NET["pkg/psy_net\ncaps: [Net, Clock, Random, Fs, Env, Process, Scheduler]\nHTTP/1.1 Poll, WS, CDP, FleetMesh, visual_grounder"]
+  BACKENDS["pkg/psy_backends\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nMock, MPX, MultiTouch, CUA, NOCA, WindowsUIA, universal_surface"]
+  COORD["pkg/psy_coord\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nCoordinator, coord_cdp/swarm/platform/reflex"]
+  MCP["pkg/psy_mcp\ncaps: [Net, Fs, Process, Env, Stdio, Clock, Random, Scheduler]\ncatalog (75, protected), mcp (reflex profile), http/stdio"]
+  APP["app/psycursis\nmain.blood: CLI, do run|eval|goal|conformance,\nbench, reflex-bench, overlay-probe"]
+
+  TYPES --> VISION
+  TYPES --> DOMAIN
+  TYPES --> STORAGE
+  DOMAIN --> STORAGE
+  TYPES --> NET
+  VISION --> NET
+  DOMAIN --> NET
+  STORAGE --> NET
+  NET --> BACKENDS
+  BACKENDS --> COORD
+  COORD --> MCP
+  MCP --> APP
+```
+
+## Linear Resource Ownership Table
+
+| Linear Struct | Package | Explicit Teardown | Purpose |
+|---|---|---|---|
+| `WsClient` | `pkg/psy_net/ws.blood` | explicit close | RFC 6455 WebSocket socket |
+| `CdpSession` | `pkg/psy_net/cdp.blood` | explicit close | Live CDP tab session (closed-tab fail-fast) |
+| `Coordinator` | `pkg/psy_coord/coord.blood` | `Coordinator.close(move c)` | Root pool, stores, and backend owner |
+| `ParcelSeal` / `MitosisShard` | `pkg/psy_domain/parcel_sightlines.blood` | `split_mitosis` / `merge_mitosis` / `release_parcel` | Compile-time exclusive zone ownership (`caps: []`) |
+| `CartridgeRuntime` | `pkg/psy_domain/starlark_vm.blood` | `CartridgeRuntime.close(move rt)` | Hermetic VM state, `FuelBudget`, SHA-256, lazy cache flag |
+| `WaylandSurfaceSession` | `pkg/psy_backends/universal_surface.blood` | `.close(move s)` | Wayland capture/input session handle |
+| `PipeWireCaptureStream` | `pkg/psy_backends/universal_surface.blood` | `.close(move s)` | PipeWire DMA-BUF / `wl_shm` stream handle |
+| `EisInputSession` | `pkg/psy_backends/universal_surface.blood` | `.close(move s)` | `libei` / EIS input session handle |
+| `WgcCaptureSession` | `pkg/psy_backends/universal_surface.blood` | `.close(move s)` | Windows Graphics Capture D3D11 session handle |
+
+## Cross-Repo Parity & Gate Matrix
+
+| Blood Package / Key File | Companion `Psycursis` (Python / Rust) | Verifying Gate | Status |
+|---|---|---|---|
+| `pkg/psy_types/` | `src/psycursis/models.py`, `tuning.py`, `_version.py` | `g1_workspace.sh` | PASS (`caps: []`) |
+| `pkg/psy_vision/` (`+ reflex_vision.blood`) | `rust/psycursis-core/src/{lib,math_ext,reflex_ext}.rs`, `vision.py`, `native_reflex_ext.py` | `g2_vision.sh` | PASS (`caps: []`) |
+| `pkg/psy_domain/` (`+ reflex_core, starlark_vm, wasm_vm.blood`) | `policy.py`, `taint_firewall.py`, `shadow_learn.py`, `reflex_core.py`, `reflex_vm.py`, `wasm_vm.rs`, `watch_ui.py`, `ag_ui.py` | `g3_domain.sh` | PASS (`caps: []`, `0` unsafe sinks, `0` forbidden labels) |
+| `pkg/psy_storage/` | `storage.py`, `action_cache.py`, `auth_profiles.py`, `trace.py` | `g4_storage.sh` | PASS |
+| `pkg/psy_net/` (`+ visual_grounder.blood`) | `http_transport.py`, `backends/cdp_ws.py`, `mesh.py`, `jev.py`, `visual_grounder.py` | `g5_net.sh` | PASS |
+| `pkg/psy_backends/` (`+ universal_surface.blood`) | `backends/{mock,mpx_x11,multitouch,cua_driver,noca_lite,windows_desktop,universal_surface}.py` | `g5_net.sh`, `do conformance` | PASS (`16/16` replay fixtures, honest live probes) |
+| `pkg/psy_coord/` (`+ coord_reflex.blood`) | `coordinator.py`, `coord_{cdp,swarm,platform,reflex}.py` | `g6_mcp_parity.sh`, `g7_live_chromium.sh` | PASS (`159` Chromium E2E green) |
+| `pkg/psy_mcp/` (`catalog.blood` protected, `mcp.blood` `reflex_profile`) | `mcp_schemas.py`, `mcp_server.py`, `http_transport.py`, `harness.py` | `g6_mcp_parity.sh` | PASS (`15/35/47/75` + `cua:12`, `reflex:5`) |
+| `app/psycursis/main.blood` (`do run\|eval\|goal\|conformance`, `reflex-bench`) | `cli.py`, `cli_daemon.py`, `cli_reflex.py`, `examples/reflex_benchmark.py` | `g8_cli_daemon.sh`, `g9_quality.sh` | PASS (`3,998,832 B` `-O3`, `0` lint warnings) |
+| `pawl.toml` / `PAWL_DEBT.md` | `pawl.toml` / `PAWL_DEBT.md` | `g10_pawl_blood.sh` | SKIP locally (missing LLVM 18 for `pawl-blood`; `tomllib` validated) |
+
+## Security Caveats & Open Upstream Tracking
+
+- **Pre-alpha `std.crypto` & missing `std.sys.Net` TLS ([Issue #8](https://github.com/Zero-State-LLC/Psycursis-blood/issues/8)):** Blood's `std.crypto` is documented upstream as early pre-alpha/unaudited, and `std.sys.Net` does not link TLS (`https://` / `wss://` return `PsyError.unsupported`). `--doctor` reports both explicitly in `tls_crypto_readiness`.
+- **Artifact confinement:** `confine_artifact_path` rejects symlinks and escapes outside `PSYCURSIS_HOME` (default `~/.psycursis`). `scripts/verify_live_chromium.py` isolates test output via `PSYCURSIS_HOME=<tmp_dir>`.
+- **Binary size budget:** `< 5,242,880 B` (`5 MiB`) — measured **`3,998,832 B`** (`3.81 MiB`, `1,244,048 B` headroom).
+
+## Navigation Map
+
+- **Onboarding & invariants:** [`README.md`](../README.md) · [`AGENTS.md`](../AGENTS.md) · [`CODING_STANDARDS.md`](../CODING_STANDARDS.md)
+- **Domain vocabulary:** [`GLOSSARY.md`](../GLOSSARY.md)
+- **Architecture & MCP surface:** [`docs/ARCHITECTURE.md`](./ARCHITECTURE.md) · [`docs/MCP_TOOLS.md`](./MCP_TOOLS.md)
+- **Measured benchmarks:** [`docs/BENCHMARKS.md`](./BENCHMARKS.md)
+- **Contracts & decisions:** [`docs/adr/`](./adr/) · [`docs/specs/`](./specs/)
+- **Ratchet debt log:** [`PAWL_DEBT.md`](../PAWL_DEBT.md)
