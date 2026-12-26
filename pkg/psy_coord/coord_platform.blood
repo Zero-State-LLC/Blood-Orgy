@@ -63,18 +63,85 @@ priv fn cp_finite_or_zero(v: f64) -> f64 {
     if cp_is_finite(v) { v } else { 0.0 }
 }
 
-priv fn cp_has_bad_path_bytes(s: str) -> bool {
+priv fn cp_has_bad_path_bytes_ex(s: str, allow_backslash: bool) -> bool {
     for i in 0..s.len() {
         let b = s.byte(i)
-        if b == 0u8 || b < 32u8 || b == 127u8 || b == 92u8 {
+        if b == 0u8 || b < 32u8 || b == 127u8 || (!allow_backslash && b == 92u8) {
             return true
         }
     }
     false
 }
 
+priv fn cp_is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn cp_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn cp_is_win_drive_abs(s: str) -> bool {
+    if s.len() < 3 {
+        return false
+    }
+    let b0 = s.byte(0)
+    let b1 = s.byte(1)
+    let b2 = s.byte(2)
+    cp_is_ascii_alpha(b0) && b1 == 58u8 && (b2 == 47u8 || b2 == 92u8)
+}
+
+priv fn cp_normalize_win_slashes(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 92u8 { out.push(47u8) } else { out.push(b) }
+    }
+    let ns = std.text.from_utf8_lossy(out)
+    let stripped = if ns.starts_with("//?/") && ns.len() >= 7 {
+        ns[4..ns.len()].clone()
+    } else {
+        ns
+    }
+    if stripped.len() >= 3 && cp_is_ascii_alpha(stripped.byte(0)) && stripped.byte(1) == 58u8 && stripped.byte(2) == 47u8 {
+        let lb: Vec<u8> = [cp_ascii_lower_byte(stripped.byte(0))]
+        let rest = stripped[1..stripped.len()].clone()
+        "${std.text.from_utf8_lossy(lb)}$rest"
+    } else {
+        stripped
+    }
+}
+
+priv fn cp_normalize_abs_path_win(raw: str) -> Option<str> {
+    if raw.is_empty() || cp_has_bad_path_bytes_ex(raw, true) {
+        return .None
+    }
+    let ns = cp_normalize_win_slashes(raw)
+    if !cp_is_win_drive_abs(ns) {
+        return .None
+    }
+    let drive = ns[0..2].clone()
+    let tail = ns[2..ns.len()].clone()
+    let segs = tail.split("/")
+    let clean: Vec<str> = []
+    for i in 0..segs.len() {
+        let seg = segs[i]
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            return .None
+        }
+        clean.push(seg.clone())
+    }
+    if clean.is_empty() {
+        return .Some("${drive}/")
+    }
+    .Some("${drive}/${std.text.join(clean, "/")}")
+}
+
 priv fn cp_normalize_abs_path(raw: str) -> Option<str> {
-    if raw.is_empty() || !raw.starts_with("/") || cp_has_bad_path_bytes(raw) {
+    if raw.is_empty() || !raw.starts_with("/") || cp_has_bad_path_bytes_ex(raw, false) {
         return .None
     }
     let segs = raw.split("/")
@@ -96,7 +163,7 @@ priv fn cp_normalize_abs_path(raw: str) -> Option<str> {
 }
 
 /// Strictly confine `raw_path` under `base_root`, rejecting null bytes, control chars,
-/// backslashes, `..` traversal, escapes outside `base_root`, and existing symlink components.
+/// backslashes (on POSIX), `..` traversal, escapes outside `base_root`, and existing symlink components.
 pub fn confine_artifact_path(
     base_root: str,
     raw_path: str,
@@ -105,12 +172,90 @@ pub fn confine_artifact_path(
     if rp.is_empty() {
         fail psy_types.PsyError.invalid("path must not be empty")
     }
-    if cp_has_bad_path_bytes(rp) {
+    let base_trimmed = base_root.trim()
+    if base_trimmed.is_empty() {
+        fail psy_types.PsyError.invalid("artifact root must be a valid non-empty directory")
+    }
+    let win_mode = cp_is_win_drive_abs(base_trimmed)
+    if cp_has_bad_path_bytes_ex(rp, win_mode) {
         fail psy_types.PsyError.permission("path contains disallowed control char, null byte, or backslash")
     }
-    let base_trimmed = base_root.trim()
-    if base_trimmed.is_empty() || cp_has_bad_path_bytes(base_trimmed) {
+    if cp_has_bad_path_bytes_ex(base_trimmed, win_mode) {
         fail psy_types.PsyError.invalid("artifact root must be a valid non-empty directory")
+    }
+    if win_mode {
+        let norm_rp = cp_normalize_win_slashes(rp)
+        if norm_rp.starts_with("//") {
+            fail psy_types.PsyError.permission("UNC paths are not allowed")
+        }
+        if norm_rp.len() >= 2 && cp_is_ascii_alpha(norm_rp.byte(0)) && norm_rp.byte(1) == 58u8 && !cp_is_win_drive_abs(norm_rp) {
+            fail psy_types.PsyError.permission("drive-relative paths are not allowed")
+        }
+        let segs_raw = norm_rp.split("/")
+        for i in 0..segs_raw.len() {
+            if segs_raw[i] == ".." {
+                fail psy_types.PsyError.permission("path traversal '..' is not allowed")
+            }
+        }
+        let norm_base = match cp_normalize_abs_path_win(base_trimmed) {
+            .Some(nb) => nb,
+            .None => fail psy_types.PsyError.invalid("artifact root must be a valid drive-absolute path"),
+        }
+        if norm_base.len() <= 3 {
+            fail psy_types.PsyError.invalid("artifact root must not be a bare drive root")
+        }
+        let joined = if cp_is_win_drive_abs(norm_rp) {
+            norm_rp.clone()
+        } else if norm_rp.starts_with("/") {
+            fail psy_types.PsyError.permission("path escapes artifact root")
+        } else {
+            "${norm_base}/${norm_rp}"
+        }
+        let norm_cand = match cp_normalize_abs_path_win(joined) {
+            .Some(nc) => nc,
+            .None => fail psy_types.PsyError.permission("path escapes artifact root or contains '..'"),
+        }
+        let prefix = "${norm_base}/"
+        if norm_cand != norm_base && !norm_cand.starts_with(prefix) {
+            fail psy_types.PsyError.permission("path escapes artifact root '$norm_base'")
+        }
+        if (try std.sys.Fs.lstat(norm_base)) is .Ok(bst) {
+            if bst.kind == .Symlink {
+                fail psy_types.PsyError.permission("artifact root must not be a symlink")
+            }
+        }
+        let canon_base = match try std.sys.Fs.resolve(norm_base) {
+            .Ok(cb) => cp_normalize_win_slashes(cb),
+            .Err(_) => norm_base.clone(),
+        }
+        if canon_base.len() <= 3 {
+            fail psy_types.PsyError.invalid("artifact root must not resolve to a bare drive root")
+        }
+        let canon_prefix = if canon_base.ends_with("/") { canon_base.clone() } else { "${canon_base}/" }
+        let resolved_cand = canon_base.clone()
+        if norm_cand != norm_base {
+            let rel = norm_cand[prefix.len()..norm_cand.len()].clone()
+            resolved_cand = "${canon_prefix}${rel}"
+            let rel_segs = rel.split("/")
+            let cur = canon_base.clone()
+            for i in 0..rel_segs.len() {
+                let s = rel_segs[i]
+                if s.is_empty() { continue }
+                cur = "${cur}/${s}"
+                if (try std.sys.Fs.lstat(cur)) is .Ok(st) {
+                    if st.kind == .Symlink {
+                        fail psy_types.PsyError.permission("symlink component not allowed in artifact path: '${cur}'")
+                    }
+                }
+                if (try std.sys.Fs.resolve(cur)) is .Ok(rc_raw) {
+                    let rc = cp_normalize_win_slashes(rc_raw)
+                    if rc != canon_base && !rc.starts_with(canon_prefix) {
+                        fail psy_types.PsyError.permission("path resolves outside artifact root '${canon_base}'")
+                    }
+                }
+            }
+        }
+        return resolved_cand
     }
     let segs_raw = rp.split("/")
     for i in 0..segs_raw.len() {

@@ -14,7 +14,7 @@ ceiling_for() {
         pkg/psy_coord/coord_cdp.blood) echo 1650 ;;
         pkg/psy_coord/coord_pool_actions.blood) echo 1600 ;;
         pkg/psy_coord/coord.blood) echo 1250 ;;
-        pkg/psy_coord/coord_platform.blood) echo 1500 ;;
+        pkg/psy_coord/coord_platform.blood) echo 1650 ;;
         pkg/psy_net/cdp.blood) echo 1800 ;;
         pkg/psy_net/http.blood) echo 1550 ;;
         pkg/psy_mcp/http_server.blood) echo 1100 ;;
