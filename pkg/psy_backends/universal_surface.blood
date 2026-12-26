@@ -515,18 +515,24 @@ pub fn run_surface_conformance_json(fixture_path: str) -> str needs { std.sys.Fs
     let ok_s = if all_ok { "true" } else { "false" }
 
     let has_wayland = match std.sys.Env.var("WAYLAND_DISPLAY") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let has_xdg_rt = match std.sys.Env.var("XDG_RUNTIME_DIR") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let has_dbus = match std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let wl_avail = has_wayland && has_xdg_rt && has_dbus
     let has_x11 = match std.sys.Env.var("DISPLAY") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let mpx_avail = has_x11 && find_executable_in_path("xinput").is_some()
+    let cdp_avail = match std.sys.Env.var("PSYCURSIS_CDP_URL") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let uinput_avail = std.sys.Fs.exists("/dev/uinput") catch { std.sys.IoError { .. } => false }
     let wl = WaylandPortalPipeWireAdapter { display: if has_wayland { "wayland-0" } else { "" }, refresh_hz: 60.0 }
     let win = WindowsWgcUiaAdapter { wgc_available: false }
 
     let adapter_parts: Vec<str> = [
-        "\"wayland_portal_pipewire\":{\"available\":${if has_wayland { "true" } else { "false" }},\"caps\":${std.json.encode(wl.caps())}}",
+        "\"wayland_portal_pipewire\":{\"available\":${if wl_avail { "true" } else { "false" }},\"caps\":${std.json.encode(wl.caps())}}",
         "\"bwrap_headless_wayland_seat\":{\"available\":false,\"caps\":${std.json.encode(BwrapHeadlessWaylandSeatAdapter.caps())}}",
         "\"windows_wgc_uia\":{\"available\":false,\"caps\":${std.json.encode(win.caps())}}",
         "\"macos_screencapturekit\":{\"available\":false,\"caps\":${std.json.encode(MacOsScreenCaptureKitAdapter.caps())}}",
-        "\"cdp_surface\":{\"available\":true,\"caps\":${std.json.encode(cdp_surface_caps())}}",
-        "\"linux_mpx\":{\"available\":${if has_x11 { "true" } else { "false" }},\"caps\":${std.json.encode(linux_mpx_caps(has_x11))}}",
-        "\"linux_uinput_mt\":{\"available\":false,\"caps\":${std.json.encode(linux_uinput_mt_caps(false))}}",
+        "\"cdp_surface\":{\"available\":${if cdp_avail { "true" } else { "false" }},\"caps\":${std.json.encode(cdp_surface_caps())}}",
+        "\"linux_mpx\":{\"available\":${if mpx_avail { "true" } else { "false" }},\"caps\":${std.json.encode(linux_mpx_caps(mpx_avail))}}",
+        "\"linux_uinput_mt\":{\"available\":${if uinput_avail { "true" } else { "false" }},\"caps\":${std.json.encode(linux_uinput_mt_caps(uinput_avail))}}",
     ]
     let adapters = "{${std.text.join(adapter_parts, ",")}}"
     "{\"ok\":$ok_s,\"fixture_source\":\"${psy_domain.escape_json_str(source)}\",\"replay_passed\":${r.0},\"replay_total\":${r.1},\"results\":[${std.text.join(r.2, ",")}],\"adapters\":$adapters}"

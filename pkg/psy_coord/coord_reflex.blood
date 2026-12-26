@@ -393,3 +393,49 @@ pub fn run_reflex_goal(
     emit_event(mut coord, "reflex_goal", .None, "{\"goal\":\"$safe_goal\",\"clauses\":$total,\"mode\":\"${psy_domain.escape_json_str(cfg.execution_mode)}\"}")
     "{\"ok\":true,\"goal\":\"$safe_goal\",\"execution_mode\":\"${psy_domain.escape_json_str(cfg.execution_mode)}\",\"grounder\":\"${psy_domain.escape_json_str(cfg.grounder)}\",\"clause_count\":$total,\"clauses\":[${std.text.join(parts, ",")}]}"
 }
+
+/// Execute a fuel-metered WASM MVP cartridge with SHA-256 digest and governance telemetry.
+pub fn run_wasm_cartridge_exec(
+    mut coord: Coordinator,
+    id: str,
+    binary: [u8],
+    export_name: str,
+    args: Vec<i64>,
+    fuel_limit: u64,
+    cfg: ReflexConfig,
+) -> CartridgeExecSummary needs { std.sys.Clock } {
+    let eff_fuel = if fuel_limit == 0 { psy_domain.WASM_DEFAULT_FUEL } else { fuel_limit }
+    let res = psy_domain.run_wasm_cartridge(binary, export_name, args, eff_fuel)
+    match res {
+        .Ok { value, fuel_used, host_calls, sha256 } => {
+            emit_event(mut coord, "wasm_cartridge", .None, "{\"id\":\"${psy_domain.escape_json_str(id)}\",\"ok\":true,\"fuel_used\":$fuel_used,\"sha256\":\"$sha256\"}")
+            CartridgeExecSummary {
+                cartridge_id: id.clone(),
+                sha256,
+                ok: true,
+                result: "$value",
+                fuel_used,
+                host_calls,
+                capture_count: 0,
+                taint_blocked: false,
+                trap_code: "",
+                execution_mode: cfg.execution_mode.clone(),
+            }
+        },
+        .Trap { code, message, fuel_used, sha256 } => {
+            emit_event(mut coord, "wasm_cartridge", .None, "{\"id\":\"${psy_domain.escape_json_str(id)}\",\"ok\":false,\"trap\":\"${psy_domain.escape_json_str(code)}\",\"sha256\":\"$sha256\"}")
+            CartridgeExecSummary {
+                cartridge_id: id.clone(),
+                sha256,
+                ok: false,
+                result: psy_domain.redact_sensitive_text(message),
+                fuel_used,
+                host_calls: 0,
+                capture_count: 0,
+                taint_blocked: code == "forbidden_import",
+                trap_code: code,
+                execution_mode: cfg.execution_mode.clone(),
+            }
+        },
+    }
+}

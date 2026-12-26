@@ -76,3 +76,45 @@ Measured against compiled `/tmp/psycursis-blood-cua --backend mock --tool-profil
 *Note: Docker daemon is not running on this host (`dial unix /var/run/docker.sock: no such file or directory`), so live container-backed seat E2E remains deferred to a Docker-enabled runner.*
 
 *Note: Replacing the initial 1 ms nonblocking sleep poll with OS-native `std.sys.Poll` (`epoll`/`kqueue`/`WSAPoll`) eliminated idle polling delay on both persistent keep-alive and single-request HTTP/1.1 clients.*
+
+---
+
+## Unreleased (ADR-0007 / Spec 07) — Sovereign Visual Reflex Benchmarks
+
+### Native Blood (`0.0.23`, `-O3`) — `/tmp/psycursis-release reflex-bench`
+
+- **Release binary size:** **`3,998,704 bytes`** (`3.813 MiB`, budget `< 5,242,880 bytes` / `5 MiB`, headroom **`1,244,176 bytes`**)
+
+| Metric | Measured |
+|---|---:|
+| `dhash_grid_320x180_us` | **`12 µs`** |
+| `loop_ring_check_us` | **`1 µs`** |
+| `optical_noise_mask_us` | **`190 µs`** |
+| `roi_verify_stage1_us` | **`75 µs`** |
+| `adaptive_path_60hz` (`9` samples) | **`1 µs`** |
+| `adaptive_path_120hz` (`16` samples) | **`0 µs`** |
+| `adaptive_path_144hz` (`19` samples) | **`0 µs`** |
+| `starlark_warm_s0_us` | **`46 µs`** (`0.046 ms`) |
+| `wasm_add_loop_us` | **`8 µs`** |
+| `receipt_sha256_overhead_us` | **`0 µs`** |
+| `multi_cursor_dag_1_4_16_64_us` | **`[12, 2, 7, 16] µs`** |
+
+### Companion Python + Rust (`abi=800`) — `examples/reflex_benchmark.py --markdown`
+
+Host: `Linux x86_64`, Python `3.14.4`, `rust_cdylib` (`abi=800`, available=`True`).
+
+| Metric | Measured | Notes |
+|---|---:|---|
+| Concrete grounding (`n=64`, synthetic `1920×1080`) | **100.0%** hit / **1.919 px** med | `{'S1': 64, 'S1_zoom': 0, 'S2': 0}` |
+| Goal-relative grounding (`n=64`, synthetic `1920×1080`) | **100.0%** hit / **5.911 px** med | `24` zoom-refined, `{'S1': 32, 'S1_zoom': 24, 'S2': 8}` |
+| Absent-target FPR (`W=256`, `alpha=0.05`, `cold_prior=0.15`) | **0.00%** cold (`n=200`) / **0.00%** cal (`n=500`) | `q_alpha=0.1072`, `q_zoom=0.2359` |
+| Cold `S1` burst + distill (`n=2`) | **0.8204 ms** median | — |
+| Warm `S0` (`StarlarkVm`, `n=50`, governed) | **0.1902 ms** med / **0.4304 ms** p95 | `0` model calls, `$0.00`, `<5 ms`: `True`, drift fallback: `True` |
+| Multi-cursor DAG + Relay (`1` cursor `[1, 1]`) | **3.327 ms** med (`300.6 cursors/s`) | `s1_calls=3`, `relayed=1` |
+| Multi-cursor DAG + Relay (`4` cursors `[1, 4]`) | **6.547 ms** med (`610.9 cursors/s`) | `s1_calls=3`, `relayed=4` |
+| Multi-cursor DAG + Relay (`16` cursors `[1, 16]`) | **25.694 ms** med (`622.7 cursors/s`) | `s1_calls=3`, `relayed=16` |
+| Multi-cursor DAG + Relay (`64` cursors `[1, 64]`) | **129.941 ms** med (`492.5 cursors/s`) | `s1_calls=3`, `relayed=64` |
+| `AdaptivePathEvent` `60 Hz` (`106` samples) | Rust **68.75 µs** (`1,541,829.4 ev/s`) | vs Python `207.04 µs` (`511,968.5 ev/s`, **3.01×**), `0.0 px` delta |
+| `AdaptivePathEvent` `120 Hz` (`209` samples) | Rust **145.55 µs** (`1,435,932.7 ev/s`) | vs Python `498.09 µs` (`419,605.0 ev/s`, **3.42×**), `0.0 px` delta |
+| `AdaptivePathEvent` `144 Hz` (`249` samples) | Rust **164.59 µs** (`1,512,840.9 ev/s`) | vs Python `590.39 µs` (`421,756.2 ev/s`, **3.59×**), `0.0 px` delta |
+| `.psyproof.json` (`200` clicks) | `--mode fast` **4.745 ms** vs `--mode governed` **18.332 ms** | Overhead **13.586 ms** (`67.93 µs/action`), `175,015 B`, `chain_ok=True`, `rust_cdylib` |

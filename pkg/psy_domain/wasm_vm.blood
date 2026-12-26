@@ -1,0 +1,737 @@
+namespace psy_domain
+
+pub const WASM_MAX_BINARY_BYTES: u64 = 1_048_576
+pub const WASM_MAX_MEMORY_PAGES: u64 = 256
+pub const WASM_MAX_STACK_DEPTH: u64 = 256
+pub const WASM_DEFAULT_FUEL: u64 = 5_000_000
+pub const WASM_CANON_F32_NAN: u32 = 0x7fc0_0000u32
+pub const WASM_CANON_F64_NAN: u64 = 0x7ff8_0000_0000_0000u64
+
+/// Result returned by `run_wasm_cartridge`.
+pub enum WasmRunResult {
+    Ok {
+        value: i64,
+        fuel_used: u64,
+        host_calls: u64,
+        sha256: str,
+    },
+    Trap {
+        code: str,
+        message: str,
+        fuel_used: u64,
+        sha256: str,
+    },
+}
+
+priv fn wm_sha256_bytes(data: [u8]) -> str {
+    let digest = std.crypto.sha256(data)
+    std.enc.hex_32(digest)
+}
+
+priv fn wm_is_allowed_psy_import(name: str) -> bool {
+    name == "frame_info"
+        || name == "frame_copy_rgba"
+        || name == "dispatch_event"
+        || name == "ground_box"
+        || name == "relay_send"
+        || name == "log_trace"
+}
+
+priv struct WmType {
+    pub params: u64,
+    pub results: u64,
+}
+
+priv struct WmImport {
+    pub module_name: str,
+    pub field_name: str,
+    pub type_idx: u64,
+}
+
+priv struct WmExport {
+    pub name: str,
+    pub kind: u8,
+    pub idx: u64,
+}
+
+priv struct WmFuncBody {
+    pub local_count: u64,
+    pub code_start: u64,
+    pub code_end: u64,
+}
+
+priv struct WmGlobal {
+    pub mut_flag: bool,
+    pub val: i64,
+}
+
+priv struct WmFrame {
+    pub kind: u8, // 0=block, 1=loop, 2=if
+    pub start_pc: u64,
+    pub end_pc: u64,
+    pub else_pc: u64,
+}
+
+priv fn wm_read_u32_leb(data: [u8], pos: u64, end: u64) -> Result<(u64, u64), (str, str)> {
+    let result: u64 = 0
+    let shift: u64 = 0
+    let p = pos
+    while p < end && shift < 35 {
+        let b = data[p].to_u64()
+        p += 1
+        result = result | ((b & 0x7fu64) << shift)
+        if (b & 0x80u64) == 0 {
+            return .Ok((result, p))
+        }
+        shift += 7
+    }
+    .Err(("truncated_leb", "truncated u32 LEB128"))
+}
+
+priv fn wm_read_i64_leb(data: [u8], pos: u64, end: u64) -> Result<(i64, u64), (str, str)> {
+    let result: u64 = 0
+    let shift: u64 = 0
+    let p = pos
+    let b: u64 = 0
+    while p < end && shift < 70 {
+        b = data[p].to_u64()
+        p += 1
+        result = result | ((b & 0x7fu64) << shift)
+        shift += 7
+        if (b & 0x80u64) == 0 {
+            if shift < 64 && (b & 0x40u64) != 0 {
+                result = result | ((0u64 - 1u64) << shift)
+            }
+            return .Ok((result.to_i64(), p))
+        }
+    }
+    .Err(("truncated_leb", "truncated i64 LEB128"))
+}
+
+priv fn wm_read_name(data: [u8], pos: u64, end: u64) -> Result<(str, u64), (str, str)> {
+    let r = wm_read_u32_leb(data, pos, end)?
+    let n = r.0
+    let start = r.1
+    if n > end - start { return .Err(("truncated_name", "name overflows section")) }
+    let s = std.text.from_utf8_lossy(data[start..(start + n)])
+    .Ok((s, start + n))
+}
+
+priv fn wm_read_u32_le(data: [u8], at: u64) -> u32 {
+    data[at].to_u32()
+        | (data[at + 1].to_u32() << 8)
+        | (data[at + 2].to_u32() << 16)
+        | (data[at + 3].to_u32() << 24)
+}
+
+priv fn wm_read_u64_le(data: [u8], at: u64) -> u64 {
+    let lo = wm_read_u32_le(data, at).to_u64()
+    let hi = wm_read_u32_le(data, at + 4).to_u64()
+    lo | (hi << 32)
+}
+
+priv fn wm_write_u32_le(mut mem: Vec<u8>, at: u64, v: u32) {
+    mem[at] = (v & 0xffu32).to_u8()
+    mem[at + 1] = ((v >> 8) & 0xffu32).to_u8()
+    mem[at + 2] = ((v >> 16) & 0xffu32).to_u8()
+    mem[at + 3] = ((v >> 24) & 0xffu32).to_u8()
+}
+
+priv fn wm_write_u64_le(mut mem: Vec<u8>, at: u64, v: u64) {
+    wm_write_u32_le(mut mem, at, (v & 0xffff_ffffu64).to_u32())
+    wm_write_u32_le(mut mem, at + 4, (v >> 32).to_u32())
+}
+
+/// Canonicalize IEEE-754 f32 NaN bits to `0x7fc00000`.
+pub fn wasm_canon_f32_bits(bits: u32) -> u32 {
+    let exp = bits & 0x7f80_0000u32
+    let mant = bits & 0x007f_ffffu32
+    if exp == 0x7f80_0000u32 && mant != 0u32 {
+        WASM_CANON_F32_NAN
+    } else {
+        bits
+    }
+}
+
+/// Canonicalize IEEE-754 f64 NaN bits to `0x7ff8000000000000`.
+pub fn wasm_canon_f64_bits(bits: u64) -> u64 {
+    let exp = bits & 0x7ff0_0000_0000_0000u64
+    let mant = bits & 0x000f_ffff_ffff_ffffu64
+    if exp == 0x7ff0_0000_0000_0000u64 && mant != 0u64 {
+        WASM_CANON_F64_NAN
+    } else {
+        bits
+    }
+}
+
+priv fn wm_skip_immediates(data: [u8], op: u8, p_in: u64, end: u64) -> Result<u64, (str, str)> {
+    let p = p_in
+    if op == 0x02 || op == 0x03 || op == 0x04 {
+        if p >= end { return .Err(("truncated", "truncated_blocktype")) }
+        return .Ok(p + 1)
+    }
+    if op == 0x0c || op == 0x0d || op == 0x10 || op == 0x20 || op == 0x21 || op == 0x22
+        || op == 0x23 || op == 0x24 || op == 0x3f || op == 0x40
+    {
+        return .Ok(wm_read_u32_leb(data, p, end)?.1)
+    }
+    if op == 0x28 || op == 0x29 || op == 0x2a || op == 0x2b || op == 0x36 || op == 0x37 || op == 0x38 || op == 0x39 {
+        let p1 = wm_read_u32_leb(data, p, end)?.1
+        return .Ok(wm_read_u32_leb(data, p1, end)?.1)
+    }
+    if op == 0x41 || op == 0x42 {
+        return .Ok(wm_read_i64_leb(data, p, end)?.1)
+    }
+    if op == 0x43 {
+        if p + 4 > end { return .Err(("truncated", "truncated_f32")) }
+        return .Ok(p + 4)
+    }
+    if op == 0x44 {
+        if p + 8 > end { return .Err(("truncated", "truncated_f64")) }
+        return .Ok(p + 8)
+    }
+    .Ok(p)
+}
+
+priv fn wm_find_matching_end(data: [u8], start: u64, end: u64) -> Result<(u64, u64), (str, str)> {
+    let depth: u64 = 1
+    let p = start
+    let else_pc: u64 = 0
+    while p < end {
+        let op = data[p]
+        p += 1
+        if op == 0x02 || op == 0x03 || op == 0x04 {
+            depth += 1
+            p = wm_skip_immediates(data, op, p, end)?
+        } else if op == 0x05 {
+            if depth == 1 && else_pc == 0 { else_pc = p }
+        } else if op == 0x0b {
+            depth -= 1
+            if depth == 0 { return .Ok((p, else_pc)) }
+        } else {
+            p = wm_skip_immediates(data, op, p, end)?
+        }
+    }
+    .Err(("unmatched_block", "unmatched block end"))
+}
+
+priv struct WmModule {
+    pub types: Vec<WmType>,
+    pub imports: Vec<WmImport>,
+    pub func_types: Vec<u64>,
+    pub exports: Vec<WmExport>,
+    pub bodies: Vec<WmFuncBody>,
+    pub globals: Vec<WmGlobal>,
+    pub mem_pages: u64,
+    pub mem: Vec<u8>,
+}
+
+priv fn wm_parse_module(bin: [u8]) -> Result<WmModule, (str, str)> {
+    if bin.len() > WASM_MAX_BINARY_BYTES {
+        return .Err(("binary_too_large", "wasm exceeds 1 MiB limit"))
+    }
+    if bin.len() < 8 {
+        return .Err(("invalid_magic", "wasm binary shorter than 8 bytes"))
+    }
+    if bin[0] != 0x00 || bin[1] != 0x61 || bin[2] != 0x73 || bin[3] != 0x6d {
+        return .Err(("invalid_magic", "missing \\0asm magic"))
+    }
+    if wm_read_u32_le(bin, 4) != 1u32 {
+        return .Err(("invalid_version", "only WASM MVP version 1 is supported"))
+    }
+    let m = WmModule {
+        types: [],
+        imports: [],
+        func_types: [],
+        exports: [],
+        bodies: [],
+        globals: [],
+        mem_pages: 0,
+        mem: [],
+    }
+    let pos: u64 = 8
+    while pos < bin.len() {
+        let sec_id = bin[pos]
+        pos += 1
+        let sr = wm_read_u32_leb(bin, pos, bin.len())?
+        let sec_size = sr.0
+        let sec_start = sr.1
+        if sec_size > bin.len() - sec_start {
+            return .Err(("truncated_section", "section overflows binary"))
+        }
+        let sec_end = sec_start + sec_size
+        pos = sec_end
+        if sec_id == 0 { continue } // skip custom sections safely
+        let p = sec_start
+        if sec_id == 1 {
+            let cnt_r = wm_read_u32_leb(bin, p, sec_end)?
+            let cnt = cnt_r.0; p = cnt_r.1
+            for _ in 0..cnt {
+                if p >= sec_end || bin[p] != 0x60 { return .Err(("bad_type", "expected 0x60 func type")) }
+                p += 1
+                let pr = wm_read_u32_leb(bin, p, sec_end)?
+                let np = pr.0; p = pr.1 + np
+                if p > sec_end { return .Err(("bad_type", "params overflow")) }
+                let rr = wm_read_u32_leb(bin, p, sec_end)?
+                let nr = rr.0; p = rr.1 + nr
+                if p > sec_end { return .Err(("bad_type", "results overflow")) }
+                m.types.push(WmType { params: np, results: nr })
+            }
+        } else if sec_id == 2 {
+            let cnt_r = wm_read_u32_leb(bin, p, sec_end)?
+            let cnt = cnt_r.0; p = cnt_r.1
+            for _ in 0..cnt {
+                let mr = wm_read_name(bin, p, sec_end)?
+                let mod_name = mr.0; p = mr.1
+                let fr = wm_read_name(bin, p, sec_end)?
+                let fld_name = fr.0; p = fr.1
+                if mod_name != "psy" {
+                    return .Err(("forbidden_import", "import module '$mod_name' rejected (only 'psy' allowed)"))
+                }
+                if !wm_is_allowed_psy_import(fld_name) {
+                    return .Err(("forbidden_import", "unknown 'psy' import '$fld_name'"))
+                }
+                if p >= sec_end { return .Err(("bad_import", "missing import kind")) }
+                let kind = bin[p]; p += 1
+                if kind != 0x00 { return .Err(("forbidden_import", "only func imports allowed from 'psy'")) }
+                let tr = wm_read_u32_leb(bin, p, sec_end)?
+                p = tr.1
+                m.imports.push(WmImport { module_name: mod_name, field_name: fld_name, type_idx: tr.0 })
+            }
+        } else if sec_id == 3 {
+            let cnt_r = wm_read_u32_leb(bin, p, sec_end)?
+            let cnt = cnt_r.0; p = cnt_r.1
+            for _ in 0..cnt {
+                let tr = wm_read_u32_leb(bin, p, sec_end)?
+                m.func_types.push(tr.0); p = tr.1
+            }
+        } else if sec_id == 5 {
+            let cnt_r = wm_read_u32_leb(bin, p, sec_end)?
+            let cnt = cnt_r.0; p = cnt_r.1
+            if cnt > 0 {
+                if p >= sec_end { return .Err(("bad_mem", "missing flags")) }
+                let flags = bin[p]; p += 1
+                let min_r = wm_read_u32_leb(bin, p, sec_end)?
+                let min_p = min_r.0; p = min_r.1
+                if (flags & 1u8) != 0 {
+                    let _ = wm_read_u32_leb(bin, p, sec_end)?
+                }
+                if min_p > WASM_MAX_MEMORY_PAGES {
+                    return .Err(("memory_limit", "initial memory $min_p pages exceeds $WASM_MAX_MEMORY_PAGES"))
+                }
+                m.mem_pages = min_p
+                m.mem = Vec.zeroed_u8(min_p * 65_536)
+            }
+        } else if sec_id == 6 {
+            let cnt_r = wm_read_u32_leb(bin, p, sec_end)?
+            let cnt = cnt_r.0; p = cnt_r.1
+            for _ in 0..cnt {
+                if p + 2 > sec_end { return .Err(("bad_global", "truncated")) }
+                p += 1 // valtype
+                let mf = bin[p] != 0; p += 1
+                let init_v: i64 = 0
+                while p < sec_end {
+                    let op = bin[p]; p += 1
+                    if op == 0x0b { break }
+                    if op == 0x41 || op == 0x42 {
+                        let ir = wm_read_i64_leb(bin, p, sec_end)?
+                        init_v = ir.0; p = ir.1
+                    } else if op == 0x43 && p + 4 <= sec_end {
+                        init_v = wasm_canon_f32_bits(wm_read_u32_le(bin, p)).to_i64(); p += 4
+                    } else if op == 0x44 && p + 8 <= sec_end {
+                        init_v = wasm_canon_f64_bits(wm_read_u64_le(bin, p)).to_i64(); p += 8
+                    }
+                }
+                m.globals.push(WmGlobal { mut_flag: mf, val: init_v })
+            }
+        } else if sec_id == 7 {
+            let cnt_r = wm_read_u32_leb(bin, p, sec_end)?
+            let cnt = cnt_r.0; p = cnt_r.1
+            for _ in 0..cnt {
+                let nr = wm_read_name(bin, p, sec_end)?
+                let nm = nr.0; p = nr.1
+                if p >= sec_end { return .Err(("bad_export", "missing kind")) }
+                let kind = bin[p]; p += 1
+                let ir = wm_read_u32_leb(bin, p, sec_end)?
+                p = ir.1
+                m.exports.push(WmExport { name: nm, kind, idx: ir.0 })
+            }
+        } else if sec_id == 10 {
+            let cnt_r = wm_read_u32_leb(bin, p, sec_end)?
+            let cnt = cnt_r.0; p = cnt_r.1
+            for _ in 0..cnt {
+                let bsr = wm_read_u32_leb(bin, p, sec_end)?
+                let bsize = bsr.0; let bstart = bsr.1
+                if bsize > sec_end - bstart { return .Err(("bad_code", "body overflow")) }
+                let bend = bstart + bsize
+                let bp = bstart
+                let lcr = wm_read_u32_leb(bin, bp, bend)?
+                let nld = lcr.0; bp = lcr.1
+                let total_locals: u64 = 0
+                for _ in 0..nld {
+                    let lr = wm_read_u32_leb(bin, bp, bend)?
+                    total_locals += lr.0
+                    bp = lr.1 + 1
+                    if bp > bend { return .Err(("bad_code", "local overflow")) }
+                }
+                m.bodies.push(WmFuncBody { local_count: total_locals, code_start: bp, code_end: bend })
+                p = bend
+            }
+        } else if sec_id == 11 {
+            let cnt_r = wm_read_u32_leb(bin, p, sec_end)?
+            let cnt = cnt_r.0; p = cnt_r.1
+            for _ in 0..cnt {
+                if p >= sec_end { return .Err(("bad_data", "truncated")) }
+                let _ = bin[p]; p += 1 // memidx 0
+                let offset: u64 = 0
+                while p < sec_end {
+                    let op = bin[p]; p += 1
+                    if op == 0x0b { break }
+                    if op == 0x41 {
+                        let or = wm_read_i64_leb(bin, p, sec_end)?
+                        offset = or.0.to_u64(); p = or.1
+                    }
+                }
+                let lr = wm_read_u32_leb(bin, p, sec_end)?
+                let dlen = lr.0; let dstart = lr.1
+                if dlen > sec_end - dstart { return .Err(("bad_data", "data overflow")) }
+                if offset > m.mem.len() || dlen > m.mem.len() - offset {
+                    return .Err(("memory_oob", "data segment exceeds linear memory"))
+                }
+                for di in 0..dlen { m.mem[offset + di] = bin[dstart + di] }
+                p = dstart + dlen
+            }
+        }
+    }
+    .Ok(m)
+}
+
+priv fn wm_pop(mut stack: Vec<i64>) -> Result<i64, (str, str)> {
+    let v = stack.pop() catch {
+        std.NotFound { .. } => return .Err(("stack_underflow", "wasm value stack underflow")),
+    }
+    .Ok(v)
+}
+
+priv fn wm_exec_func(
+    mut m: WmModule,
+    bin: [u8],
+    func_idx: u64,
+    args: Vec<i64>,
+    depth: u64,
+    fuel_limit: u64,
+    mut fuel_used: u64,
+    mut host_calls: u64,
+) -> Result<Option<i64>, (str, str)> {
+    if depth >= WASM_MAX_STACK_DEPTH {
+        return .Err(("stack_overflow", "call stack exceeded $WASM_MAX_STACK_DEPTH"))
+    }
+    let imp_len = m.imports.len()
+    if func_idx < imp_len {
+        host_calls += 1
+        return .Ok(.Some(0))
+    }
+    let local_fi = func_idx - imp_len
+    if local_fi >= m.bodies.len() || local_fi >= m.func_types.len() {
+        return .Err(("bad_func", "function index out of range"))
+    }
+    let body = m.bodies[local_fi]
+    let ftype = m.types[m.func_types[local_fi]]
+    let locals: Vec<i64> = []
+    for i in 0..ftype.params {
+        locals.push(if i < args.len() { args[i] } else { 0 })
+    }
+    for _ in 0..body.local_count { locals.push(0) }
+
+    let stack: Vec<i64> = []
+    let frames: Vec<WmFrame> = [WmFrame { kind: 0, start_pc: body.code_start, end_pc: body.code_end, else_pc: 0 }]
+    let pc = body.code_start
+    let end = body.code_end
+
+    while pc < end {
+        fuel_used += 1
+        if fuel_used > fuel_limit {
+            return .Err(("fuel_exhausted", "wasm fuel limit exceeded ($fuel_limit)"))
+        }
+        let op = bin[pc]
+        pc += 1
+        if op == 0x00 {
+            return .Err(("unreachable", "executed unreachable"))
+        } else if op == 0x01 {
+            // nop
+        } else if op == 0x02 || op == 0x03 {
+            if pc >= end { return .Err(("truncated", "missing blocktype")) }
+            pc += 1
+            let bstart = pc
+            let me = wm_find_matching_end(bin, pc, end)?
+            frames.push(WmFrame { kind: if op == 0x03 { 1 } else { 0 }, start_pc: bstart, end_pc: me.0, else_pc: me.1 })
+        } else if op == 0x04 {
+            if pc >= end { return .Err(("truncated", "missing if blocktype")) }
+            pc += 1
+            let cond = wm_pop(mut stack)?
+            let me = wm_find_matching_end(bin, pc, end)?
+            if cond != 0 {
+                frames.push(WmFrame { kind: 2, start_pc: pc, end_pc: me.0, else_pc: me.1 })
+            } else if me.1 != 0 {
+                frames.push(WmFrame { kind: 2, start_pc: me.1, end_pc: me.0, else_pc: 0 })
+                pc = me.1
+            } else {
+                pc = me.0
+            }
+        } else if op == 0x05 {
+            if frames.len() > 1 {
+                let top = frames.pop() catch { _ => return .Err(("stack", "frame underflow")) }
+                pc = top.end_pc
+            }
+        } else if op == 0x0b {
+            if frames.len() <= 1 { break }
+            let _ = frames.pop() catch { _ => return .Err(("stack", "frame underflow")) }
+        } else if op == 0x0c || op == 0x0d {
+            let lr = wm_read_u32_leb(bin, pc, end)?
+            let lbl = lr.0; pc = lr.1
+            let do_br = if op == 0x0c {
+                true
+            } else {
+                let c = wm_pop(mut stack)?
+                c != 0
+            }
+            if do_br {
+                if lbl >= frames.len() { return .Err(("bad_branch", "branch depth out of bounds")) }
+                let target_idx = frames.len() - 1 - lbl
+                let target = frames[target_idx]
+                if target.kind == 1 {
+                    while frames.len() > target_idx + 1 { let _ = try frames.pop() }
+                    pc = target.start_pc
+                } else {
+                    while frames.len() > target_idx { let _ = try frames.pop() }
+                    if frames.is_empty() { break }
+                    pc = target.end_pc
+                }
+            }
+        } else if op == 0x0f {
+            break
+        } else if op == 0x10 {
+            let fr = wm_read_u32_leb(bin, pc, end)?
+            let target_fi = fr.0; pc = fr.1
+            let nparams: u64 = if target_fi < imp_len {
+                m.types[m.imports[target_fi].type_idx].params
+            } else {
+                m.types[m.func_types[target_fi - imp_len]].params
+            }
+            let cargs: Vec<i64> = []
+            for _ in 0..nparams { cargs.push(0) }
+            let ai = nparams
+            while ai > 0 {
+                ai -= 1
+                cargs[ai] = wm_pop(mut stack)?
+            }
+            let cr = wm_exec_func(mut m, bin, target_fi, cargs, depth + 1, fuel_limit, mut fuel_used, mut host_calls)?
+            if cr is .Some(rv) { stack.push(rv) }
+        } else if op == 0x1a {
+            let _ = stack.pop() catch { _ => return .Err(("stack", "drop underflow")) }
+        } else if op == 0x1b {
+            let c = wm_pop(mut stack)?
+            let v2 = wm_pop(mut stack)?
+            let v1 = wm_pop(mut stack)?
+            stack.push(if c != 0 { v1 } else { v2 })
+        } else if op == 0x20 || op == 0x21 || op == 0x22 {
+            let lr = wm_read_u32_leb(bin, pc, end)?
+            let li = lr.0; pc = lr.1
+            if li >= locals.len() { return .Err(("bad_local", "local index out of bounds")) }
+            if op == 0x20 {
+                stack.push(locals[li])
+            } else if op == 0x21 {
+                locals[li] = wm_pop(mut stack)?
+            } else {
+                let v = if !stack.is_empty() { stack[stack.len() - 1] } else { 0 }
+                locals[li] = v
+            }
+        } else if op == 0x23 || op == 0x24 {
+            let gr = wm_read_u32_leb(bin, pc, end)?
+            let gi = gr.0; pc = gr.1
+            if gi >= m.globals.len() { return .Err(("bad_global", "global out of bounds")) }
+            if op == 0x23 {
+                stack.push(m.globals[gi].val)
+            } else {
+                if !m.globals[gi].mut_flag { return .Err(("immutable_global", "cannot write immutable global")) }
+                m.globals[gi].val = wm_pop(mut stack)?
+            }
+        } else if op == 0x28 || op == 0x29 || op == 0x2a || op == 0x2b {
+            let p1 = wm_read_u32_leb(bin, pc, end)?
+            let off_r = wm_read_u32_leb(bin, p1.1, end)?
+            pc = off_r.1
+            let base = wm_pop(mut stack)?
+            if base < 0 { return .Err(("memory_oob", "negative memory address")) }
+            let addr = base.to_u64() + off_r.0
+            let width: u64 = if op == 0x29 || op == 0x2b { 8 } else { 4 }
+            if addr > m.mem.len() || width > m.mem.len() - addr {
+                return .Err(("memory_oob", "load out of bounds"))
+            }
+            if op == 0x28 { stack.push(wm_read_u32_le(m.mem.view_of(), addr).to_i64()) }
+            else if op == 0x2a { stack.push(wasm_canon_f32_bits(wm_read_u32_le(m.mem.view_of(), addr)).to_i64()) }
+            else if op == 0x29 { stack.push(wm_read_u64_le(m.mem.view_of(), addr).to_i64()) }
+            else { stack.push(wasm_canon_f64_bits(wm_read_u64_le(m.mem.view_of(), addr)).to_i64()) }
+        } else if op == 0x36 || op == 0x37 || op == 0x38 || op == 0x39 {
+            let p1 = wm_read_u32_leb(bin, pc, end)?
+            let off_r = wm_read_u32_leb(bin, p1.1, end)?
+            pc = off_r.1
+            let val = wm_pop(mut stack)?
+            let base = wm_pop(mut stack)?
+            if base < 0 { return .Err(("memory_oob", "negative memory address")) }
+            let addr = base.to_u64() + off_r.0
+            let width: u64 = if op == 0x37 || op == 0x39 { 8 } else { 4 }
+            if addr > m.mem.len() || width > m.mem.len() - addr {
+                return .Err(("memory_oob", "store out of bounds"))
+            }
+            if op == 0x36 { wm_write_u32_le(mut m.mem, addr, val.to_u32()) }
+            else if op == 0x38 { wm_write_u32_le(mut m.mem, addr, wasm_canon_f32_bits(val.to_u32())) }
+            else if op == 0x37 { wm_write_u64_le(mut m.mem, addr, val.to_u64()) }
+            else { wm_write_u64_le(mut m.mem, addr, wasm_canon_f64_bits(val.to_u64())) }
+        } else if op == 0x3f {
+            let mr = wm_read_u32_leb(bin, pc, end)?
+            pc = mr.1
+            stack.push(m.mem_pages.to_i64())
+        } else if op == 0x40 {
+            let mr = wm_read_u32_leb(bin, pc, end)?
+            pc = mr.1
+            let delta = wm_pop(mut stack)?
+            if delta < 0 || m.mem_pages + delta.to_u64() > WASM_MAX_MEMORY_PAGES {
+                stack.push(-1)
+            } else {
+                let old = m.mem_pages
+                let add = delta.to_u64() * 65_536
+                for _ in 0..add { m.mem.push(0u8) }
+                m.mem_pages += delta.to_u64()
+                stack.push(old.to_i64())
+            }
+        } else if op == 0x41 || op == 0x42 {
+            let vr = wm_read_i64_leb(bin, pc, end)?
+            pc = vr.1
+            stack.push(vr.0)
+        } else if op == 0x43 {
+            if pc + 4 > end { return .Err(("truncated", "f32.const")) }
+            stack.push(wasm_canon_f32_bits(wm_read_u32_le(bin, pc)).to_i64())
+            pc += 4
+        } else if op == 0x44 {
+            if pc + 8 > end { return .Err(("truncated", "f64.const")) }
+            stack.push(wasm_canon_f64_bits(wm_read_u64_le(bin, pc)).to_i64())
+            pc += 8
+        } else if op == 0x45 || op == 0x50 {
+            let a = wm_pop(mut stack)?
+            stack.push(if a == 0 { 1 } else { 0 })
+        } else if op == 0x46 || op == 0x51 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(if a == b { 1 } else { 0 })
+        } else if op == 0x47 || op == 0x52 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(if a != b { 1 } else { 0 })
+        } else if op == 0x48 || op == 0x53 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(if a < b { 1 } else { 0 })
+        } else if op == 0x49 || op == 0x54 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(if a.to_u64() < b.to_u64() { 1 } else { 0 })
+        } else if op == 0x4a || op == 0x55 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(if a > b { 1 } else { 0 })
+        } else if op == 0x4c || op == 0x57 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(if a <= b { 1 } else { 0 })
+        } else if op == 0x4e || op == 0x59 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(if a >= b { 1 } else { 0 })
+        } else if op == 0x6a || op == 0x7c {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(a.wrapping_add(b))
+        } else if op == 0x6b || op == 0x7d {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(a.wrapping_sub(b))
+        } else if op == 0x6c || op == 0x7e {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(a.wrapping_mul(b))
+        } else if op == 0x6d || op == 0x7f {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            if b == 0 { return .Err(("div_zero", "integer divide by zero")) }
+            stack.push(a / b)
+        } else if op == 0x6f || op == 0x81 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            if b == 0 { return .Err(("div_zero", "integer remainder by zero")) }
+            stack.push(a % b)
+        } else if op == 0x71 || op == 0x83 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(a & b)
+        } else if op == 0x72 || op == 0x84 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(a | b)
+        } else if op == 0x73 || op == 0x85 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push(a ^ b)
+        } else if op == 0x74 || op == 0x86 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push((a.to_u64() << (b.to_u64() & 63u64)).to_i64())
+        } else if op == 0x75 || op == 0x87 {
+            let b = wm_pop(mut stack)?; let a = wm_pop(mut stack)?
+            stack.push((a >> (b.to_u64() & 63u64).to_i64()))
+        } else if op == 0xa7 {
+            let a = wm_pop(mut stack)?
+            stack.push((a.to_u64() & 0xffff_ffffu64).to_i64())
+        } else if op == 0xac {
+            let a = wm_pop(mut stack)?
+            stack.push(a.to_i32().to_i64())
+        } else if op == 0xad {
+            let a = wm_pop(mut stack)?
+            stack.push((a.to_u64() & 0xffff_ffffu64).to_i64())
+        } else {
+            return .Err(("unsupported_opcode", "unsupported wasm opcode 0x${op}"))
+        }
+    }
+    if ftype.results > 0 {
+        let rv = wm_pop(mut stack)?
+        .Ok(.Some(rv))
+    } else {
+        .Ok(.None)
+    }
+}
+
+/// Validate and execute an exported function inside a fuel-metered WASM MVP cartridge.
+pub fn run_wasm_cartridge(
+    binary: [u8],
+    export_name: str,
+    args: Vec<i64>,
+    fuel_limit: u64,
+) -> WasmRunResult {
+    let sha = wm_sha256_bytes(binary)
+    let limit = if fuel_limit == 0 { WASM_DEFAULT_FUEL } else { fuel_limit }
+    let mod_res = wm_parse_module(binary)
+    let .Ok(m) = mod_res else {
+        let .Err(e) = mod_res else { return .Trap { code: "parse", message: "parse failed", fuel_used: 0, sha256: sha } }
+        return .Trap { code: e.0, message: e.1, fuel_used: 0, sha256: sha }
+    }
+    let found_idx: Option<u64> = for i in 0..m.exports.len() {
+        let ex = m.exports[i]
+        if ex.kind == 0 && ex.name == export_name {
+            break .Some(ex.idx)
+        }
+    } else {
+        .None
+    }
+    let .Some(func_idx) = found_idx else {
+        return .Trap { code: "export_not_found", message: "export '$export_name' not found", fuel_used: 0, sha256: sha }
+    }
+    let fuel_used: u64 = 0
+    let host_calls: u64 = 0
+    match wm_exec_func(mut m, binary, func_idx, args, 0, limit, mut fuel_used, mut host_calls) {
+        .Ok(rv) => .Ok {
+            value: match rv { .Some(v) => v, .None => 0 },
+            fuel_used,
+            host_calls,
+            sha256: sha,
+        },
+        .Err(tr) => .Trap {
+            code: tr.0,
+            message: tr.1,
+            fuel_used,
+            sha256: sha,
+        },
+    }
+}

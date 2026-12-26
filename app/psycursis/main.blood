@@ -713,6 +713,115 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     2
 }
 
+priv fn run_reflex_bench_cmd() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    let f0 = psy_vision.RgbImage.filled(320, 180, 40, 40, 40)
+    let f1 = psy_vision.RgbImage.clone_img(f0)
+    for y in 0..22 {
+        for x in 0..40 {
+            f1.set_pixel(x, y, 220, 220, 220)
+        }
+    }
+    let f2 = psy_vision.RgbImage.clone_img(f0)
+    let empty_ign: [psy_types.RegionBounds; 0] = []
+
+    let t0 = std.sys.Clock.now()
+    let g = psy_vision.tile_dhash_grid(f0, empty_ign)
+    let t1 = std.sys.Clock.now()
+    let dhash_us = (t1 - t0) / 1000
+
+    let entry = psy_vision.LoopEntry {
+        pre_dhash: g.0.clone(),
+        post_dhash: g.0.clone(),
+        step_hash: psy_vision.fnv1a_step_hash("click:next"),
+        qbox: psy_vision.quantise_box_16(10.0, 20.0, 40.0, 30.0),
+    }
+    let ring: [psy_vision.LoopEntry; 1] = [entry]
+    let t2 = std.sys.Clock.now()
+    let _ = psy_vision.loop_ring_check(ring, psy_vision.LoopEntry {
+        pre_dhash: g.0.clone(),
+        post_dhash: g.0.clone(),
+        step_hash: psy_vision.fnv1a_step_hash("click:next"),
+        qbox: psy_vision.quantise_box_16(10.0, 20.0, 40.0, 30.0),
+    }, g.1, 2)
+    let t3 = std.sys.Clock.now()
+    let loop_us = (t3 - t2) / 1000
+
+    let frames: [psy_vision.RgbImage; 3] = [f0.clone_img(), f1.clone_img(), f2.clone_img()]
+    let t4 = std.sys.Clock.now()
+    let _ = psy_vision.optical_noise_mask(frames, 0.6, 0.25)
+    let t5 = std.sys.Clock.now()
+    let noise_us = (t5 - t4) / 1000
+
+    let roi = psy_types.RegionBounds { x: 0.0, y: 0.0, width: 64.0, height: 64.0 }
+    let t6 = std.sys.Clock.now()
+    let _ = psy_vision.roi_verify_stage1(f0, f1, roi)
+    let t7 = std.sys.Clock.now()
+    let roi_us = (t7 - t6) / 1000
+
+    let pts: [psy_types.Point2D; 2] = [psy_types.Point2D { x: 0.0, y: 0.0 }, psy_types.Point2D { x: 300.0, y: 200.0 }]
+    let tp0 = std.sys.Clock.now()
+    let s60 = psy_vision.adaptive_path_sample(pts, 60.0, 0u8, [])
+    let tp1 = std.sys.Clock.now()
+    let s120 = psy_vision.adaptive_path_sample(pts, 120.0, 0u8, [])
+    let tp2 = std.sys.Clock.now()
+    let s144 = psy_vision.adaptive_path_sample(pts, 144.0, 0u8, [])
+    let tp3 = std.sys.Clock.now()
+
+    let ts0 = std.sys.Clock.now()
+    let st_rt = psy_domain.CartridgeRuntime.open("bench", "result = 21 + 21\n", psy_domain.FuelBudget {}) catch {
+        e => {
+            std.sys.Stdio.eprintln("reflex-bench starlark open failed: ${e.message}")
+            return 1
+        },
+    }
+    let _ = st_rt.run_step(.None)
+    psy_domain.CartridgeRuntime.close(move st_rt)
+    let ts1 = std.sys.Clock.now()
+    let star_us = (ts1 - ts0) / 1000
+
+    // Minimal WASM add(a, b) -> a + b
+    let wasm_add: [u8; 32] = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+        0x03, 0x02, 0x01, 0x00,
+        0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00,
+        0x0a, 0x09,
+    ]
+    let wasm_full = Vec.new<u8>()
+    for i in 0..wasm_add.len() { wasm_full.push(wasm_add[i]) }
+    let wasm_tail: [u8; 9] = [0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b]
+    for i in 0..wasm_tail.len() { wasm_full.push(wasm_tail[i]) }
+    let tw0 = std.sys.Clock.now()
+    let _ = psy_domain.run_wasm_cartridge(wasm_full.view_of(), "add", [19, 23], 10_000)
+    let tw1 = std.sys.Clock.now()
+    let wasm_us = (tw1 - tw0) / 1000
+
+    let tr0 = std.sys.Clock.now()
+    let _ = psy_domain.sha256_hex("{\"seq\":1,\"action\":\"click\",\"target\":\"next\"}")
+    let tr1 = std.sys.Clock.now()
+    let receipt_us = (tr1 - tr0) / 1000
+
+    let sizes: [u64; 4] = [1, 4, 16, 64]
+    let dag_us: Vec<u64> = []
+    for si in 0..sizes.len() {
+        let count = sizes[si]
+        let nodes: Vec<psy_domain.DagNode> = []
+        for ni in 0..count {
+            let deps: Vec<str> = if ni > 0 && (ni % 4) != 0 { ["n${ni - 1}"] } else { [] }
+            nodes.push(psy_domain.DagNode { id: "n$ni", label: "lane", depends_on: deps })
+        }
+        let td0 = std.sys.Clock.now()
+        let _ = psy_domain.plan_dag_waves(nodes.view_of()) catch {
+            _ => psy_domain.DagPlan { waves: [], total_nodes: 0 },
+        }
+        let td1 = std.sys.Clock.now()
+        dag_us.push((td1 - td0) / 1000)
+    }
+
+    stdout_println("{\"dhash_grid_320x180_us\":$dhash_us,\"loop_ring_check_us\":$loop_us,\"optical_noise_mask_us\":$noise_us,\"roi_verify_stage1_us\":$roi_us,\"adaptive_path_60hz\":{\"samples\":${s60.len()},\"us\":${(tp1 - tp0) / 1000}},\"adaptive_path_120hz\":{\"samples\":${s120.len()},\"us\":${(tp2 - tp1) / 1000}},\"adaptive_path_144hz\":{\"samples\":${s144.len()},\"us\":${(tp3 - tp2) / 1000}},\"starlark_warm_s0_us\":$star_us,\"wasm_add_loop_us\":$wasm_us,\"receipt_sha256_overhead_us\":$receipt_us,\"multi_cursor_dag_1_4_16_64_us\":[${dag_us[0]},${dag_us[1]},${dag_us[2]},${dag_us[3]}]}")
+    0
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     std.sys.Process.ignore_sigpipe()
     let opts = parse_args(std.os.args())
@@ -766,6 +875,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
 
     if opts.subcmd == "bench" {
         return run_bench_cmd()
+    }
+
+    if opts.subcmd == "reflex-bench" {
+        return run_reflex_bench_cmd()
     }
 
     if opts.subcmd == "overlay-probe" {
