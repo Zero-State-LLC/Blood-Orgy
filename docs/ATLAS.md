@@ -1,19 +1,19 @@
 # PSYCURSIS-BLOOD ATLAS
 
-Architecture, capability-isolation, and cross-repo parity atlas for **Zero-State-LLC/Psycursis-blood** (`v9.2.4` + unreleased `ADR-0007` / Spec 07 on `feat/adr-0007-sovereign-reflex`). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/feat/adr-0007-sovereign-reflex/docs/ATLAS.md).
+Architecture, capability-isolation, and cross-repo parity atlas for **Zero-State-LLC/Psycursis-blood** (`v9.3.0`, shipping `ADR-0007` / Spec 07). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/main/docs/ATLAS.md).
 
 ## Identity
 
 - **What it is:** Single-binary native **Blood `0.0.23`** rewrite of Psycursis (**9-member capability-isolated workspace**, **`3,998,832 B` / `3.81 MiB`** `-O3` executable, zero external runtime dependencies) shipping exact **75 MCP tool** parity, pure `caps: []` perceptual freshness & `Starlark-Core`/`WASM` MVP cartridges, universal cross-OS surface adapters, and Swarmsight `/watch` + Reflex Observatory.
 - **What it is not:** A Python/Rust wrapper, an external-crate project, a JS/TS runtime host, a wlroots-only Wayland stack, or an unaudited TLS/crypto provider (see **Security Caveats** below).
-- **Evidence paths:** `VERSION` (`9.2.4`), `pawl.toml`, `pawl.baseline.json`, `scripts/gates/g1..g10`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
+- **Evidence paths:** `VERSION` (`9.3.0`), `pawl.toml`, `pawl.baseline.json`, `scripts/gates/g1..g10`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
 - **Governance posture:** Compile-time `caps: []` purity on `psy_types`, `psy_vision`, and `psy_domain`; linear resource ownership on OS/VM/CDP handles; `pkg/psy_mcp/catalog.blood` protected at 75 tools; header-only Bearer auth; fail-closed `TaintFirewall` (`TAINT_UNTRUSTED_VISUAL`).
 
 ## Capability-Isolated 9-Package DAG
 
 ```mermaid
 flowchart TB
-  TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (9.2.4)"]
+  TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (9.3.0)"]
   VISION["pkg/psy_vision\ncaps: []\nPNG, diff, SSIM/dHash, Boids/Kerr/Beltrami,\ncoherence, reflex_vision"]
   DOMAIN["pkg/psy_domain\ncaps: []\npolicy, taint_firewall, shadow_cascade, reflex_core,\nstarlark_vm, wasm_vm, ag_ui_pawl, overlay_watch"]
   STORAGE["pkg/psy_storage\ncaps: [Fs, Env, Random, Clock]\natomic I/O, ActionCache, AuthProfileStore, Trace"]

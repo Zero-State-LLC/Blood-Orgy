@@ -2,24 +2,20 @@
 
 All notable changes to `Psycursis-blood` are documented in this file.
 
-## Unreleased (ADR-0007 / Spec 07) — Sovereign Visual Reflex Engine & Universal Capture
+## [9.3.0] - 2026-12-26 — Sovereign Visual Reflex Engine (ADR-0007 / Spec 07)
 
-### Added
+### Added — ADR-0007 / Spec 07 (PR #21)
 - **Pure `caps: []` Reflex kernels & cartridges:** Added `FrameToken`, `InputGuard`, `PerceptualLoopRing`, `OpticalFlowNoiseMasker`, `ConformalSettleOracle`, VSync-adaptive `AdaptivePathEvent` with Kerr Yield-Field deflection, hermetic fuel-metered `StarlarkVm`, and minimal zero-dependency `WASM` MVP cartridge VM while preserving `caps: []` on `psy_types`, `psy_vision`, and `psy_domain`.
 - **Lean `reflex` profile, CLI & Swarmsight `/watch` Reflex Observatory:** Added `--tool-profile reflex` (5-tool projection leaving `75` MCP tools and the `4` pinned profiles unchanged), `--mode fast | governed`, `--grounder auto|llamacpp|onnx_gui_actor|jev`, `psycursis do run|eval|goal|conformance`, native `reflex-bench`, and `Aperture`-gated `AG-UI 1.0` `CUSTOM` (`reflex.*`) observatory overlay (`0` unsafe DOM sinks, `0` forbidden labels).
-- **Verified native Blood `0.0.23` `-O3` release binary & benchmarks:** `/tmp/psycursis-release` measures **`3,998,704 bytes`** (`3.813 MiB`, budget `< 5,242,880 bytes` / `5 MiB`, headroom **`1,244,176 bytes`**); `dhash_grid_320x180_us` **`12 µs`**, `loop_ring_check_us` **`1 µs`**, `optical_noise_mask_us` **`190 µs`**, `roi_verify_stage1_us` **`75 µs`**, `starlark_warm_s0_us` **`46 µs`** (`0.046 ms`), `wasm_add_loop_us` **`8 µs`**, `multi_cursor_dag_1_4_16_64_us` **`[12, 2, 7, 16] µs`**. Full Python+Rust comparison in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
+- **Verified native Blood `0.0.23` `-O3` release binary & benchmarks:** `/tmp/psycursis-release` measures **`3,998,832 bytes`** (`3.813 MiB`, budget `< 5,242,880 bytes` / `5 MiB`, headroom **`1,244,048 bytes`**); `dhash_grid_320x180_us` **`12 µs`**, `loop_ring_check_us` **`1 µs`**, `optical_noise_mask_us` **`190 µs`**, `roi_verify_stage1_us` **`75 µs`**, `starlark_warm_s0_us` **`46 µs`** (`0.046 ms`), `wasm_add_loop_us` **`8 µs`**, `multi_cursor_dag_1_4_16_64_us` **`[12, 2, 7, 16] µs`**. Full Python+Rust comparison in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
 
-## [Unreleased] — Zero-Docker Seat Fabric & Userspace A/V Parity
-
-### Added
+### Added — Zero-Docker Seat Fabric & Userspace A/V Parity (included in v9.3.0)
 - Added `SeatProviderKind.BwrapOverlay` and `SeatProviderKind.CloudHypervisor` plus pure `caps: []` JSON builders (`build_bwrap_overlay_json`, `build_firecracker_snapshot_json`, `build_firecracker_load_json`, `build_cloud_hypervisor_snapshot_json`, `build_cloud_hypervisor_restore_json`) in `pkg/psy_domain/seat_fabric.blood`.
 - Added `AvPipeKind` (`InMemory`, `HostLoopback`, `WebRtcBrowser`, `PipeWireUserspace`), `webrtc_browser_av_probe()`, and `pipewire_userspace_av_probe(available)` in `pkg/psy_domain/rooms_colleagues.blood`.
 - Wired `bwrap`/`bwrap-overlay`/`cloud-hypervisor` in `parse_seat_provider` and `av_pipe` selection (`webrtc_browser`, `pipewire`) in `colleague_call` (`pkg/psy_coord/coord_platform.blood`).
 - Added `docs/adr/0006-zero-docker-seats-and-userspace-av.md` and domain unit tests (`pkg/psy_domain/psy_domain_2027_a_tests.blood`).
 
-## [Unreleased] — 2027 CUA Platform, `--guest-agent` & Matt Pocock Setup (`#15`, `#16`)
-
-### Added
+### Added — 2027 CUA Platform, `--guest-agent` & Matt Pocock Setup (`#15`, `#16`, included in v9.3.0)
 - **5 pure `caps: []` 2027 domain modules (`pkg/psy_domain/`):** `spatial_graph.blood` (`@w:e` refs, Foveated Tile planner, settle oracle, tx batch validator), `seat_fabric.blood` (CoW snapshot/fork/collapse + `/guest/delta` builder), `taint_firewall.blood` (provenance taint + `CapabilityManifest` + pure SHA-256 `ReceiptChain`, empty-origin allowlist closed), `shadow_cascade.blood` (pre-disk exclusion/redaction, reflex distillation, DAgger SFT/DPO with `chosen != rejected`, 3-tier Cognitive Cascade), and `rooms_colleagues.blood` (`RoomHumanBubble` multi-bubble radial+orthogonal deflection, 5s takeover RBAC, `K-of-N` multi-sig, Colleague inbox/call lifecycle, honest `av_pipe_unavailable` probe).
 - **Coordinator, HTTP & `--guest-agent` integration (`pkg/psy_coord/coord_platform.blood`, `pkg/psy_mcp/http_server.blood`, `app/psycursis/main.blood`):** Wired additive `fleet_manage` (`seat_*`/`colleague_*`), `trace_control` (`receipts`/`verify_receipts`/`export_proof`/`shadow_*`/`dagger_record`/`export_dagger`), `policy_set`, `swarm_fork(fork_seats=true, seat_id=...)`, `swarm_step`/`swarm_command(cascade_mode=...)`, `cursor_batch(mode="tx")`, `window_state`/`cdp_snapshot(spatial/vision)`, 60s sliding rate/fanout tracking, `shadow_recording` gate (`0.985` default SSIM), atomic `export_proof` via `psy_storage`, Bearer-only `/rooms/*` (`404` on unknown rooms, registered-role anti-spoofing), `/control/{receipts,colleagues,seats}`, `/guest/{delta,act}`, and `--guest-agent`.
 - **Swarmsight `/watch` multiplayer chrome (`pkg/psy_domain/overlay_watch.blood`):** Added `#rooms-bar`, `#receipt-badge`, spatial thread panel, and 5s takeover/hand-back controls gated on successful connect (`0` unsafe DOM sinks, `0` forbidden UI labels).

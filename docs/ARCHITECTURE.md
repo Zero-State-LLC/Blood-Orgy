@@ -1,4 +1,4 @@
-# Architecture — Psycursis Blood Edition (v9.2.4)
+# Architecture — Psycursis Blood Edition (v9.3.0)
 
 Psycursis-blood is a complete rewrite of Psycursis v8.6.0 (previously ~34.3K LOC Python + ~4.6K LOC Rust) into a single **9-member capability-isolated Blood workspace** compiling to one **`3.81 MiB` (`3,998,832 B`)** native executable (`-O3`, `< 5 MiB` budget) with zero external runtime dependencies. See [`docs/ATLAS.md`](./ATLAS.md) for the capability DAG and cross-repo parity matrix.
 
@@ -104,7 +104,7 @@ See [`GLOSSARY.md`](../GLOSSARY.md), [`CODING_STANDARDS.md`](../CODING_STANDARDS
 - **Artifact confinement, AEAD & PBKDF2 (`pkg/psy_coord/`, `pkg/psy_storage/auth_profiles.blood`):** `confine_artifact_path` uses `std.sys.Fs.lstat` + `std.sys.Fs.resolve` to reject symlinks and root escapes across `export_proof`, `load_png_bytes`, `cdp_screenshot`, `trace_control(export)`, `portal_teleport`, and `desktop_sort` (`clear` also uses `Fs.lstat`). `AuthProfileStore` enforces AES-256-GCM AEAD (`pbkdf2-sha256-aes256gcm`) with bound AAD, fixed `16`/`12`/`16`-byte salt/nonce/tag lengths, PBKDF2 `iters` clamped to `[10_000, 1_000_000]`, and `0700`/`0600` `ReadWriteCreateNew` atomic writes (`std.crypto` remains pre-alpha/unaudited).
 - **Canonical Room RBAC & `taint_firewall` (`pkg/psy_domain/`, `pkg/psy_coord/coord_platform.blood`):** Fail-closed empty origin/app when allowlists are non-empty, strict URL normalization, auto-enabled taint enforcement with `capability_manifest`, `u32::MAX` rate/fanout clamping, canonical Room JSON keys (`participants`/`messages`/`takeovers`/`escalations`), `403` RBAC vs `409` lease conflict (`ttl_ms <= 300_000`, explicit `action == "create"`, no auto-create on approve), tool-profile gates on `/rooms*`, `/control/*`, and `/guest/{delta,act}`, and forced `TrustLevel.UntrustedWeb` on `POST /guest/act`.
 
-## Sovereign Visual Reflex Engine, Cartridges & Universal Capture (`ADR-0007` / Spec 07, Unreleased)
+## Sovereign Visual Reflex Engine, Cartridges & Universal Capture (`ADR-0007` / Spec 07, `v9.3.0`)
 
 - **Pure `caps: []` Vision & Domain Modules:** `pkg/psy_vision/reflex_vision.blood` (8×8 `dHash` grid, `loop_ring_check`, `optical_noise_mask`, `roi_verify_stage1`, `adaptive_path_sample`), `pkg/psy_domain/reflex_core.blood` (`FrameToken`, `InputGuard`, `PerceptualLoopRing`, `ConformalSettleOracle`, `ConformalDualAxisGate`, EBNF + data-only `{{var}}`), `pkg/psy_domain/starlark_vm.blood` (hermetic `Starlark-Core` VM with resumable host calls + `FuelBudget`), and `pkg/psy_domain/wasm_vm.blood` (fuel-metered `WASM` MVP interpreter, `256` pages, `256` stack depth, `5M` fuel, `1 MiB` binary cap, `"psy"` imports only, canonical NaN).
 - **5 New `linear struct` Resource Handles:** `CartridgeRuntime` (`starlark_vm.blood`), plus `WaylandSurfaceSession`, `PipeWireCaptureStream`, `EisInputSession`, and `WgcCaptureSession` (`universal_surface.blood`), each requiring explicit destructuring `.close(move ...)`.
