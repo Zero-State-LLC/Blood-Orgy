@@ -312,3 +312,168 @@ pub fn local_sovereignty_ratio(s0_hits: u64, s1_hits: u64, s2_hits: u64) -> f64 
     }
     (s0_hits + s1_hits).to_f64() / total.to_f64()
 }
+
+// ---------------------------------------------------------------------------
+// Unlock #1 — S1 -> S0 Auto-Distillation Engine
+// ---------------------------------------------------------------------------
+
+/// Policy governing promotion of verified `S1` visual bursts to `S0` Reflex Cartridges.
+@derive(std.Json)
+pub struct AutoDistillPolicy {
+    pub min_verified_runs: u64 = 2,
+    pub ssim_drift_threshold: f64 = 0.92,
+    pub target_kind: str = "starlark",
+    pub max_params: u64 = 16,
+}
+
+/// Immutable compiled `S0` Reflex Cartridge with SHA-256 receipt digest and drift baseline.
+@derive(std.Json)
+pub struct CompiledReflexCartridge {
+    pub id: str,
+    pub params: Vec<str>,
+    pub source_or_wasm: str,
+    pub sha256: str,
+    pub baseline_roi_dhash: Vec<u64>,
+    pub fallback_count: u64 = 0,
+    pub last_verified_ms: f64 = 0.0,
+}
+
+priv struct DistillCandidate {
+    pub sig: str,
+    pub run_count: u64,
+    pub steps: Vec<DistilledStep>,
+    pub params: Vec<str>,
+    pub roi_dhash: Vec<u64>,
+    pub last_ms: f64,
+}
+
+/// Tracks verified `S1` bursts, promotes matching sequences into parameterized
+/// Starlark `S0` cartridges, and manages drift fallback / re-compilation.
+pub struct AutoDistillEngine {
+    pub policy: AutoDistillPolicy,
+    pub cartridges: Map<str, CompiledReflexCartridge>,
+    priv pending: Map<str, DistillCandidate>,
+}
+
+pub fn AutoDistillEngine.new(policy: AutoDistillPolicy) -> AutoDistillEngine {
+    let eff_min = if policy.min_verified_runs == 0 { 2 } else { policy.min_verified_runs }
+    let eff_maxp = if policy.max_params == 0 { 16 } else { policy.max_params }
+    AutoDistillEngine {
+        policy: AutoDistillPolicy {
+            min_verified_runs: eff_min,
+            ssim_drift_threshold: finite_or_zero(policy.ssim_drift_threshold).clamp(0.5, 0.9999),
+            target_kind: if policy.target_kind.trim().is_empty() { "starlark" } else { policy.target_kind.trim() },
+            max_params: eff_maxp,
+        },
+        cartridges: Map.new(),
+        pending: Map.new(),
+    }
+}
+
+priv fn sc_emit_starlark(id: str, steps: [DistilledStep]) -> str {
+    let lines: Vec<str> = ["# auto-distilled S0 reflex: $id"]
+    for i in 0..steps.len() {
+        let st = steps[i]
+        let act = st.action_kind
+        if act == "type" || act == "fill" || act == "input" {
+            if !st.param_name.is_empty() {
+                lines.push("desktop.type(${st.param_name})")
+            } else {
+                lines.push("desktop.type(\"${escape_json_str(st.value)}\")")
+            }
+        } else if act == "key" {
+            lines.push("desktop.key(\"${escape_json_str(st.value)}\")")
+        } else if act == "wait" {
+            lines.push("desktop.settle(120)")
+        } else {
+            lines.push("b = ground.box(\"${escape_json_str(st.target_fp)}\")")
+            lines.push("desktop.click(b[\"x\"], b[\"y\"])")
+        }
+    }
+    lines.push("result = True")
+    std.text.join(lines, "\n")
+}
+
+/// Record a verified `S1` burst. Returns `.Some(cartridge)` when promoted (or re-compiled after drift).
+pub fn AutoDistillEngine.record_verified_s1(
+    mut eng: AutoDistillEngine,
+    id: str,
+    events: [ShadowEvent],
+    roi_dhash: Vec<u64>,
+    now_ms: f64,
+) -> Option<CompiledReflexCartridge> {
+    let distilled = distill_shadow_reflex(id, events)
+    let safe_id = distilled.0
+    let steps = distilled.1
+    let params = distilled.2
+    if params.len() > eng.policy.max_params {
+        return .None
+    }
+    let sig_parts: Vec<str> = []
+    for i in 0..steps.len() {
+        sig_parts.push("${steps[i].action_kind}:${steps[i].target_fp}")
+    }
+    let sig = std.text.join(sig_parts, "|")
+    let prev = eng.pending.lookup(safe_id)
+    let next_count: u64 = match prev {
+        .Some(cand) => if cand.sig == sig { cand.run_count + 1 } else { 1 },
+        .None => 1,
+    }
+    if next_count >= eng.policy.min_verified_runs {
+        let src = sc_emit_starlark(safe_id, steps.view_of())
+        let digest = sha256_hex(src)
+        let fb_count: u64 = match eng.cartridges.lookup(safe_id) {
+            .Some(old) => old.fallback_count,
+            .None => 0,
+        }
+        let cart = CompiledReflexCartridge {
+            id: safe_id.clone(),
+            params,
+            source_or_wasm: src,
+            sha256: digest,
+            baseline_roi_dhash: roi_dhash.clone(),
+            fallback_count: fb_count,
+            last_verified_ms: finite_or_zero(now_ms),
+        }
+        eng.cartridges.insert(safe_id.clone(), cart.clone())
+        let _ = eng.pending.remove(safe_id)
+        return .Some(cart)
+    }
+    eng.pending.insert(safe_id.clone(), DistillCandidate {
+        sig,
+        run_count: next_count,
+        steps,
+        params,
+        roi_dhash: roi_dhash.clone(),
+        last_ms: finite_or_zero(now_ms),
+    })
+    .None
+}
+
+/// Check live ROI SSIM against a compiled cartridge's drift threshold.
+/// Returns `true` if valid for `S0` replay; on drift increments `fallback_count` and returns `false`.
+pub fn AutoDistillEngine.check_s0_valid(
+    mut eng: AutoDistillEngine,
+    id: str,
+    live_ssim: f64,
+) -> bool {
+    let cart_opt = eng.cartridges.lookup(id)
+    let .Some(cart) = cart_opt else {
+        return false
+    }
+    let s = finite_or_zero(live_ssim)
+    if s >= eng.policy.ssim_drift_threshold {
+        return true
+    }
+    let updated = CompiledReflexCartridge {
+        id: cart.id.clone(),
+        params: cart.params.clone(),
+        source_or_wasm: cart.source_or_wasm.clone(),
+        sha256: cart.sha256.clone(),
+        baseline_roi_dhash: cart.baseline_roi_dhash.clone(),
+        fallback_count: cart.fallback_count + 1,
+        last_verified_ms: cart.last_verified_ms,
+    }
+    eng.cartridges.insert(id.clone(), updated)
+    false
+}

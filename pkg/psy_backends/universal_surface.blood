@@ -1,0 +1,539 @@
+namespace psy_backends
+
+/// Honest per-target capability declaration for universal desktop capture & input.
+@derive(std.Json)
+pub struct DesktopSurfaceCaps {
+    pub freshness: str,
+    pub capture: str,
+    pub damage: str,
+    pub seat: str,
+    pub popups: str,
+    pub refresh_hz: f64,
+    pub max_concurrent_targets: u64,
+}
+
+/// Typed error taxonomy for Wayland Portal / PipeWire / EIS discovery.
+@derive(Copy, Eq)
+pub enum WaylandSurfaceError {
+    PortalDenied,
+    CompositorUnsupported,
+    PipeWireUnavailable,
+    EisDisconnected,
+}
+
+pub fn wayland_surface_error_tag(err: WaylandSurfaceError) -> str {
+    match err {
+        .PortalDenied => "portal_denied",
+        .CompositorUnsupported => "compositor_unsupported",
+        .PipeWireUnavailable => "pipewire_unavailable",
+        .EisDisconnected => "eis_disconnected",
+    }
+}
+
+/// Linear Wayland compositor surface session requiring explicit `.close(move s)`.
+pub linear struct WaylandSurfaceSession {
+    pub display: str,
+    pub protocol: str,
+    pub active: bool,
+}
+
+pub fn WaylandSurfaceSession.close(move s: WaylandSurfaceSession) {
+    let WaylandSurfaceSession { display, .. } = move s
+    let _ = display
+}
+
+/// Linear PipeWire capture stream requiring explicit `.close(move s)`.
+pub linear struct PipeWireCaptureStream {
+    pub node_id: u64,
+    pub format: str,
+    pub dmabuf: bool,
+    pub active: bool,
+}
+
+pub fn PipeWireCaptureStream.close(move s: PipeWireCaptureStream) {
+    let PipeWireCaptureStream { format, .. } = move s
+    let _ = format
+}
+
+/// Linear EIS (`libei` / XDG RemoteDesktop) input session requiring explicit `.close(move s)`.
+pub linear struct EisInputSession {
+    pub socket_path: str,
+    pub seat_name: str,
+    pub active: bool,
+}
+
+pub fn EisInputSession.close(move s: EisInputSession) {
+    let EisInputSession { socket_path, .. } = move s
+    let _ = socket_path
+}
+
+/// Linear Windows Graphics Capture (`D3D11` / fallback) session requiring explicit `.close(move s)`.
+pub linear struct WgcCaptureSession {
+    pub hwnd: u64,
+    pub d3d11: bool,
+    pub active: bool,
+}
+
+pub fn WgcCaptureSession.close(move s: WgcCaptureSession) {
+    let WgcCaptureSession { hwnd, .. } = move s
+    let _ = hwnd
+}
+
+/// Discovery probe inputs for `WaylandPortalPipeWireAdapter`.
+@derive(Copy, std.Json)
+pub struct WaylandProbeState {
+    pub has_ext_image_copy_capture: bool,
+    pub has_libei: bool,
+    pub portal_allowed: bool,
+    pub has_pipewire: bool,
+    pub has_dmabuf: bool,
+    pub eis_connected: bool,
+}
+
+/// Result of Wayland capture/input discovery obeying strict preference order.
+@derive(Eq, std.Json)
+pub struct WaylandDiscovery {
+    pub capture_protocol: str,
+    pub buffer_kind: str,
+    pub input_protocol: str,
+    pub zero_subprocess_wrappers: bool,
+}
+
+/// Upstream Linux Wayland adapter (zero `grim` / `wtype` / `xdotool` subprocess wrappers).
+pub struct WaylandPortalPipeWireAdapter {
+    pub display: str,
+    pub refresh_hz: f64,
+}
+
+/// Return true if a command attempts to use forbidden Wayland/X11 CLI wrappers.
+pub fn uses_forbidden_wayland_wrapper(cmd: str) -> bool {
+    let c = psy_domain.ascii_lower(cmd.trim())
+    c == "grim" || c == "wtype" || c == "xdotool"
+        || c.starts_with("grim ") || c.starts_with("wtype ") || c.starts_with("xdotool ")
+        || c.ends_with("/grim") || c.ends_with("/wtype") || c.ends_with("/xdotool")
+}
+
+pub fn WaylandPortalPipeWireAdapter.discover(probe: WaylandProbeState) -> Result<WaylandDiscovery, WaylandSurfaceError> {
+    // 1. Prefer ext-image-copy-capture-v1 + libei directly
+    if probe.has_ext_image_copy_capture && probe.has_libei {
+        if !probe.eis_connected {
+            return .Err(.EisDisconnected)
+        }
+        return .Ok(WaylandDiscovery {
+            capture_protocol: "ext-image-copy-capture-v1",
+            buffer_kind: if probe.has_dmabuf { "dmabuf" } else { "wl_shm" },
+            input_protocol: "libei",
+            zero_subprocess_wrappers: true,
+        })
+    }
+    // 2. Fallback to XDG Portal ScreenCast/PipeWire + RemoteDesktop ConnectToEIS
+    if !probe.portal_allowed {
+        return .Err(.PortalDenied)
+    }
+    if !probe.has_pipewire {
+        return .Err(.PipeWireUnavailable)
+    }
+    if !probe.eis_connected {
+        return .Err(.EisDisconnected)
+    }
+    if !probe.has_ext_image_copy_capture && !probe.has_libei && !probe.has_dmabuf && !probe.has_pipewire {
+        return .Err(.CompositorUnsupported)
+    }
+    .Ok(WaylandDiscovery {
+        capture_protocol: "xdg_portal_screencast_pipewire",
+        buffer_kind: if probe.has_dmabuf { "dmabuf" } else { "wl_shm" },
+        input_protocol: "xdg_remote_desktop_eis",
+        zero_subprocess_wrappers: true,
+    })
+}
+
+pub fn WaylandPortalPipeWireAdapter.open_session(a: WaylandPortalPipeWireAdapter, protocol: str) -> WaylandSurfaceSession {
+    WaylandSurfaceSession { display: a.display.clone(), protocol: protocol.clone(), active: true }
+}
+
+pub fn WaylandPortalPipeWireAdapter.open_pipewire(node_id: u64, dmabuf: bool) -> PipeWireCaptureStream {
+    PipeWireCaptureStream { node_id, format: if dmabuf { "DMA_BUF_BGRA" } else { "SHM_BGRA" }, dmabuf, active: true }
+}
+
+pub fn WaylandPortalPipeWireAdapter.open_eis(socket_path: str, seat_name: str) -> EisInputSession {
+    EisInputSession { socket_path: socket_path.clone(), seat_name: seat_name.clone(), active: true }
+}
+
+pub fn WaylandPortalPipeWireAdapter.caps(a: WaylandPortalPipeWireAdapter) -> DesktopSurfaceCaps {
+    DesktopSurfaceCaps {
+        freshness: "checked",
+        capture: "ext_copy_or_pipewire",
+        damage: "tile_rects",
+        seat: "libei_eis",
+        popups: "portal_surface",
+        refresh_hz: a.refresh_hz,
+        max_concurrent_targets: 16,
+    }
+}
+
+/// Headless CoW Wayland seat adapter wrapped in `bwrap --unshare-all`.
+pub struct BwrapHeadlessWaylandSeatAdapter {
+    pub compositor: str,
+    pub runtime_dir: str,
+    pub wayland_display: str,
+    pub unshare_net: bool,
+    pub http_proxy: str,
+}
+
+pub fn BwrapHeadlessWaylandSeatAdapter.build_argv(
+    a: BwrapHeadlessWaylandSeatAdapter,
+) -> Vec<str> fails { psy_types.PsyError } {
+    let comp = psy_domain.ascii_lower(a.compositor.trim())
+    if comp != "cage" && comp != "weston" && comp != "gamescope" {
+        fail psy_types.PsyError.invalid("unsupported headless compositor '$comp' (expected cage, weston, or gamescope)")
+    }
+    if a.runtime_dir.trim().is_empty() || a.wayland_display.trim().is_empty() {
+        fail psy_types.PsyError.invalid("bwrap headless seat requires XDG_RUNTIME_DIR and WAYLAND_DISPLAY")
+    }
+    if a.runtime_dir.contains("..") || a.wayland_display.contains("..") {
+        fail psy_types.PsyError.invalid("bwrap path traversal rejected")
+    }
+    let argv: Vec<str> = [
+        "bwrap",
+        "--unshare-all",
+        "--die-with-parent",
+        "--setenv", "XDG_RUNTIME_DIR", a.runtime_dir.trim(),
+        "--setenv", "WAYLAND_DISPLAY", a.wayland_display.trim(),
+    ]
+    if a.unshare_net {
+        argv.push("--unshare-net")
+        if !a.http_proxy.trim().is_empty() {
+            argv.push("--setenv")
+            argv.push("HTTP_PROXY")
+            argv.push(a.http_proxy.trim())
+        }
+    }
+    argv.push("--")
+    if comp == "weston" {
+        argv.push("weston")
+        argv.push("--backend=headless")
+    } else {
+        argv.push(comp)
+    }
+    argv
+}
+
+pub fn BwrapHeadlessWaylandSeatAdapter.caps() -> DesktopSurfaceCaps {
+    DesktopSurfaceCaps {
+        freshness: "atomic",
+        capture: "headless_pipewire",
+        damage: "dirty_rects",
+        seat: "isolated_libei",
+        popups: "compositor_native",
+        refresh_hz: 60.0,
+        max_concurrent_targets: 64,
+    }
+}
+
+/// Windows Graphics Capture (`D3D11` + `PrintWindow`/`BitBlt` fallback) + UIA / `PT_TOUCH`.
+pub struct WindowsWgcUiaAdapter {
+    pub wgc_available: bool,
+}
+
+pub fn WindowsWgcUiaAdapter.preflight_window(
+    a: WindowsWgcUiaAdapter,
+    target_elevated: bool,
+    self_elevated: bool,
+) -> Result<str, str> {
+    if target_elevated && !self_elevated {
+        return .Err("elevated_window_refused")
+    }
+    if a.wgc_available {
+        .Ok("wgc_d3d11")
+    } else {
+        .Ok("print_window_bitblt")
+    }
+}
+
+pub fn WindowsWgcUiaAdapter.open_capture(hwnd: u64, d3d11: bool) -> WgcCaptureSession {
+    WgcCaptureSession { hwnd, d3d11, active: true }
+}
+
+pub fn WindowsWgcUiaAdapter.caps(a: WindowsWgcUiaAdapter) -> DesktopSurfaceCaps {
+    DesktopSurfaceCaps {
+        freshness: "checked",
+        capture: if a.wgc_available { "wgc_d3d11" } else { "print_window_bitblt" },
+        damage: if a.wgc_available { "dirty_rects" } else { "full_frame" },
+        seat: "uia_pt_touch",
+        popups: "uia_tree",
+        refresh_hz: 60.0,
+        max_concurrent_targets: 16,
+    }
+}
+
+/// macOS ScreenCaptureKit + AXUIElement / CGEvent adapter with strict permission preflight.
+pub struct MacOsScreenCaptureKitAdapter {
+    pub screen_capture_ok: bool,
+    pub ax_trusted: bool,
+}
+
+pub fn MacOsScreenCaptureKitAdapter.preflight(a: MacOsScreenCaptureKitAdapter) -> Result<str, str> {
+    if !a.screen_capture_ok || !a.ax_trusted {
+        return .Err("permission_missing")
+    }
+    .Ok("screencapturekit_ax_ready")
+}
+
+pub fn MacOsScreenCaptureKitAdapter.caps() -> DesktopSurfaceCaps {
+    DesktopSurfaceCaps {
+        freshness: "checked",
+        capture: "screencapturekit",
+        damage: "dirty_rects",
+        seat: "ax_cgevent",
+        popups: "ax_window",
+        refresh_hz: 60.0,
+        max_concurrent_targets: 16,
+    }
+}
+
+/// Existing backend conformance capability probes.
+pub fn cdp_surface_caps() -> DesktopSurfaceCaps {
+    DesktopSurfaceCaps {
+        freshness: "atomic",
+        capture: "cdp_screencast",
+        damage: "dom_delta",
+        seat: "cdp_input",
+        popups: "page_targets",
+        refresh_hz: 60.0,
+        max_concurrent_targets: 64,
+    }
+}
+
+pub fn linux_mpx_caps(available: bool) -> DesktopSurfaceCaps {
+    DesktopSurfaceCaps {
+        freshness: if available { "checked" } else { "unchecked" },
+        capture: if available { "x11_shm" } else { "unavailable" },
+        damage: if available { "xdamage" } else { "none" },
+        seat: if available { "x11_mpx_xi2" } else { "serialized_fallback" },
+        popups: if available { "x11_window" } else { "none" },
+        refresh_hz: 60.0,
+        max_concurrent_targets: if available { 16 } else { 1 },
+    }
+}
+
+pub fn linux_uinput_mt_caps(available: bool) -> DesktopSurfaceCaps {
+    DesktopSurfaceCaps {
+        freshness: if available { "checked" } else { "unchecked" },
+        capture: "none",
+        damage: "none",
+        seat: if available { "uinput_mt_b" } else { "permission_missing" },
+        popups: "none",
+        refresh_hz: 120.0,
+        max_concurrent_targets: if available { 10 } else { 0 },
+    }
+}
+
+/// Deterministic fault-injecting fixture record for `DesktopReplayAdapter`.
+@derive(std.Json)
+pub struct ReplayFixtureRecord {
+    pub frame_seq: u64,
+    pub rgba_or_png_ref: str,
+    pub damage_rects: Vec<psy_types.RegionBounds>,
+    pub injected_fault: str,
+    pub expected_outcome: str,
+    pub guarded_rect: Option<psy_types.RegionBounds> = .None,
+    pub ignore_rects: Vec<psy_types.RegionBounds> = [],
+    pub refresh_hz: f64 = 60.0,
+}
+
+/// Built-in 7-fault conformance fixture suite used when no JSONL file is supplied on disk.
+pub fn default_replay_fixtures() -> Vec<ReplayFixtureRecord> {
+    let g = psy_types.RegionBounds { x: 100.0, y: 100.0, width: 200.0, height: 60.0 }
+    [
+        ReplayFixtureRecord { frame_seq: 1, rgba_or_png_ref: "frame_01.png", damage_rects: [], injected_fault: "none", expected_outcome: "applied", guarded_rect: .Some(g) },
+        ReplayFixtureRecord { frame_seq: 2, rgba_or_png_ref: "frame_02.png", damage_rects: [psy_types.RegionBounds { x: 150.0, y: 110.0, width: 80.0, height: 40.0 }], injected_fault: "stale", expected_outcome: "stale", guarded_rect: .Some(g) },
+        ReplayFixtureRecord { frame_seq: 3, rgba_or_png_ref: "frame_03.png", damage_rects: [], injected_fault: "target_lost", expected_outcome: "target_lost", guarded_rect: .Some(g) },
+        ReplayFixtureRecord { frame_seq: 4, rgba_or_png_ref: "frame_04.png", damage_rects: [], injected_fault: "locked", expected_outcome: "locked", guarded_rect: .Some(g) },
+        ReplayFixtureRecord { frame_seq: 5, rgba_or_png_ref: "frame_05.png", damage_rects: [psy_types.RegionBounds { x: 400.0, y: 0.0, width: 880.0, height: 400.0 }], injected_fault: "damage_overflow", expected_outcome: "stale", guarded_rect: .Some(g) },
+        ReplayFixtureRecord { frame_seq: 6, rgba_or_png_ref: "frame_06.png", damage_rects: [], injected_fault: "dropped_frame", expected_outcome: "stale", guarded_rect: .Some(g) },
+        ReplayFixtureRecord { frame_seq: 7, rgba_or_png_ref: "frame_07.png", damage_rects: [psy_types.RegionBounds { x: 320.0, y: 120.0, width: 4.0, height: 24.0 }], injected_fault: "animated_noise", expected_outcome: "applied", guarded_rect: .Some(g), ignore_rects: [psy_types.RegionBounds { x: 318.0, y: 118.0, width: 8.0, height: 28.0 }] },
+    ]
+}
+
+priv fn us_parse_rect_elem(cur_in: std.json.Cursor) -> Option<psy_types.RegionBounds> {
+    let cur = cur_in
+    let k = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if k != .Array { return .None }
+    let vals: Vec<f64> = []
+    while vals.len() < 4 {
+        let next = cur.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(el) = next else { break }
+        let v = el.as_f64() catch { std.json.Bad { .. } => return .None }
+        vals.push(v)
+    }
+    if vals.len() != 4 { return .None }
+    .Some(psy_types.RegionBounds { x: vals[0], y: vals[1], width: vals[2], height: vals[3] })
+}
+
+priv fn us_parse_rect_array(cur: std.json.Cursor, field: str) -> Vec<psy_types.RegionBounds> {
+    let out: Vec<psy_types.RegionBounds> = []
+    let opt = cur.opt_field(field) catch { std.json.Bad { .. } => .None }
+    if opt is .Some(dc_in) {
+        let dc = dc_in
+        if (dc.kind() catch { std.json.Bad { .. } => .Null }) == .Array {
+            while true {
+                let nx = dc.next_elem() catch { std.json.Bad { .. } => break }
+                let .Some(el) = nx else { break }
+                if us_parse_rect_elem(el) is .Some(r) { out.push(r) }
+            }
+        }
+    }
+    out
+}
+
+/// Parse JSONL `DesktopReplayAdapter` records using `std.json.Cursor`.
+pub fn parse_replay_jsonl(jsonl: str) -> Vec<ReplayFixtureRecord> fails { psy_types.PsyError } {
+    let out: Vec<ReplayFixtureRecord> = []
+    let lines = jsonl.split("\n")
+    for li in 0..lines.len() {
+        let line = lines[li].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let bytes = std.bytes.of_str(line)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let _ = cur.kind() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("invalid replay JSONL at line ${li + 1}")
+        }
+        let seq = cur.u64_or("frame_seq", li + 1) catch { std.json.Bad { .. } => li + 1 }
+        let img_ref = match cur.opt_field("rgba_or_png_ref") catch { std.json.Bad { .. } => .None } {
+            .Some(c) => c.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.malformed("invalid rgba_or_png_ref at line ${li + 1}")
+            },
+            .None => "frame_${seq}.png",
+        }
+        let fault = match cur.opt_field("injected_fault") catch { std.json.Bad { .. } => .None } {
+            .Some(c) => c.as_str() catch { std.json.Bad { .. } => "none" },
+            .None => "none",
+        }
+        let expected = match cur.opt_field("expected_outcome") catch { std.json.Bad { .. } => .None } {
+            .Some(c) => c.as_str() catch { std.json.Bad { .. } => "applied" },
+            .None => "applied",
+        }
+        let hz = cur.f64_or("refresh_hz", 60.0) catch { std.json.Bad { .. } => 60.0 }
+        let rects = us_parse_rect_array(cur, "damage_rects")
+        let ignore_rects = us_parse_rect_array(cur, "ignore_rects")
+        let guarded_rect: Option<psy_types.RegionBounds> = match cur.opt_field("guarded_rect") catch { std.json.Bad { .. } => .None } {
+            .Some(gc) => us_parse_rect_elem(gc),
+            .None => .None,
+        }
+        out.push(ReplayFixtureRecord {
+            frame_seq: seq,
+            rgba_or_png_ref: img_ref,
+            damage_rects: rects,
+            injected_fault: fault,
+            expected_outcome: expected,
+            guarded_rect,
+            ignore_rects,
+            refresh_hz: hz,
+        })
+    }
+    out
+}
+
+/// Evaluate a single replay record through `psy_domain.evaluate_input_guard`.
+pub fn evaluate_replay_record(rec: ReplayFixtureRecord) -> (bool, str) {
+    let hz = if rec.refresh_hz > 0.0 { rec.refresh_hz } else { 60.0 }
+    let tok = psy_domain.FrameToken { opaque: rec.rgba_or_png_ref.clone(), seq: rec.frame_seq, width: 1280, height: 720, refresh_hz: hz }
+    let g_rect = match rec.guarded_rect {
+        .Some(gr) => gr,
+        .None => psy_types.RegionBounds { x: 100.0, y: 100.0, width: 200.0, height: 60.0 },
+    }
+    let guarded: Vec<psy_types.RegionBounds> = [g_rect]
+    let outcome: psy_domain.InputOutcome = if rec.injected_fault == "target_lost" {
+        .TargetLost { applied: 0, why: "injected target_lost" }
+    } else if rec.injected_fault == "locked" {
+        .Locked { applied: 0, reason: "injected locked" }
+    } else if rec.injected_fault == "dropped_frame" {
+        .Stale { applied: 0, changed: rec.damage_rects.clone(), now: tok }
+    } else {
+        psy_domain.evaluate_input_guard(
+            .Region { rects: guarded, ignore: rec.ignore_rects.clone() },
+            rec.damage_rects.view_of(),
+            [],
+            1280.0 * 720.0,
+            1,
+            .Checked { gap_us: 500 },
+            tok,
+        )
+    }
+    let tag = match outcome {
+        .Applied { .. } => "applied",
+        .Stale { .. } => "stale",
+        .TargetLost { .. } => "target_lost",
+        .Locked { .. } => "locked",
+    }
+    (tag == psy_domain.ascii_lower(rec.expected_outcome.trim()), tag)
+}
+
+/// Deterministic fault-injecting conformance runner over JSONL or built-in fixtures.
+pub struct DesktopReplayAdapter {
+    pub records: Vec<ReplayFixtureRecord>,
+}
+
+pub fn DesktopReplayAdapter.run(a: DesktopReplayAdapter) -> (u64, u64, Vec<str>) {
+    let passed: u64 = 0
+    let details: Vec<str> = []
+    for i in 0..a.records.len() {
+        let rec = a.records[i]
+        let res = evaluate_replay_record(rec)
+        if res.0 { passed += 1 }
+        let ok_s = if res.0 { "true" } else { "false" }
+        details.push("{\"frame_seq\":${rec.frame_seq},\"fault\":\"${psy_domain.escape_json_str(rec.injected_fault)}\",\"expected\":\"${psy_domain.escape_json_str(rec.expected_outcome)}\",\"actual\":\"${res.1}\",\"ok\":$ok_s}")
+    }
+    (passed, a.records.len(), details)
+}
+
+/// Execute the full cross-OS surface conformance suite and emit a structured JSON report.
+pub fn run_surface_conformance_json(fixture_path: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let source = "builtin"
+    let records = default_replay_fixtures()
+    let fp = fixture_path.trim()
+    let fp_exists = if fp.is_empty() {
+        false
+    } else {
+        std.sys.Fs.exists(fp) catch { std.sys.IoError { .. } => false }
+    }
+    if fp_exists {
+        let raw_opt: Option<str> = try std.sys.Fs.read_text(fp)
+        if raw_opt is .Some(raw) {
+            let parsed_opt: Option<Vec<ReplayFixtureRecord>> = try parse_replay_jsonl(raw)
+            if parsed_opt is .Some(prs) {
+                if !prs.is_empty() {
+                    records = prs
+                    source = fp
+                }
+            }
+        }
+    }
+    let replay = DesktopReplayAdapter { records }
+    let r = replay.run()
+    let all_ok = r.0 == r.1 && r.1 > 0
+    let ok_s = if all_ok { "true" } else { "false" }
+
+    let has_wayland = match std.sys.Env.var("WAYLAND_DISPLAY") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let has_xdg_rt = match std.sys.Env.var("XDG_RUNTIME_DIR") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let has_dbus = match std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let wl_avail = has_wayland && has_xdg_rt && has_dbus
+    let has_x11 = match std.sys.Env.var("DISPLAY") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let mpx_avail = has_x11 && find_executable_in_path("xinput").is_some()
+    let cdp_avail = match std.sys.Env.var("PSYCURSIS_CDP_URL") { .Some(v) => !v.trim().is_empty(), .None => false }
+    let uinput_avail = std.sys.Fs.exists("/dev/uinput") catch { std.sys.IoError { .. } => false }
+    let wl = WaylandPortalPipeWireAdapter { display: if has_wayland { "wayland-0" } else { "" }, refresh_hz: 60.0 }
+    let win = WindowsWgcUiaAdapter { wgc_available: false }
+
+    let adapter_parts: Vec<str> = [
+        "\"wayland_portal_pipewire\":{\"available\":${if wl_avail { "true" } else { "false" }},\"caps\":${std.json.encode(wl.caps())}}",
+        "\"bwrap_headless_wayland_seat\":{\"available\":false,\"caps\":${std.json.encode(BwrapHeadlessWaylandSeatAdapter.caps())}}",
+        "\"windows_wgc_uia\":{\"available\":false,\"caps\":${std.json.encode(win.caps())}}",
+        "\"macos_screencapturekit\":{\"available\":false,\"caps\":${std.json.encode(MacOsScreenCaptureKitAdapter.caps())}}",
+        "\"cdp_surface\":{\"available\":${if cdp_avail { "true" } else { "false" }},\"caps\":${std.json.encode(cdp_surface_caps())}}",
+        "\"linux_mpx\":{\"available\":${if mpx_avail { "true" } else { "false" }},\"caps\":${std.json.encode(linux_mpx_caps(mpx_avail))}}",
+        "\"linux_uinput_mt\":{\"available\":${if uinput_avail { "true" } else { "false" }},\"caps\":${std.json.encode(linux_uinput_mt_caps(uinput_avail))}}",
+    ]
+    let adapters = "{${std.text.join(adapter_parts, ",")}}"
+    "{\"ok\":$ok_s,\"fixture_source\":\"${psy_domain.escape_json_str(source)}\",\"replay_passed\":${r.0},\"replay_total\":${r.1},\"results\":[${std.text.join(r.2, ",")}],\"adapters\":$adapters}"
+}

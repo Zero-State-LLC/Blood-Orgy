@@ -1545,6 +1545,13 @@ r#"<!doctype html>
       scroll-behavior: auto !important;
     }
   }
+  .reflex-obs { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+  [data-aperture="0"] .reflex-obs { display: none; }
+  .reflex-obs-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; font-size: 12px; color: var(--ink); }
+  .reflex-obs-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--ink-muted, var(--ink)); }
+  .reflex-detail-ap2, .reflex-detail-ap3 { display: none; margin-top: 8px; }
+  [data-aperture="2"] .reflex-detail-ap2, [data-aperture="3"] .reflex-detail-ap2 { display: block; }
+  [data-aperture="3"] .reflex-detail-ap3 { display: block; }
 </style>
 </head>
 <body>
@@ -1727,6 +1734,18 @@ r#"<!doctype html>
         <span id="diag-sync" class="diag-v">--</span>
       </div>
     </div>
+  </section>
+
+  <section id="reflex-observatory" class="reflex-obs" aria-label="Reflex Observatory">
+    <div class="table-head-row">
+      <div class="table-head-group">
+        <h2 class="section-heading">Reflex</h2>
+        <span id="reflex-sovereignty" class="reflex-obs-mono">0% local</span>
+      </div>
+    </div>
+    <div id="reflex-reticles" class="reflex-obs-row" aria-live="polite"></div>
+    <div id="reflex-forecast" class="reflex-detail-ap2 reflex-obs-mono"></div>
+    <div id="reflex-traces" class="reflex-detail-ap3 reflex-obs-mono"></div>
   </section>
 
   <section class="ops-section" aria-label="Operational tables">
@@ -3875,6 +3894,53 @@ r#"<!doctype html>
       }
     });
   }
+  const reflexState = { grounding: [], masks: [], sovereignty: { s0_hits: 0, s1_hits: 0, s2_hits: 0, local_sovereignty_ratio: 0 }, traces: [], distilled: [] };
+  const renderReflexObservatory = () => {
+    const sovEl = document.getElementById('reflex-sovereignty');
+    const retEl = document.getElementById('reflex-reticles');
+    const fcEl = document.getElementById('reflex-forecast');
+    const trEl = document.getElementById('reflex-traces');
+    if (sovEl) {
+      const pct = Math.round(Number(reflexState.sovereignty.local_sovereignty_ratio || 0) * 100);
+      sovEl.textContent = pct + '% local';
+    }
+    if (retEl) {
+      const items = reflexState.grounding.slice(-4).map((g) => {
+        const el = document.createElement('span');
+        el.className = 'room-chip';
+        el.textContent = String(g.cursor_id || 'c1') + ' ' + String(g.tier || 'S1') + ' ' + String(g.query || '').slice(0, 28);
+        return el;
+      });
+      retEl.replaceChildren(...items);
+    }
+    if (fcEl) {
+      const last = reflexState.grounding[reflexState.grounding.length - 1];
+      const maskCount = reflexState.masks.length;
+      const band = last ? ('alpha ' + String(last.conformal_alpha || 0.05) + ' conf ' + String(last.conf || 0)) : 'No grounding samples';
+      fcEl.textContent = band + ' masks ' + String(maskCount);
+    }
+    if (trEl) {
+      const rows = reflexState.traces.slice(-3).map((t) => {
+        const d = document.createElement('div');
+        d.textContent = String(t.cartridge_id || 'cartridge') + ' ' + String(t.kind || 'starlark') + ' fuel ' + String(t.fuel_used || 0) + '/' + String(t.fuel_limit || 0) + ' ' + String(t.receipt_sha256 || '').slice(0, 12);
+        return d;
+      });
+      trEl.replaceChildren(...rows);
+    }
+  };
+  const applyReflexCustomEvent = (ev) => {
+    if (!ev || ev.type !== 'CUSTOM' || !ev.name) return;
+    const v = ev.value || {};
+    if (ev.name === 'reflex.grounding') reflexState.grounding.push(v);
+    else if (ev.name === 'reflex.noise_mask') reflexState.masks = Array.isArray(v.masks) ? v.masks : [];
+    else if (ev.name === 'reflex.sovereignty') reflexState.sovereignty = v;
+    else if (ev.name === 'reflex.cartridge_trace') reflexState.traces.push(v);
+    else if (ev.name === 'reflex.distilled') reflexState.distilled.push(v);
+    else return;
+    renderReflexObservatory();
+  };
+  window.__psyReflexObservatory = { state: reflexState, applyEvent: applyReflexCustomEvent, render: renderReflexObservatory };
+
   window.__psyRoomHelpers = {
     ensureActiveRoom,
     postRoomControl,

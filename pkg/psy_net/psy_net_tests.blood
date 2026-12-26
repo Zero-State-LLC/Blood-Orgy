@@ -687,3 +687,97 @@ test "read_http_request_buffered parses pipelined requests from a reusable buffe
         assert !req2.wants_keep_alive()
     }
 }
+
+test "visual_grounder lazy invariant, json decode clamping, and evidence redaction" {
+    let g = InMemoryVisualGrounder.new()
+    assert g.call_count == 0
+
+    // All steps have direct coordinates -> zero grounder calls
+    let direct_step = psy_domain.BurstStep {
+        step_id: "s1",
+        verb: "click",
+        referent: "btn",
+        action: "click",
+        at_x: .Some(10.0),
+        at_y: .Some(20.0),
+    }
+    let direct_wave: [psy_domain.BurstStep; 1] = [direct_step]
+    let direct_res = batch_locate_independent(direct_wave, mut g)
+    assert direct_res.is_empty()
+    assert g.call_count == 0
+
+    // Two ungrounded steps batched into ONE locate_boxes call
+    g.script_box("Save", GroundBox {
+        id: "a",
+        found: 0.95,
+        conf: 0.90,
+        rect: .Some(psy_types.RegionBounds { x: 0.1, y: 0.2, width: 0.3, height: 0.1 }),
+    })
+    let w1 = psy_domain.BurstStep { step_id: "a", verb: "click", referent: "Save", action: "click" }
+    let w2 = psy_domain.BurstStep { step_id: "b", verb: "click", referent: "Missing", action: "click" }
+    let batch: [psy_domain.BurstStep; 2] = [w1, w2]
+    let boxes = batch_locate_independent(batch, mut g)
+    assert boxes.len() == 2
+    assert g.locate_calls == 1
+    assert boxes[0].rect is .Some(_)
+    assert boxes[1].rect is .None
+
+    // found < 0.5 MUST force rect = None even if JSON supplies a rect
+    let raw_boxes = "{\"boxes\":[{\"id\":\"x\",\"found\":0.4,\"conf\":0.9,\"rect\":[0.1,0.2,0.3,0.4]},{\"id\":\"y\",\"found\":1.5,\"conf\":-0.2,\"rect\":[0.8,0.8,0.5,0.5]}]}"
+    let decoded = decode_locate_boxes_json(raw_boxes)?
+    assert decoded.len() == 2
+    assert decoded[0].found == 0.4 && decoded[0].rect is .None
+    assert decoded[1].found == 1.0 && decoded[1].conf == 0.0
+    assert decoded[1].rect is .Some(r) && (r.width - 0.2).abs() < 1e-6
+
+    // Evidence redaction + prob clamp
+    let v = decode_verify_visual_json("{\"pass\":true,\"prob\":1.4,\"evidence\":\"token=Bearer sk-secret123456789\"}", "C_semantic", 12.0)?
+    assert v.pass && v.prob == 1.0
+    assert !v.evidence.contains("sk-secret123456789")
+}
+
+test "visual_grounder 3-stage ladder, llama payload, actor patch, dag waves, and relay redaction" {
+    let g = InMemoryVisualGrounder.new()
+    g.script_verify("order placed", VerifyResult { pass: true, prob: 0.92, evidence: "ok", stage: "C_semantic" })
+
+    // Stage A short-circuits with 0 model calls
+    let r_a = verify_expect_in_memory(.Some(false), .None, .None, .None, "order placed", 0.985, mut g)
+    assert !r_a.pass && r_a.stage == "A_structural" && g.verify_calls == 0
+
+    // Stage B short-circuits unchanged ROI with 0 model calls
+    let img_same = psy_vision.RgbImage.filled(16, 16, 80, 80, 80)
+    let roi = psy_types.RegionBounds { x: 0.0, y: 0.0, width: 16.0, height: 16.0 }
+    let r_b = verify_expect_in_memory(.None, .Some(img_same.clone_img()), .Some(img_same.clone_img()), .Some(roi), "order placed", 0.985, mut g)
+    assert !r_b.pass && r_b.stage == "B_perceptual" && g.verify_calls == 0
+
+    // Stage C invokes grounder when A/B inconclusive
+    let r_c = verify_expect_in_memory(.None, .None, .None, .None, "order placed", 0.985, mut g)
+    assert r_c.pass && r_c.stage == "C_semantic" && g.verify_calls == 1
+
+    // LlamaCpp payload enforces cache_prompt:true and PNG data URI
+    let lg = LlamaCppGrammarGrounder.new("http://127.0.0.1:8080", psy_domain.SecurityPolicy.default(), .None, 3000, "jedi-3b")
+    let q: [GroundQuery; 1] = [GroundQuery { id: "q1", query: "Submit" }]
+    let payload = lg.build_locate_boxes_payload(q, img_same)
+    assert payload.contains("\"cache_prompt\":true")
+    assert payload.contains("data:image/png;base64,")
+
+    // ONNX GUI-Actor patch decode
+    let hit_patch = OnnxGuiActorGrounder.decode_actor_patch("p1", 4, 8, 32, 32, 0.9, 0.85)
+    assert hit_patch.rect is .Some(pr) && (pr.x - (4.0 / 32.0)).abs() < 1e-6
+    let miss_patch = OnnxGuiActorGrounder.decode_actor_patch("p2", 4, 8, 32, 32, 0.3, 0.85)
+    assert miss_patch.rect is .None
+
+    // DAG wave planning + Relay Bridge redaction
+    let s1 = psy_domain.BurstStep { step_id: "read_total", verb: "read", referent: "total", action: "read" }
+    let s2 = psy_domain.BurstStep { step_id: "enter_total", verb: "type", referent: "{{total}}", action: "type" }
+    let steps: [psy_domain.BurstStep; 2] = [s1, s2]
+    let deps: Map<str, Vec<str>> = Map.new()
+    deps.insert("enter_total", ["read_total"])
+    let plan = plan_reflex_waves(steps, deps)?
+    assert plan.waves.len() == 2
+
+    let rf = forward_relay_value("lane_a", "lane_b", "api_key", "super-secret-value-999", "")
+    assert rf.redacted
+    assert !rf.value.contains("super-secret-value-999")
+    assert rf.taint == psy_domain.TAINT_UNTRUSTED_VISUAL
+}

@@ -7,6 +7,7 @@ pub enum TrustLevel {
     TrustedLocal,
     InternalApp,
     UntrustedWeb,
+    UntrustedVisual,
     ExternalMsg,
 }
 
@@ -65,16 +66,18 @@ pub fn trust_level_tag(level: TrustLevel) -> str {
         .TrustedLocal => "trusted_local",
         .InternalApp => "internal_app",
         .UntrustedWeb => "untrusted_web",
+        .UntrustedVisual => "untrusted_visual",
         .ExternalMsg => "external_msg",
     }
 }
 
-/// Monotonic numeric trust rank: `TrustedLocal (3) > InternalApp (2) > UntrustedWeb (1) > ExternalMsg (0)`.
+/// Monotonic numeric trust rank: `TrustedLocal (3) > InternalApp (2) > UntrustedWeb/UntrustedVisual (1) > ExternalMsg (0)`.
 pub fn trust_rank(level: TrustLevel) -> u8 {
     match level {
         .TrustedLocal => 3u8,
         .InternalApp => 2u8,
         .UntrustedWeb => 1u8,
+        .UntrustedVisual => 1u8,
         .ExternalMsg => 0u8,
     }
 }
@@ -545,4 +548,59 @@ pub fn verify_receipt_chain(chain: ReceiptChain) -> Result<u64, str> {
         }
     }
     .Ok(n)
+}
+
+/// Provenance-tagged value returned from visual extraction (`TAINT_UNTRUSTED_VISUAL`).
+@derive(std.Json)
+pub struct TaintedVisualValue {
+    pub value: str,
+    pub origin: str,
+    pub taint_label: str,
+    pub trust_tag: str,
+}
+
+/// Tag a string extracted via visual OCR / span inspection as `TAINT_UNTRUSTED_VISUAL`.
+pub fn tag_visual_taint(value: str, origin: str) -> TaintedVisualValue {
+    TaintedVisualValue {
+        value: value.clone(),
+        origin: origin.trim(),
+        taint_label: TAINT_UNTRUSTED_VISUAL,
+        trust_tag: trust_level_tag(.UntrustedVisual),
+    }
+}
+
+priv fn tf_is_visual_restricted_sink(sink: str) -> bool {
+    let s = ascii_lower(sink.trim())
+    s == "desktop.key" || s == "key" || s == "url" || s == "navigate"
+        || s == "script" || s == "script_path" || is_privileged_sink(s)
+}
+
+/// Check whether a value with trust `level` may flow into `target_sink`.
+/// In `--mode governed`, tainted visual/web/external values are blocked from
+/// `desktop.key`, URLs, `script` paths, and destructive/privileged sinks unless `approved`.
+pub fn check_visual_taint_flow(
+    target_sink: str,
+    level: TrustLevel,
+    governed_mode: bool,
+    approved: bool,
+) -> FirewallDecision {
+    let sink = ascii_lower(target_sink.trim())
+    let restricted = tf_is_visual_restricted_sink(sink)
+    let tainted = trust_rank(level) <= trust_rank(.UntrustedWeb)
+    if governed_mode && restricted && tainted && !approved {
+        return FirewallDecision {
+            allowed: false,
+            reason: "untrusted_visual_sink_blocked:$sink",
+            taint_violation: true,
+            trigger_pawl_catch: true,
+            required_clearance: "NET",
+        }
+    }
+    FirewallDecision {
+        allowed: true,
+        reason: if approved && tainted && restricted { "approved_override" } else { "allowed" },
+        taint_violation: false,
+        trigger_pawl_catch: false,
+        required_clearance: if restricted { "NET" } else { "PAGE" },
+    }
 }

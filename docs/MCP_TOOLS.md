@@ -1,9 +1,9 @@
-# MCP Tools, Resources & Prompts (v9.2.3)
+# MCP Tools, Resources & Prompts (v9.2.4)
 
-Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) **v9.2.3**, generated from the single-source registry `pkg/psy_mcp/catalog.blood`:
+Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) **v9.2.4**, generated from the single-source protected registry `pkg/psy_mcp/catalog.blood`:
 
 - **75 annotated tools** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
-- **5 profiles:** `core` (**15**), `browser` (**35**), `qa` (**47**), `cua` (**12**, lean 2027 CUA set), `full` (**75**)
+- **4 pinned profiles + 2 lean projections:** `core` (**15**), `browser` (**35**), `qa` (**47**), `full` (**75**); `cua` (**12**) and `reflex` (**5**, via `McpServerConfig.reflex_profile` in `pkg/psy_mcp/mcp.blood`, keeping `catalog.blood` untouched)
 - **14 live resources** (`psycursis://*`)
 - **5 workflow prompts**
 - **Protocol versions:** `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`
@@ -85,5 +85,11 @@ All new capabilities attach additively without modifying `pkg/psy_mcp/catalog.bl
 - **`policy_set`:** Additive `capability_manifest`, `taint_enforcement` (scopes taint checks only — denied origins, allowlists, and rate/fanout limits stay enforced).
 - **`cursor_batch` / `window_state` / `cdp_snapshot` / `swarm_fork` / `swarm_step` / `swarm_command` / `coop_set_human_bubble`:** Additive `mode="tx"`, `on_fail`, `spatial=true`, `vision="foveated"`, `seat_id` + `fork_seats=true`, `cascade_mode`, and `human_id` / `room_id` / `display_name`.
 - **Bearer-only HTTP routes (`pkg/psy_mcp/http_server.blood`, `?token=` → `401`):** `GET/POST /rooms`, `POST /rooms/<id>/{presence,thread,takeover,approve}` (`404` on unknown rooms, registered-role anti-spoofing, 5s default takeover TTL), `GET /control/receipts`, `GET/POST /control/colleagues`, `GET/POST /control/seats`, and `--guest-agent` (`GET /guest/delta`, `POST /guest/act`).
+
+## ADR-0007 Sovereign Visual Reflex Additions (`feat/adr-0007-sovereign-reflex`, Still 75 Tools)
+
+- **Lean `--tool-profile reflex` (5 tools):** `window_state`, `cursor_batch`, `swarm_command`, `policy_set`, `trace_control` (gated via `McpServerConfig.reflex_profile` / `cfg_allows_tool` without modifying protected `pkg/psy_mcp/catalog.blood`).
+- **CLI Flags & Subcommands:** `--mode fast|governed`, `--grounder auto|llamacpp|onnx_gui_actor|jev`, `psycursis do run|eval|goal|conformance`, and `psycursis reflex-bench`.
+- **Atlas:** See [`docs/ATLAS.md`](./ATLAS.md) for the capability-isolated 9-package DAG and cross-repo parity matrix.
 
 Exact parameter schemas for all 75 tools live in `pkg/psy_mcp/catalog.blood` and are emitted directly by `tools/list`.

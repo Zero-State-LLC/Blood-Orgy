@@ -731,3 +731,117 @@ test "nystrom_diag0_embed produces finite symmetric normalized embeddings" {
     assert (g01 - g02).abs() < 1e-4
     assert g01 > g03
 }
+
+test "reflex_vision tile_dhash_grid ignore mask and loop_ring_check" {
+    let img = RgbImage.filled(64, 64, 40, 40, 40)
+    // Add horizontal gradient so dHash is non-trivial
+    for y in 0..64 {
+        for x in 0..64 {
+            let v = ((x * 4) % 256).to_u8()
+            img.set_pixel(x, y, v, v, v)
+        }
+    }
+    let ign: [psy_types.RegionBounds; 1] = [psy_types.RegionBounds { x: 0.0, y: 0.0, width: 8.0, height: 8.0 }]
+    let res = tile_dhash_grid(img, ign)
+    assert res.0.len() == 64
+    // Top-left 8x8 tile (bit 0) is 100% covered
+    assert (res.1 & 1u64) == 1u64
+    // Bottom-right tile (bit 63) is uncovered
+    assert ((res.1 >> 63) & 1u64) == 0u64
+
+    let entry = LoopEntry {
+        pre_dhash: res.0.clone(),
+        post_dhash: res.0.clone(),
+        step_hash: fnv1a_step_hash("click:next"),
+        qbox: quantise_box_16(10.0, 20.0, 40.0, 30.0),
+    }
+    let entries: [LoopEntry; 1] = [entry]
+    let hit = loop_ring_check(entries, LoopEntry {
+        pre_dhash: res.0.clone(),
+        post_dhash: res.0.clone(),
+        step_hash: fnv1a_step_hash("click:next"),
+        qbox: quantise_box_16(12.0, 24.0, 42.0, 31.0),
+    }, res.1, 2)
+    assert hit == .Some(0)
+
+    // All tiles masked -> must return None (require >= 1 unmasked tile)
+    let all_masked = loop_ring_check(entries, LoopEntry {
+        pre_dhash: res.0.clone(),
+        post_dhash: res.0.clone(),
+        step_hash: fnv1a_step_hash("click:next"),
+        qbox: quantise_box_16(12.0, 24.0, 42.0, 31.0),
+    }, 0xFFFFFFFFFFFFFFFFu64, 2)
+    assert all_masked is .None
+}
+
+test "reflex_vision optical_noise_mask detects blinking tile and suppresses global shift" {
+    let f0 = RgbImage.filled(64, 64, 20, 20, 20)
+    let f1 = RgbImage.filled(64, 64, 20, 20, 20)
+    let f2 = RgbImage.filled(64, 64, 20, 20, 20)
+    // Blink only tile (0,0) = pixels [0..8, 0..8] in f1
+    for y in 0..8 {
+        for x in 0..8 {
+            f1.set_pixel(x, y, 220, 220, 220)
+        }
+    }
+    let frames_ok: [RgbImage; 3] = [f0, f1, f2]
+    let masks = optical_noise_mask(frames_ok, 0.6, 0.25)
+    assert masks.len() == 1
+    assert masks[0].x == 0.0 && masks[0].y == 0.0
+
+    // Fewer than 3 frames -> empty
+    let short_frames: [RgbImage; 2] = [RgbImage.filled(64, 64, 0, 0, 0), RgbImage.filled(64, 64, 255, 255, 255)]
+    assert optical_noise_mask(short_frames, 0.6, 0.25).is_empty()
+
+    // Global scene shift (> 25%) -> suppressed (empty)
+    let g0 = RgbImage.filled(64, 64, 10, 10, 10)
+    let g1 = RgbImage.filled(64, 64, 200, 200, 200)
+    let g2 = RgbImage.filled(64, 64, 10, 10, 10)
+    let frames_shift: [RgbImage; 3] = [g0, g1, g2]
+    assert optical_noise_mask(frames_shift, 0.6, 0.25).is_empty()
+}
+
+test "reflex_vision roi_verify_stage1 and adaptive_path_sample" {
+    let a = RgbImage.filled(32, 32, 100, 100, 100)
+    let b = RgbImage.clone_img(a)
+    let roi = psy_types.RegionBounds { x: 4.0, y: 4.0, width: 16.0, height: 16.0 }
+    let same_opt = roi_verify_stage1(a, b, roi)
+    let .Some(same) = same_opt else { assert false; return }
+    assert same.ssim > 0.999
+    assert same.mad < 0.001
+    assert same.edge_delta < 0.001
+
+    // Draw a crisp glyph bar inside ROI
+    for y in 8..16 {
+        b.set_pixel(10, y, 255, 255, 255)
+        b.set_pixel(11, y, 255, 255, 255)
+    }
+    let chg_opt = roi_verify_stage1(a, b, roi)
+    let .Some(chg) = chg_opt else { assert false; return }
+    assert chg.mad > 0.0
+    assert chg.edge_delta > 0.0
+
+    let pts: [psy_types.Point2D; 3] = [
+        psy_types.Point2D { x: 0.0, y: 0.0 },
+        psy_types.Point2D { x: 100.0, y: 0.0 },
+        psy_types.Point2D { x: 100.0, y: 100.0 },
+    ]
+    let bubbles: [(f64, f64, f64); 1] = [(50.0, 0.0, 12.0)]
+    let samples = adaptive_path_sample(pts, 120.0, 0u8, bubbles)
+    assert samples.len() >= 4
+    assert (samples[0].dt_ms - (1000.0 / 120.0)).abs() < 1e-6
+    assert samples[0].x == 0.0 && samples[0].y == 0.0
+    let last = samples[samples.len() - 1]
+    assert last.x == 100.0 && last.y == 100.0
+    // Interior samples must clear bubble keep-out radius
+    for i in 1..(samples.len() - 1) {
+        let dx = samples[i].x - 50.0
+        let dy = samples[i].y - 0.0
+        assert (dx * dx + dy * dy).sqrt() >= 12.0
+    }
+    // Clamp refresh_hz to [30, 240]
+    let low_hz = adaptive_path_sample(pts, 10.0, 2u8, [])
+    assert (low_hz[0].dt_ms - (1000.0 / 30.0)).abs() < 1e-6
+    let high_hz = adaptive_path_sample(pts, 500.0, 1u8, [])
+    assert (high_hz[0].dt_ms - (1000.0 / 240.0)).abs() < 1e-6
+}

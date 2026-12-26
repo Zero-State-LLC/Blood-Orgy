@@ -2,6 +2,13 @@
 
 All notable changes to `Psycursis-blood` are documented in this file.
 
+## Unreleased (ADR-0007 / Spec 07) — Sovereign Visual Reflex Engine & Universal Capture
+
+### Added
+- **Pure `caps: []` Reflex kernels & cartridges:** Added `FrameToken`, `InputGuard`, `PerceptualLoopRing`, `OpticalFlowNoiseMasker`, `ConformalSettleOracle`, VSync-adaptive `AdaptivePathEvent` with Kerr Yield-Field deflection, hermetic fuel-metered `StarlarkVm`, and minimal zero-dependency `WASM` MVP cartridge VM while preserving `caps: []` on `psy_types`, `psy_vision`, and `psy_domain`.
+- **Lean `reflex` profile, CLI & Swarmsight `/watch` Reflex Observatory:** Added `--tool-profile reflex` (5-tool projection leaving `75` MCP tools and the `4` pinned profiles unchanged), `--mode fast | governed`, `--grounder auto|llamacpp|onnx_gui_actor|jev`, `psycursis do run|eval|goal|conformance`, native `reflex-bench`, and `Aperture`-gated `AG-UI 1.0` `CUSTOM` (`reflex.*`) observatory overlay (`0` unsafe DOM sinks, `0` forbidden labels).
+- **Verified native Blood `0.0.23` `-O3` release binary & benchmarks:** `/tmp/psycursis-release` measures **`3,998,704 bytes`** (`3.813 MiB`, budget `< 5,242,880 bytes` / `5 MiB`, headroom **`1,244,176 bytes`**); `dhash_grid_320x180_us` **`12 µs`**, `loop_ring_check_us` **`1 µs`**, `optical_noise_mask_us` **`190 µs`**, `roi_verify_stage1_us` **`75 µs`**, `starlark_warm_s0_us` **`46 µs`** (`0.046 ms`), `wasm_add_loop_us` **`8 µs`**, `multi_cursor_dag_1_4_16_64_us` **`[12, 2, 7, 16] µs`**. Full Python+Rust comparison in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
+
 ## [Unreleased] — Zero-Docker Seat Fabric & Userspace A/V Parity
 
 ### Added

@@ -10,7 +10,7 @@ Rules and commands for AI agents working in `Psycursis-blood`. `VERSION` is the 
 4. **Zero unsafe DOM sinks, Swarmsight `/watch`, & Bearer-only auth:** Keep `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(`, and `new Function` at `0` in `assets/overlay/*.js`, `assets/decks/*`, `WEBMCP_BOOTSTRAP_JS`, and `render_watch_html()` (dual-polarity **Swarmsight**, zero `"Mission Control"` or `"Blood"` in rendered UI HTML/JS/CSS, zero external CDNs). Never accept auth tokens in URL query strings.
 5. **Clean stdio framing & strict CLI:** Only NDJSON JSON-RPC 2.0 goes to stdout in stdio mode; diagnostics go to stderr. Unknown CLI flags must exit `2` rather than swallowing subsequent flags.
 6. **Single version source:** Keep `VERSION`, every `package.blood`, and `psy_types.VERSION` synchronized with `VERSION`.
-7. **Linear resource hygiene:** `CdpSession`, `WsClient`, `Coordinator`, `ParcelSeal`, and `MitosisShard` are `linear struct`s — always consume/close explicitly on exit/overwrite.
+7. **Linear resource hygiene:** `CdpSession`, `WsClient`, `Coordinator`, `ParcelSeal`, `MitosisShard`, `CartridgeRuntime`, `WaylandSurfaceSession`, `PipeWireCaptureStream`, `EisInputSession`, and `WgcCaptureSession` are `linear struct`s — always consume/close explicitly on exit/overwrite.
 8. **Security caveat:** Blood's `std.crypto` is pre-alpha/unaudited per upstream docs; keep that caveat documented whenever referencing `AuthProfileStore`.
 
 ## Verification Commands
@@ -39,6 +39,7 @@ sh scripts/gates/g10_pawl_blood.sh
 ## Context Pointers
 
 - **Domain vocabulary (read when naming or reviewing concepts):** [`GLOSSARY.md`](./GLOSSARY.md)
+- **Architecture, capability DAG & parity atlas:** [`docs/ATLAS.md`](./docs/ATLAS.md)
 - **Engineering standards & tight feedback loop:** [`CODING_STANDARDS.md`](./CODING_STANDARDS.md)
 - **Architectural decisions:** [`docs/adr/`](./docs/adr/)
 - **Feature specifications:** [`docs/specs/`](./docs/specs/)

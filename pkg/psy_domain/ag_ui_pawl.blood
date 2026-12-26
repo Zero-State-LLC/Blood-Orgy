@@ -299,3 +299,102 @@ pub fn normalize_pawl_report(
         rules,
     }
 }
+
+priv fn ag_custom_reflex(name: str, payload_json: str, ts_ms: i64) -> AgUiEvent {
+    AgUiEvent {
+        event_type: "CUSTOM",
+        name: name.clone(),
+        timestamp_ms: ts_ms,
+        payload_json: redact_sensitive_text(payload_json),
+    }
+}
+
+/// AG-UI 1.0 `CUSTOM` event for `reflex.grounding`.
+pub fn ag_ui_reflex_grounding(
+    cursor_id: str,
+    query: str,
+    rect: psy_types.RegionBounds,
+    tier: str,
+    presence: f64,
+    conf: f64,
+    conformal_alpha: f64,
+    latency_ms: f64,
+    ts_ms: i64,
+) -> AgUiEvent {
+    let ec = escape_json_str(redact_sensitive_text(cursor_id))
+    let eq = escape_json_str(redact_sensitive_text(query))
+    let et = escape_json_str(tier)
+    ag_custom_reflex(
+        "reflex.grounding",
+        "{\"cursor_id\":\"$ec\",\"query\":\"$eq\",\"box\":[${rect.x},${rect.y},${rect.width},${rect.height}],\"tier\":\"$et\",\"presence\":$presence,\"conf\":$conf,\"conformal_alpha\":$conformal_alpha,\"latency_ms\":$latency_ms}",
+        ts_ms,
+    )
+}
+
+/// AG-UI 1.0 `CUSTOM` event for `reflex.noise_mask`.
+pub fn ag_ui_reflex_noise_mask(window_id: str, masks: [psy_types.RegionBounds], ts_ms: i64) -> AgUiEvent {
+    let ew = escape_json_str(redact_sensitive_text(window_id))
+    let parts: Vec<str> = []
+    for i in 0..masks.len() {
+        let m = masks[i]
+        parts.push("[${m.x},${m.y},${m.width},${m.height}]")
+    }
+    ag_custom_reflex(
+        "reflex.noise_mask",
+        "{\"window_id\":\"$ew\",\"masks\":[${std.text.join(parts, ",")}],\"auto_masked\":true}",
+        ts_ms,
+    )
+}
+
+/// AG-UI 1.0 `CUSTOM` event for `reflex.sovereignty`.
+pub fn ag_ui_reflex_sovereignty(s0_hits: u64, s1_hits: u64, s2_hits: u64, window_s: f64, ts_ms: i64) -> AgUiEvent {
+    let ratio = local_sovereignty_ratio(s0_hits, s1_hits, s2_hits)
+    ag_custom_reflex(
+        "reflex.sovereignty",
+        "{\"s0_hits\":$s0_hits,\"s1_hits\":$s1_hits,\"s2_hits\":$s2_hits,\"local_sovereignty_ratio\":$ratio,\"window_s\":$window_s}",
+        ts_ms,
+    )
+}
+
+/// AG-UI 1.0 `CUSTOM` event for `reflex.cartridge_trace`.
+pub fn ag_ui_reflex_cartridge_trace(
+    cartridge_id: str,
+    kind: str,
+    fuel_used: u64,
+    fuel_limit: u64,
+    step: str,
+    receipt_sha256: str,
+    ts_ms: i64,
+) -> AgUiEvent {
+    let eid = escape_json_str(redact_sensitive_text(cartridge_id))
+    let ek = escape_json_str(kind)
+    let es = escape_json_str(redact_sensitive_text(step))
+    let er = escape_json_str(receipt_sha256)
+    ag_custom_reflex(
+        "reflex.cartridge_trace",
+        "{\"cartridge_id\":\"$eid\",\"kind\":\"$ek\",\"fuel_used\":$fuel_used,\"fuel_limit\":$fuel_limit,\"step\":\"$es\",\"receipt_sha256\":\"$er\"}",
+        ts_ms,
+    )
+}
+
+/// AG-UI 1.0 `CUSTOM` event for `reflex.distilled`.
+pub fn ag_ui_reflex_distilled(
+    cartridge_id: str,
+    from_runs: u64,
+    params: [str],
+    ssim_drift_threshold: f64,
+    sha256: str,
+    ts_ms: i64,
+) -> AgUiEvent {
+    let eid = escape_json_str(redact_sensitive_text(cartridge_id))
+    let esha = escape_json_str(sha256)
+    let pparts: Vec<str> = []
+    for i in 0..params.len() {
+        pparts.push("\"${escape_json_str(params[i])}\"")
+    }
+    ag_custom_reflex(
+        "reflex.distilled",
+        "{\"cartridge_id\":\"$eid\",\"from_runs\":$from_runs,\"params\":[${std.text.join(pparts, ",")}],\"ssim_drift_threshold\":$ssim_drift_threshold,\"sha256\":\"$esha\"}",
+        ts_ms,
+    )
+}

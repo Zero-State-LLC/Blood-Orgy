@@ -1,0 +1,649 @@
+namespace psy_net
+
+/// Typed visual grounding query emitted for one step or one parallel cursor lane.
+@derive(std.Json)
+pub struct GroundQuery {
+    pub id: str,
+    pub query: str,
+    pub role_hint: str = "",
+    pub cursor_id: str = "default",
+}
+
+/// Normalized `[0, 1]` visual grounding result.
+/// Invariant: `rect` is always `.None` whenever `found < 0.5`.
+@derive(std.Json)
+pub struct GroundBox {
+    pub id: str,
+    pub found: f64,
+    pub conf: f64,
+    pub rect: Option<psy_types.RegionBounds> = .None,
+    pub tier: str = "S1",
+    pub latency_ms: f64 = 0.0,
+}
+
+/// Result from the 3-stage `expect` verification ladder.
+@derive(std.Json)
+pub struct VerifyResult {
+    pub pass: bool,
+    pub prob: f64,
+    pub evidence: str,
+    pub stage: str,
+    pub latency_ms: f64 = 0.0,
+}
+
+/// Untrusted visual span extracted from screen regions (`TAINT_UNTRUSTED_VISUAL`).
+@derive(std.Json)
+pub struct SpanMatch {
+    pub label: str,
+    pub text: str,
+    pub conf: f64,
+    pub taint: str = "untrusted_visual",
+}
+
+/// GBNF grammar constraining `LocateBoxes` responses to normalized JSON boxes.
+pub const GBNF_LOCATE_BOXES: str = "root ::= \"{\\\"boxes\\\":[\" box (\",\" box)* \"]}\" | \"{\\\"boxes\\\":[]}\"\nbox ::= \"{\\\"id\\\":\" string \",\\\"found\\\":\" number \",\\\"conf\\\":\" number \",\\\"rect\\\":\" (rect | \"null\") \"}\"\nrect ::= \"[\" number \",\" number \",\" number \",\" number \"]\""
+
+/// GBNF grammar constraining `VerifyVisual` responses.
+pub const GBNF_VERIFY_VISUAL: str = "root ::= \"{\\\"pass\\\":\" bool \",\\\"prob\\\":\" number \",\\\"evidence\\\":\" string \"}\""
+
+priv fn vg_clamp01(v: f64) -> f64 {
+    if !std.f64.is_finite(v) {
+        0.0
+    } else {
+        v.clamp(0.0, 1.0)
+    }
+}
+
+/// Cap a frame at `1920x1080` preserving aspect ratio, encode lossless PNG, and base64-encode it.
+pub fn encode_frame_png_base64(frame: psy_vision.RgbImage) -> str {
+    let capped = psy_vision.cap_rgb_image(frame, 1920, 1080)
+    let png = psy_vision.encode_rgb_png(capped)
+    std.enc.base64_str(png.view_of(), .Standard)
+}
+
+priv fn vg_decode_rect(cur_in: std.json.Cursor) -> Option<psy_types.RegionBounds> {
+    let cur = cur_in
+    let k = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if k != .Array {
+        return .None
+    }
+    let vals: Vec<f64> = []
+    while vals.len() < 4 {
+        let next = cur.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(el) = next else { break }
+        let v = el.as_f64() catch { std.json.Bad { .. } => return .None }
+        vals.push(vg_clamp01(v))
+    }
+    if vals.len() != 4 {
+        return .None
+    }
+    let x = vals[0]
+    let y = vals[1]
+    let w = vals[2]
+    let h = vals[3]
+    if x + w > 1.0 {
+        w = 1.0 - x
+    }
+    if y + h > 1.0 {
+        h = 1.0 - y
+    }
+    .Some(psy_types.RegionBounds { x, y, width: w, height: h })
+}
+
+/// Decode a grammar-constrained `LocateBoxes` JSON payload.
+/// Clamps `found`, `conf`, and `[x,y,w,h]` to `[0.0, 1.0]`, forcing `rect = .None` when `found < 0.5`.
+pub fn decode_locate_boxes_json(json_str: str) -> Vec<GroundBox> fails { psy_types.PsyError } {
+    let bytes = std.bytes.of_str(json_str)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let boxes_opt = cur.opt_field("boxes") catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("invalid LocateBoxes JSON")
+    }
+    let .Some(bc) = boxes_opt else {
+        fail psy_types.PsyError.malformed("LocateBoxes JSON missing 'boxes' array")
+    }
+    let bk = bc.kind() catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("LocateBoxes 'boxes' is not an array")
+    }
+    if bk != .Array {
+        fail psy_types.PsyError.malformed("LocateBoxes 'boxes' must be an array")
+    }
+    let out: Vec<GroundBox> = []
+    while true {
+        let next = bc.next_elem() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("malformed entry in LocateBoxes")
+        }
+        let .Some(el) = next else { break }
+        let id = match el.opt_field("id") catch { std.json.Bad { .. } => .None } {
+            .Some(ic) => ic.as_str() catch {
+                std.json.Bad { .. } => fail psy_types.PsyError.malformed("LocateBoxes 'id' must be a string")
+            },
+            .None => "",
+        }
+        let found = vg_clamp01(el.f64_or("found", 0.0) catch { std.json.Bad { .. } => 0.0 })
+        let conf = vg_clamp01(el.f64_or("conf", 0.0) catch { std.json.Bad { .. } => 0.0 })
+        let rect_opt: Option<psy_types.RegionBounds> = if found < 0.5 {
+            .None
+        } else {
+            match el.opt_field("rect") catch { std.json.Bad { .. } => .None } {
+                .Some(rc) => vg_decode_rect(rc),
+                .None => .None,
+            }
+        }
+        out.push(GroundBox {
+            id,
+            found,
+            conf,
+            rect: rect_opt,
+            tier: "S1",
+            latency_ms: 0.0,
+        })
+    }
+    out
+}
+
+/// Decode a grammar-constrained `VerifyVisual` JSON payload.
+/// Clamps `prob` to `[0.0, 1.0]` and redacts secrets in `evidence`.
+pub fn decode_verify_visual_json(json_str: str, stage: str, latency_ms: f64) -> VerifyResult fails { psy_types.PsyError } {
+    let bytes = std.bytes.of_str(json_str)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let _ = cur.kind() catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("invalid VerifyVisual JSON")
+    }
+    let pass = cur.bool_or("pass", false) catch { std.json.Bad { .. } => false }
+    let prob = vg_clamp01(cur.f64_or("prob", 0.0) catch { std.json.Bad { .. } => 0.0 })
+    let raw_ev = match cur.opt_field("evidence") catch { std.json.Bad { .. } => .None } {
+        .Some(ec) => ec.as_str() catch {
+            std.json.Bad { .. } => fail psy_types.PsyError.malformed("VerifyVisual 'evidence' must be a string")
+        },
+        .None => "",
+    }
+    let evidence = psy_domain.redact_sensitive_text(raw_ev)
+    VerifyResult { pass, prob, evidence, stage: stage.clone(), latency_ms }
+}
+
+/// Deterministic scripted grounder for tests and lazy zero-model verification.
+pub struct InMemoryVisualGrounder {
+    pub boxes: Map<str, GroundBox>,
+    pub verifications: Map<str, VerifyResult>,
+    pub spans: Map<str, Vec<SpanMatch>>,
+    pub call_count: u64 = 0,
+    pub locate_calls: u64 = 0,
+    pub verify_calls: u64 = 0,
+    pub span_calls: u64 = 0,
+}
+
+pub fn InMemoryVisualGrounder.new() -> InMemoryVisualGrounder {
+    InMemoryVisualGrounder {
+        boxes: Map.new(),
+        verifications: Map.new(),
+        spans: Map.new(),
+        call_count: 0,
+        locate_calls: 0,
+        verify_calls: 0,
+        span_calls: 0,
+    }
+}
+
+pub fn InMemoryVisualGrounder.script_box(mut g: InMemoryVisualGrounder, query: str, b: GroundBox) {
+    let safe_rect: Option<psy_types.RegionBounds> = if b.found < 0.5 { .None } else { b.rect }
+    g.boxes.insert(query.clone(), GroundBox {
+        id: b.id.clone(),
+        found: vg_clamp01(b.found),
+        conf: vg_clamp01(b.conf),
+        rect: safe_rect,
+        tier: b.tier.clone(),
+        latency_ms: b.latency_ms,
+    })
+}
+
+pub fn InMemoryVisualGrounder.script_verify(mut g: InMemoryVisualGrounder, predicate: str, r: VerifyResult) {
+    g.verifications.insert(predicate.clone(), VerifyResult {
+        pass: r.pass,
+        prob: vg_clamp01(r.prob),
+        evidence: psy_domain.redact_sensitive_text(r.evidence),
+        stage: r.stage.clone(),
+        latency_ms: r.latency_ms,
+    })
+}
+
+pub fn InMemoryVisualGrounder.script_spans(mut g: InMemoryVisualGrounder, key: str, items: Vec<SpanMatch>) {
+    g.spans.insert(key.clone(), items.clone())
+}
+
+/// Batched `LocateBoxes` incrementing `locate_calls` once per batch.
+pub fn InMemoryVisualGrounder.locate_boxes(
+    mut g: InMemoryVisualGrounder,
+    queries: [GroundQuery],
+) -> Vec<GroundBox> {
+    if queries.len() == 0 {
+        return []
+    }
+    g.call_count += 1
+    g.locate_calls += 1
+    let out: Vec<GroundBox> = []
+    for i in 0..queries.len() {
+        let q = queries[i]
+        let found_box = match g.boxes.lookup(q.query) {
+            .Some(b) => GroundBox {
+                id: q.id.clone(),
+                found: b.found,
+                conf: b.conf,
+                rect: if b.found < 0.5 { .None } else { b.rect },
+                tier: b.tier.clone(),
+                latency_ms: b.latency_ms,
+            },
+            .None => GroundBox {
+                id: q.id.clone(),
+                found: 0.0,
+                conf: 0.0,
+                rect: .None,
+                tier: "S1",
+                latency_ms: 0.0,
+            },
+        }
+        out.push(found_box)
+    }
+    out
+}
+
+pub fn InMemoryVisualGrounder.locate_box(mut g: InMemoryVisualGrounder, q: GroundQuery) -> GroundBox {
+    let qs: [GroundQuery; 1] = [q.clone()]
+    let res = g.locate_boxes(qs)
+    res[0].clone()
+}
+
+pub fn InMemoryVisualGrounder.verify_visual(mut g: InMemoryVisualGrounder, predicate: str) -> VerifyResult {
+    g.call_count += 1
+    g.verify_calls += 1
+    match g.verifications.lookup(predicate) {
+        .Some(r) => r,
+        .None => VerifyResult {
+            pass: false,
+            prob: 0.0,
+            evidence: "unscripted predicate",
+            stage: "C_semantic",
+            latency_ms: 0.0,
+        },
+    }
+}
+
+pub fn InMemoryVisualGrounder.extract_spans(mut g: InMemoryVisualGrounder, key: str) -> Vec<SpanMatch> {
+    g.call_count += 1
+    g.span_calls += 1
+    match g.spans.lookup(key) {
+        .Some(items) => {
+            let out: Vec<SpanMatch> = []
+            for i in 0..items.len() {
+                let s = items[i]
+                out.push(SpanMatch {
+                    label: s.label.clone(),
+                    text: psy_domain.redact_sensitive_text(s.text),
+                    conf: vg_clamp01(s.conf),
+                    taint: psy_domain.TAINT_UNTRUSTED_VISUAL,
+                })
+            }
+            out
+        }
+        .None => [],
+    }
+}
+
+/// Zero-Python `llama-server` GBNF-constrained visual grounder with KV prefix caching (`cache_prompt: true`).
+pub struct LlamaCppGrammarGrounder {
+    pub endpoint_url: str,
+    pub policy: psy_domain.SecurityPolicy,
+    pub api_key: Option<str>,
+    pub timeout_ms: u64,
+    pub model_name: str,
+    pub cache_prompt: bool = true,
+}
+
+pub fn LlamaCppGrammarGrounder.new(
+    endpoint_url: str,
+    policy: psy_domain.SecurityPolicy,
+    api_key: Option<str>,
+    timeout_ms: u64,
+    model_name: str,
+) -> LlamaCppGrammarGrounder {
+    LlamaCppGrammarGrounder {
+        endpoint_url: endpoint_url.trim(),
+        policy: policy.clone(),
+        api_key: api_key.clone(),
+        timeout_ms: if timeout_ms == 0 { 5000 } else { timeout_ms },
+        model_name: if model_name.trim().is_empty() { "local-vlm" } else { model_name.trim() },
+        cache_prompt: true,
+    }
+}
+
+pub fn LlamaCppGrammarGrounder.build_locate_boxes_payload(
+    g: LlamaCppGrammarGrounder,
+    queries: [GroundQuery],
+    frame: psy_vision.RgbImage,
+) -> str {
+    let q_parts: Vec<str> = []
+    for i in 0..queries.len() {
+        let q = queries[i]
+        let eid = psy_domain.escape_json_str(q.id)
+        let eq = psy_domain.escape_json_str(q.query)
+        let er = psy_domain.escape_json_str(q.role_hint)
+        q_parts.push("{\"id\":\"$eid\",\"query\":\"$eq\",\"role\":\"$er\"}")
+    }
+    let png_b64 = encode_frame_png_base64(frame)
+    let emodel = psy_domain.escape_json_str(g.model_name)
+    let egram = psy_domain.escape_json_str(GBNF_LOCATE_BOXES)
+    let cp = if g.cache_prompt { "true" } else { "false" }
+    "{\"model\":\"$emodel\",\"cache_prompt\":$cp,\"grammar\":\"$egram\",\"temperature\":0,\"image\":\"data:image/png;base64,$png_b64\",\"queries\":[${std.text.join(q_parts, ",")}]}"
+}
+
+pub fn LlamaCppGrammarGrounder.build_verify_payload(
+    g: LlamaCppGrammarGrounder,
+    predicate: str,
+    frame: psy_vision.RgbImage,
+) -> str {
+    let png_b64 = encode_frame_png_base64(frame)
+    let emodel = psy_domain.escape_json_str(g.model_name)
+    let egram = psy_domain.escape_json_str(GBNF_VERIFY_VISUAL)
+    let epred = psy_domain.escape_json_str(predicate)
+    let cp = if g.cache_prompt { "true" } else { "false" }
+    "{\"model\":\"$emodel\",\"cache_prompt\":$cp,\"grammar\":\"$egram\",\"temperature\":0,\"image\":\"data:image/png;base64,$png_b64\",\"predicate\":\"$epred\"}"
+}
+
+pub fn LlamaCppGrammarGrounder.locate_boxes(
+    g: LlamaCppGrammarGrounder,
+    queries: [GroundQuery],
+    frame: psy_vision.RgbImage,
+) -> Vec<GroundBox> needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    if queries.len() == 0 {
+        return []
+    }
+    let has_key = match g.api_key {
+        .Some(k) => !k.trim().is_empty(),
+        .None => false,
+    }
+    let clean_url = psy_domain.validate_fleet_url(g.endpoint_url, g.policy, has_key)?
+    let payload = g.build_locate_boxes_payload(queries, frame)
+    let resp = http_post_json("${clean_url}/completion", payload, g.api_key, g.timeout_ms)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail psy_types.PsyError.net("llama-server locate_boxes failed with HTTP ${resp.status}")
+    }
+    decode_locate_boxes_json(resp.body_text())?
+}
+
+pub fn LlamaCppGrammarGrounder.verify_visual(
+    g: LlamaCppGrammarGrounder,
+    predicate: str,
+    frame: psy_vision.RgbImage,
+) -> VerifyResult needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let has_key = match g.api_key {
+        .Some(k) => !k.trim().is_empty(),
+        .None => false,
+    }
+    let clean_url = psy_domain.validate_fleet_url(g.endpoint_url, g.policy, has_key)?
+    let payload = g.build_verify_payload(predicate, frame)
+    let resp = http_post_json("${clean_url}/completion", payload, g.api_key, g.timeout_ms)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail psy_types.PsyError.net("llama-server verify_visual failed with HTTP ${resp.status}")
+    }
+    decode_verify_visual_json(resp.body_text(), "C_semantic", 0.0)?
+}
+
+/// SSRF-guarded native ONNX Runtime / TensorRT-LLM `<ACTOR>` patch grounder hook.
+pub struct OnnxGuiActorGrounder {
+    pub endpoint_url: str,
+    pub policy: psy_domain.SecurityPolicy,
+    pub api_key: Option<str>,
+    pub timeout_ms: u64,
+    pub runtime_kind: str = "onnx_runtime",
+    pub patch_grid: u64 = 32,
+}
+
+pub fn OnnxGuiActorGrounder.new(
+    endpoint_url: str,
+    policy: psy_domain.SecurityPolicy,
+    api_key: Option<str>,
+    timeout_ms: u64,
+    runtime_kind: str,
+    patch_grid: u64,
+) -> OnnxGuiActorGrounder {
+    OnnxGuiActorGrounder {
+        endpoint_url: endpoint_url.trim(),
+        policy: policy.clone(),
+        api_key: api_key.clone(),
+        timeout_ms: if timeout_ms == 0 { 5000 } else { timeout_ms },
+        runtime_kind: if runtime_kind.trim().is_empty() { "onnx_runtime" } else { runtime_kind.trim() },
+        patch_grid: if patch_grid == 0 { 32 } else { patch_grid },
+    }
+}
+
+/// Decode a coordinate-free `<ACTOR>` attention patch coordinate into a normalized `[0,1]` box.
+pub fn OnnxGuiActorGrounder.decode_actor_patch(
+    id: str,
+    patch_x: u64,
+    patch_y: u64,
+    grid_w: u64,
+    grid_h: u64,
+    presence: f64,
+    conf: f64,
+) -> GroundBox {
+    let found = vg_clamp01(presence)
+    let c = vg_clamp01(conf)
+    if found < 0.5 || grid_w == 0 || grid_h == 0 {
+        return GroundBox { id: id.clone(), found, conf: c, rect: .None, tier: "S1", latency_ms: 0.0 }
+    }
+    let px = if patch_x < grid_w { patch_x } else { grid_w - 1 }
+    let py = if patch_y < grid_h { patch_y } else { grid_h - 1 }
+    let pw = 1.0 / grid_w.to_f64()
+    let ph = 1.0 / grid_h.to_f64()
+    GroundBox {
+        id: id.clone(),
+        found,
+        conf: c,
+        rect: .Some(psy_types.RegionBounds {
+            x: px.to_f64() * pw,
+            y: py.to_f64() * ph,
+            width: pw,
+            height: ph,
+        }),
+        tier: "S1",
+        latency_ms: 0.0,
+    }
+}
+
+pub fn OnnxGuiActorGrounder.locate_boxes(
+    g: OnnxGuiActorGrounder,
+    queries: [GroundQuery],
+    frame: psy_vision.RgbImage,
+) -> Vec<GroundBox> needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    if queries.len() == 0 {
+        return []
+    }
+    let has_key = match g.api_key {
+        .Some(k) => !k.trim().is_empty(),
+        .None => false,
+    }
+    let clean_url = psy_domain.validate_fleet_url(g.endpoint_url, g.policy, has_key)?
+    let png_b64 = encode_frame_png_base64(frame)
+    let q_parts: Vec<str> = []
+    for i in 0..queries.len() {
+        let q = queries[i]
+        let eid = psy_domain.escape_json_str(q.id)
+        let eq = psy_domain.escape_json_str(q.query)
+        q_parts.push("{\"id\":\"$eid\",\"query\":\"$eq\"}")
+    }
+    let ert = psy_domain.escape_json_str(g.runtime_kind)
+    let body = "{\"runtime\":\"$ert\",\"actor_token\":\"<ACTOR>\",\"patch_grid\":${g.patch_grid},\"image\":\"data:image/png;base64,$png_b64\",\"queries\":[${std.text.join(q_parts, ",")}]}"
+    let resp = http_post_json("${clean_url}/actor/locate", body, g.api_key, g.timeout_ms)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail psy_types.PsyError.net("ONNX GUI-Actor failed with HTTP ${resp.status}")
+    }
+    decode_locate_boxes_json(resp.body_text())?
+}
+
+/// Adapter wrapping existing `JevClient` behind the typed `VisualGrounder` boundary.
+pub struct JevTriageGrounder {
+    pub client: JevClient,
+    pub policy: psy_domain.SecurityPolicy,
+}
+
+pub fn JevTriageGrounder.new(client: JevClient, policy: psy_domain.SecurityPolicy) -> JevTriageGrounder {
+    JevTriageGrounder { client: client.clone(), policy: policy.clone() }
+}
+
+pub fn JevTriageGrounder.verify_visual(
+    g: JevTriageGrounder,
+    predicate: str,
+) -> VerifyResult needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let has_key = match g.client.api_key {
+        .Some(k) => !k.trim().is_empty(),
+        .None => false,
+    }
+    let _ = psy_domain.validate_fleet_url(g.client.endpoint_url, g.policy, has_key)?
+    let epred = psy_domain.escape_json_str(predicate)
+    let req = "{\"task\":\"verify_visual\",\"predicate\":\"$epred\"}"
+    let raw = g.client.decide(req)?
+    decode_verify_visual_json(raw, "C_jev_triage", 0.0)?
+}
+
+/// Stages A (structural delta / `NoEffect`) and B (native `roi_verify_stage1`).
+/// Returns `.None` when semantic Stage C (`VerifyVisual`) is required.
+pub fn verify_expect_stage12(
+    structural_changed: Option<bool>,
+    prev: Option<psy_vision.RgbImage>,
+    curr: Option<psy_vision.RgbImage>,
+    roi: Option<psy_types.RegionBounds>,
+    ssim_change_threshold: f64,
+) -> Option<VerifyResult> {
+    if structural_changed is .Some(false) {
+        return .Some(VerifyResult {
+            pass: false,
+            prob: 0.99,
+            evidence: "stage_a: no structural delta",
+            stage: "A_structural",
+            latency_ms: 0.2,
+        })
+    }
+    if prev is .Some(pa) {
+        if curr is .Some(pb) {
+            if roi is .Some(r) {
+                if psy_vision.roi_verify_stage1(pa, pb, r) is .Some(m) {
+                    if m.ssim >= 0.9995 && m.mad < 0.2 && m.edge_delta < 0.001 {
+                        return .Some(VerifyResult {
+                            pass: false,
+                            prob: 0.98,
+                            evidence: "stage_b: roi unchanged (ssim>=0.9995)",
+                            stage: "B_perceptual",
+                            latency_ms: 1.0,
+                        })
+                    }
+                    if m.ssim <= ssim_change_threshold && (m.mad >= 4.0 || m.edge_delta >= 0.02) {
+                        return .Some(VerifyResult {
+                            pass: true,
+                            prob: (1.0 - m.ssim).clamp(0.5, 0.99),
+                            evidence: "stage_b: roi perceptual delta detected",
+                            stage: "B_perceptual",
+                            latency_ms: 1.2,
+                        })
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Full 3-stage `expect` verification ladder using `InMemoryVisualGrounder` for Stage C.
+pub fn verify_expect_in_memory(
+    structural_changed: Option<bool>,
+    prev: Option<psy_vision.RgbImage>,
+    curr: Option<psy_vision.RgbImage>,
+    roi: Option<psy_types.RegionBounds>,
+    predicate: str,
+    ssim_change_threshold: f64,
+    mut grounder: InMemoryVisualGrounder,
+) -> VerifyResult {
+    if verify_expect_stage12(structural_changed, prev, curr, roi, ssim_change_threshold) is .Some(r) {
+        return r
+    }
+    grounder.verify_visual(predicate)
+}
+
+/// Batch all non-direct steps in a wave into a single `LocateBoxes` call (lazy: 0 calls if empty).
+pub fn batch_locate_independent(
+    wave: [psy_domain.BurstStep],
+    mut grounder: InMemoryVisualGrounder,
+) -> Vec<GroundBox> {
+    let queries: Vec<GroundQuery> = []
+    for i in 0..wave.len() {
+        let s = wave[i]
+        if s.at_x.is_some() && s.at_y.is_some() {
+            continue
+        }
+        if s.at_point.is_some() {
+            continue
+        }
+        if s.verb == "wait" || s.verb == "type" || s.verb == "key" || s.verb == "scroll" || s.verb == "script" {
+            continue
+        }
+        queries.push(GroundQuery {
+            id: s.step_id.clone(),
+            query: s.referent.clone(),
+            role_hint: s.verb.clone(),
+            cursor_id: s.cursor_id.clone(),
+        })
+    }
+    if queries.is_empty() {
+        return []
+    }
+    grounder.locate_boxes(queries.view_of())
+}
+
+/// Redacted cross-lane Relay Bridge value forwarding record (Unlock #2).
+@derive(std.Json)
+pub struct RelayForward {
+    pub from_lane: str,
+    pub to_lane: str,
+    pub key: str,
+    pub value: str,
+    pub taint: str,
+    pub redacted: bool,
+}
+
+/// Forward a captured visual value between lanes with mandatory secret redaction and taint preservation.
+pub fn forward_relay_value(
+    from_lane: str,
+    to_lane: str,
+    key: str,
+    raw_val: str,
+    taint: str,
+) -> RelayForward {
+    let kv = psy_domain.redact_kv_value(key, raw_val)
+    let clean = psy_domain.redact_sensitive_text(kv)
+    let did_redact = clean != raw_val
+    let eff_taint = if taint.trim().is_empty() { psy_domain.TAINT_UNTRUSTED_VISUAL } else { taint.trim() }
+    RelayForward {
+        from_lane: from_lane.clone(),
+        to_lane: to_lane.clone(),
+        key: key.clone(),
+        value: clean,
+        taint: eff_taint,
+        redacted: did_redact,
+    }
+}
+
+/// Schedule dependent reflex burst steps into Kahn DAG parallel waves via `psy_domain.plan_dag_waves`.
+pub fn plan_reflex_waves(
+    steps: [psy_domain.BurstStep],
+    deps: Map<str, Vec<str>>,
+) -> psy_domain.DagPlan fails { psy_types.PsyError } {
+    let nodes: Vec<psy_domain.DagNode> = []
+    for i in 0..steps.len() {
+        let s = steps[i]
+        let dep_list = deps.get(s.step_id) catch { NotFound => [] }
+        nodes.push(psy_domain.DagNode {
+            id: s.step_id.clone(),
+            label: "${s.verb} ${s.referent}",
+            depends_on: dep_list,
+        })
+    }
+    psy_domain.plan_dag_waves(nodes.view_of())?
+}

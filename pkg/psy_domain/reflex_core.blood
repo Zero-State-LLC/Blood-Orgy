@@ -1,0 +1,833 @@
+namespace psy_domain
+
+/// Taint label applied to all strings read via visual OCR / span extraction.
+pub const TAINT_UNTRUSTED_VISUAL: str = "untrusted_visual"
+
+/// Opaque handle returned by frame capture; callers pass it back without parsing internals.
+@derive(std.Json)
+pub struct FrameToken {
+    pub opaque: str,
+    pub seq: u64,
+    pub width: u64,
+    pub height: u64,
+    pub refresh_hz: f64,
+}
+
+/// Honest freshness verification proof emitted on every input dispatch.
+@derive(Copy, Eq)
+pub enum FreshnessProof {
+    Atomic,
+    Checked { gap_us: u64 },
+    Unchecked,
+}
+
+/// Freshness guard constraining what frame changes invalidate a pending input action.
+pub enum InputGuard {
+    Region {
+        rects: Vec<psy_types.RegionBounds>,
+        ignore: Vec<psy_types.RegionBounds>,
+    },
+    WholeTarget,
+    None,
+}
+
+/// Outcome of guarded input dispatch.
+pub enum InputOutcome {
+    Applied {
+        applied: u64,
+        proof: FreshnessProof,
+        now: FrameToken,
+    },
+    Stale {
+        applied: u64,
+        changed: Vec<psy_types.RegionBounds>,
+        now: FrameToken,
+    },
+    TargetLost {
+        applied: u64,
+        why: str,
+    },
+    Locked {
+        applied: u64,
+        reason: str,
+    },
+}
+
+priv fn rc_overlap_area(a: psy_types.RegionBounds, b: psy_types.RegionBounds) -> f64 {
+    if a.width <= 0.0 || a.height <= 0.0 || b.width <= 0.0 || b.height <= 0.0 {
+        return 0.0
+    }
+    let ox0 = if a.x > b.x { a.x } else { b.x }
+    let oy0 = if a.y > b.y { a.y } else { b.y }
+    let ax1 = a.x + a.width
+    let bx1 = b.x + b.width
+    let ay1 = a.y + a.height
+    let by1 = b.y + b.height
+    let ox1 = if ax1 < bx1 { ax1 } else { bx1 }
+    let oy1 = if ay1 < by1 { ay1 } else { by1 }
+    if ox1 <= ox0 || oy1 <= oy0 {
+        0.0
+    } else {
+        (ox1 - ox0) * (oy1 - oy0)
+    }
+}
+
+priv fn rc_is_ignored(r: psy_types.RegionBounds, ignores: [psy_types.RegionBounds], auto_ignore: [psy_types.RegionBounds]) -> bool {
+    let area = r.area()
+    if area <= 0.0 {
+        return true
+    }
+    let cov = 0.0
+    for i in 0..ignores.len() {
+        cov += rc_overlap_area(r, ignores[i])
+    }
+    for i in 0..auto_ignore.len() {
+        cov += rc_overlap_area(r, auto_ignore[i])
+    }
+    cov >= 0.90 * area
+}
+
+/// Evaluate `InputGuard` against `changed_rects` and auto-masked optical-flow ignore rects.
+/// Drops any `changed_rect` whose area is `>= 90%` covered by explicit or auto-masked ignores.
+/// Under `Region`, rebases cleanly (`Applied`) iff zero remaining rects intersect guarded rects
+/// and total remaining off-target changed area is `< 0.35 * target_area`.
+pub fn evaluate_input_guard(
+    guard: InputGuard,
+    changed_rects: [psy_types.RegionBounds],
+    auto_ignore: [psy_types.RegionBounds],
+    target_area: f64,
+    applied: u64,
+    proof: FreshnessProof,
+    now: FrameToken,
+) -> InputOutcome {
+    match guard {
+        .None => .Applied { applied, proof, now: now.clone() },
+        .WholeTarget => {
+            let empty_ign: [psy_types.RegionBounds; 0] = []
+            let remaining: Vec<psy_types.RegionBounds> = []
+            for i in 0..changed_rects.len() {
+                if !rc_is_ignored(changed_rects[i], empty_ign, auto_ignore) {
+                    remaining.push(changed_rects[i])
+                }
+            }
+            if remaining.is_empty() {
+                .Applied { applied, proof, now: now.clone() }
+            } else {
+                .Stale { applied, changed: remaining, now: now.clone() }
+            }
+        }
+        .Region { rects, ignore } => {
+            let remaining: Vec<psy_types.RegionBounds> = []
+            let off_target_area = 0.0
+            let hit_guarded = false
+            for i in 0..changed_rects.len() {
+                let cr = changed_rects[i]
+                if rc_is_ignored(cr, ignore.view_of(), auto_ignore) {
+                    continue
+                }
+                remaining.push(cr)
+                off_target_area += cr.area()
+                for j in 0..rects.len() {
+                    if rc_overlap_area(cr, rects[j]) > 0.0 {
+                        hit_guarded = true
+                    }
+                }
+            }
+            if remaining.is_empty() {
+                return .Applied { applied, proof, now: now.clone() }
+            }
+            let area_ok = target_area > 0.0 && off_target_area < 0.35 * target_area
+            if !hit_guarded && area_ok {
+                .Applied { applied, proof, now: now.clone() }
+            } else {
+                .Stale { applied, changed: remaining, now: now.clone() }
+            }
+        }
+    }
+}
+
+/// Entry stored in `PerceptualLoopRing`.
+pub struct PerceptualLoopEntry {
+    pub pre_dhash: Vec<u64>,
+    pub post_dhash: Vec<u64>,
+    pub step_hash: u64,
+    pub qbox: (i64, i64, i64, i64),
+}
+
+/// Bounded ring buffer detecting dead-pixel visual loops using 8x8 dHash grids and ROI SSIM.
+pub struct PerceptualLoopRing {
+    pub capacity: u64,
+    pub hamming_max: u64,
+    pub ssim_min: f64,
+    pub entries: Vec<PerceptualLoopEntry>,
+}
+
+pub fn PerceptualLoopRing.new() -> PerceptualLoopRing {
+    PerceptualLoopRing {
+        capacity: 16,
+        hamming_max: 2,
+        ssim_min: 0.992,
+        entries: [],
+    }
+}
+
+/// Quantise a bounding box to 16 px cells before matching.
+pub fn PerceptualLoopRing.quantise_box(x: f64, y: f64, w: f64, h: f64) -> (i64, i64, i64, i64) {
+    let fx = if std.f64.is_finite(x) { std.f64.floor(x / 16.0).to_i64() } else { 0 }
+    let fy = if std.f64.is_finite(y) { std.f64.floor(y / 16.0).to_i64() } else { 0 }
+    let fw = if std.f64.is_finite(w) { std.f64.floor(w / 16.0).to_i64() } else { 0 }
+    let fh = if std.f64.is_finite(h) { std.f64.floor(h / 16.0).to_i64() } else { 0 }
+    (fx, fy, fw, fh)
+}
+
+pub fn PerceptualLoopRing.record(mut r: PerceptualLoopRing, entry: PerceptualLoopEntry) {
+    let cap = if r.capacity == 0 { 16 } else { r.capacity }
+    if r.entries.len() >= cap {
+        let kept: Vec<PerceptualLoopEntry> = []
+        let start = (r.entries.len() - cap) + 1
+        for i in start..r.entries.len() {
+            kept.push(r.entries[i].clone())
+        }
+        r.entries = kept
+    }
+    r.entries.push(entry.clone())
+}
+
+/// Return matching entry index on loop hit (`roi_ssim >= ssim_min` and mean Hamming <= `hamming_max`).
+pub fn PerceptualLoopRing.check(
+    r: PerceptualLoopRing,
+    candidate: PerceptualLoopEntry,
+    mask: u64,
+    roi_ssim: f64,
+) -> Option<u64> {
+    if roi_ssim < r.ssim_min || candidate.pre_dhash.len() != 64 || candidate.post_dhash.len() != 64 {
+        return .None
+    }
+    let unmasked: u64 = 0
+    for k in 0..64 {
+        if ((mask >> k) & 1u64) == 0u64 {
+            unmasked += 1
+        }
+    }
+    if unmasked == 0 {
+        return .None
+    }
+    let max_sum = r.hamming_max * unmasked
+    for i in 0..r.entries.len() {
+        let e = r.entries[i]
+        if e.step_hash != candidate.step_hash || e.qbox != candidate.qbox {
+            continue
+        }
+        if e.pre_dhash.len() != 64 || e.post_dhash.len() != 64 {
+            continue
+        }
+        let pre_sum: u64 = 0
+        let post_sum: u64 = 0
+        for k in 0..64 {
+            if ((mask >> k) & 1u64) == 0u64 {
+                pre_sum += (e.pre_dhash[k] ^ candidate.pre_dhash[k]).popcount()
+                post_sum += (e.post_dhash[k] ^ candidate.post_dhash[k]).popcount()
+            }
+        }
+        if pre_sum <= max_sum && post_sum <= max_sum {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Rolling split-conformal settle duration estimator per `(app_id, action_kind)`.
+pub struct ConformalSettleOracle {
+    pub window: u64,
+    pub alpha: f64,
+    pub cold_prior_ms: f64,
+    pub buckets: Map<str, Vec<f64>>,
+}
+
+pub fn ConformalSettleOracle.new() -> ConformalSettleOracle {
+    ConformalSettleOracle {
+        window: 64,
+        alpha: 0.10,
+        cold_prior_ms: 120.0,
+        buckets: Map.new(),
+    }
+}
+
+pub fn ConformalSettleOracle.observe(mut o: ConformalSettleOracle, app_id: str, action_kind: str, duration_ms: f64) {
+    let key = "${app_id.trim()}:${action_kind.trim()}"
+    let v = finite_or_zero(duration_ms)
+    let clamped = if v < 0.0 { 0.0 } else { v }
+    let list = o.buckets.get(key) catch { NotFound => [] }
+    let win = if o.window == 0 { 64 } else { o.window }
+    if list.len() >= win {
+        let kept: Vec<f64> = []
+        let start = (list.len() - win) + 1
+        for i in start..list.len() {
+            kept.push(list[i])
+        }
+        list = kept
+    }
+    list.push(clamped)
+    o.buckets.insert(key, list)
+}
+
+pub fn ConformalSettleOracle.quiet_ms(o: ConformalSettleOracle, app_id: str, action_kind: str) -> f64 {
+    let key = "${app_id.trim()}:${action_kind.trim()}"
+    let list = o.buckets.get(key) catch { NotFound => return o.cold_prior_ms }
+    if list.len() < 8 {
+        return o.cold_prior_ms
+    }
+    conformal_quantile(list.view_of(), o.alpha).clamp(25.0, 800.0)
+}
+
+/// Short-circuit zero non-ignored damage to `NoEffect` after `max(quiet_ms, 80.0) ms`.
+pub fn ConformalSettleOracle.is_no_effect(
+    o: ConformalSettleOracle,
+    app_id: str,
+    action_kind: str,
+    changed_count: u64,
+    roi_ssim: f64,
+    elapsed_ms: f64,
+) -> bool {
+    let q = o.quiet_ms(app_id, action_kind)
+    let min_wait = if q > 80.0 { q } else { 80.0 }
+    changed_count == 0 && roi_ssim >= 0.9995 && elapsed_ms >= min_wait
+}
+
+/// Decision emitted by `ConformalDualAxisGate`.
+@derive(std.Json)
+pub struct DualAxisDecision {
+    pub score: f64,
+    pub q_alpha: f64,
+    pub q_zoom: f64,
+    pub tier: str,
+}
+
+/// Split-conformal dual-axis routing gate over `(presence_score, verifier_or_attention_conf)`.
+pub struct ConformalDualAxisGate {
+    pub window: u64,
+    pub alpha: f64,
+    pub cold_prior: f64,
+    pub buckets: Map<str, Vec<f64>>,
+}
+
+pub fn ConformalDualAxisGate.new() -> ConformalDualAxisGate {
+    ConformalDualAxisGate {
+        window: 256,
+        alpha: 0.05,
+        cold_prior: 0.15,
+        buckets: Map.new(),
+    }
+}
+
+/// Dual-axis nonconformity score `s(p, c) = 1.0 - sqrt(clamp(p, 0, 1) * clamp(c, 0, 1))`.
+pub fn dual_axis_score(presence: f64, conf: f64) -> f64 {
+    let p = finite_or_zero(presence).clamp(0.0, 1.0)
+    let c = finite_or_zero(conf).clamp(0.0, 1.0)
+    (1.0 - (p * c).sqrt()).clamp(0.0, 1.0)
+}
+
+pub fn ConformalDualAxisGate.observe(mut g: ConformalDualAxisGate, grounder_id: str, res_bucket: str, score: f64) {
+    let key = "${grounder_id.trim()}:${res_bucket.trim()}"
+    let s = finite_or_zero(score).clamp(0.0, 1.0)
+    let list = g.buckets.get(key) catch { NotFound => [] }
+    let win = if g.window == 0 { 256 } else { g.window }
+    if list.len() >= win {
+        let kept: Vec<f64> = []
+        let start = (list.len() - win) + 1
+        for i in start..list.len() {
+            kept.push(list[i])
+        }
+        list = kept
+    }
+    list.push(s)
+    g.buckets.insert(key, list)
+}
+
+pub fn ConformalDualAxisGate.quantile(g: ConformalDualAxisGate, grounder_id: str, res_bucket: str) -> f64 {
+    let key = "${grounder_id.trim()}:${res_bucket.trim()}"
+    let list = g.buckets.get(key) catch { NotFound => return g.cold_prior }
+    if list.len() < 20 {
+        return g.cold_prior
+    }
+    conformal_quantile(list.view_of(), g.alpha.clamp(0.01, 0.50))
+}
+
+pub fn ConformalDualAxisGate.route(
+    g: ConformalDualAxisGate,
+    grounder_id: str,
+    res_bucket: str,
+    presence: f64,
+    conf: f64,
+) -> DualAxisDecision {
+    let s = dual_axis_score(presence, conf)
+    let q_alpha = g.quantile(grounder_id, res_bucket)
+    let raw_zoom = q_alpha * 2.2
+    let q_zoom = if raw_zoom < 0.45 { raw_zoom } else { 0.45 }
+    let tier = if s <= q_alpha {
+        "S1"
+    } else if s <= q_zoom {
+        "S1_zoom"
+    } else {
+        "S2"
+    }
+    DualAxisDecision { score: s, q_alpha, q_zoom, tier }
+}
+
+/// Execution budget bounds for a visual reflex burst.
+@derive(Copy, std.Json)
+pub struct ReflexBudget {
+    pub max_steps: u64 = 12,
+    pub max_grounder_calls: u64 = 24,
+    pub max_wall_ms: u64 = 45_000,
+    pub max_stale_retries: u64 = 2,
+    pub local_timeout_ms: u64 = 5_000,
+    pub remote_timeout_ms: u64 = 15_000,
+}
+
+/// Direct raw pixel coordinate escape hatch bound to a `FrameToken`.
+@derive(std.Json)
+pub struct DirectPoint {
+    pub token: FrameToken,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Bounded polling/retry predicate evaluated via the 3-stage `expect` ladder.
+@derive(std.Json)
+pub struct RepeatSpec {
+    pub until: str,
+    pub max: u64 = 8,
+}
+
+/// Single step in a `psycursis do run` lookahead burst.
+@derive(std.Json)
+pub struct BurstStep {
+    pub step_id: str,
+    pub verb: str,
+    pub referent: str,
+    pub action: str,
+    pub amount: i64 = 0,
+    pub at_x: Option<f64> = .None,
+    pub at_y: Option<f64> = .None,
+    pub at_point: Option<DirectPoint> = .None,
+    pub expect: Option<str> = .None,
+    pub repeat: Option<RepeatSpec> = .None,
+    pub ignore_rects: Vec<psy_types.RegionBounds> = [],
+    pub cursor_id: str = "default",
+    pub guard_mode: str = "region",
+}
+
+/// Terminal status reported by a reflex burst run.
+@derive(Copy, Eq)
+pub enum BurstStopStatus {
+    Done,
+    TargetNotFound,
+    LowConfidence,
+    NoEffect,
+    LoopDetected,
+    StaleExhausted,
+    BudgetExhausted,
+    TargetLost,
+    Locked,
+}
+
+pub fn burst_stop_status_tag(s: BurstStopStatus) -> str {
+    match s {
+        .Done => "done",
+        .TargetNotFound => "target_not_found",
+        .LowConfidence => "low_confidence",
+        .NoEffect => "no_effect",
+        .LoopDetected => "loop_detected",
+        .StaleExhausted => "stale_exhausted",
+        .BudgetExhausted => "budget_exhausted",
+        .TargetLost => "target_lost",
+        .Locked => "locked",
+    }
+}
+
+/// Summary outcome of a reflex burst execution.
+@derive(std.Json)
+pub struct BurstResult {
+    pub run_id: str,
+    pub status: str,
+    pub completed_steps: u64,
+    pub total_steps: u64,
+    pub stopped_at: str,
+    pub events_applied: u64,
+    pub reason: str,
+    pub changed_rects: Vec<psy_types.RegionBounds>,
+    pub last_token: Option<FrameToken>,
+    pub s0_hits: u64,
+    pub s1_hits: u64,
+    pub s2_hits: u64,
+    pub elapsed_ms: f64,
+}
+
+priv fn rc_parse_f64(raw: str) -> f64 fails { psy_types.PsyError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail psy_types.PsyError.invalid("empty number")
+    }
+    let i: u64 = 0
+    let neg = false
+    if s.byte(0) == 45 {
+        neg = true
+        i = 1
+    } else if s.byte(0) == 43 {
+        i = 1
+    }
+    if i >= s.len() {
+        fail psy_types.PsyError.invalid("invalid number: $raw")
+    }
+    let int_part: f64 = 0.0
+    let frac_part: f64 = 0.0
+    let frac_div: f64 = 1.0
+    let seen_dot = false
+    let digits: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 48 && b <= 57 {
+            let d = (b - 48).to_f64()
+            if !seen_dot {
+                int_part = int_part * 10.0 + d
+            } else {
+                frac_div = frac_div * 10.0
+                frac_part = frac_part + d / frac_div
+            }
+            digits += 1
+        } else if b == 46 && !seen_dot {
+            seen_dot = true
+        } else {
+            fail psy_types.PsyError.invalid("invalid number: $raw")
+        }
+        i += 1
+    }
+    if digits == 0 {
+        fail psy_types.PsyError.invalid("invalid number: $raw")
+    }
+    let val = int_part + frac_part
+    if neg { -val } else { val }
+}
+
+priv fn rc_parse_i64(raw: str) -> i64 fails { psy_types.PsyError } {
+    let s = raw.trim()
+    if s.is_empty() {
+        fail psy_types.PsyError.invalid("empty integer")
+    }
+    let neg = false
+    let rest = s
+    if s.byte(0) == 45 {
+        neg = true
+        rest = s[1..s.len()]
+    } else if s.byte(0) == 43 {
+        rest = s[1..s.len()]
+    }
+    let u = std.text.parse_u64(rest) catch {
+        _ => fail psy_types.PsyError.invalid("invalid integer: $raw")
+    }
+    if neg { -(u.to_i64()) } else { u.to_i64() }
+}
+
+priv fn rc_unquote(raw: str) -> str {
+    let s = raw.trim()
+    let n = s.len()
+    if n >= 2 {
+        let first = s.byte(0)
+        let last = s.byte(n - 1)
+        if (first == 39 && last == 39) || (first == 34 && last == 34) {
+            return s[1..(n - 1)].clone()
+        }
+    }
+    s
+}
+
+priv fn rc_split_pipes(raw: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let buf = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if quote != 0 {
+            buf.push_byte(b)
+            if b == quote {
+                quote = 0
+            }
+        } else if b == 39 || b == 34 {
+            quote = b
+            buf.push_byte(b)
+        } else if b == 124 {
+            let seg = std.text.from_utf8_lossy(buf.view_of()).trim()
+            if !seg.is_empty() {
+                parts.push(seg)
+            }
+            buf.clear()
+        } else {
+            buf.push_byte(b)
+        }
+    }
+    let tail = std.text.from_utf8_lossy(buf.view_of()).trim()
+    if !tail.is_empty() {
+        parts.push(tail)
+    }
+    parts
+}
+
+priv fn rc_split_first_word(raw: str) -> (str, str) {
+    let s = raw.trim()
+    let n = s.len()
+    for i in 0..n {
+        if is_ascii_space(s.byte(i)) {
+            return (s[0..i].clone(), s[(i + 1)..n].trim().clone())
+        }
+    }
+    (s, "")
+}
+
+priv fn rc_has_template_var(s: str) -> bool {
+    s.contains("{{") || s.contains("}}")
+}
+
+priv fn rc_parse_rect(arg: str) -> psy_types.RegionBounds fails { psy_types.PsyError } {
+    let nums = arg.trim().split(",")
+    if nums.len() != 4 {
+        fail psy_types.PsyError.invalid("ignore rect expects x,y,w,h")
+    }
+    psy_types.RegionBounds {
+        x: rc_parse_f64(nums[0])?,
+        y: rc_parse_f64(nums[1])?,
+        width: rc_parse_f64(nums[2])?,
+        height: rc_parse_f64(nums[3])?,
+    }
+}
+
+priv fn rc_parse_repeat_args(arg: str) -> RepeatSpec fails { psy_types.PsyError } {
+    let s = arg.trim()
+    if s.is_empty() {
+        fail psy_types.PsyError.invalid("repeat modifier requires predicate text")
+    }
+    let n = s.len()
+    let first = s.byte(0)
+    if first == 39 || first == 34 {
+        let close_opt: Option<u64> = for i in 1..n {
+            if s.byte(i) == first {
+                break .Some(i)
+            }
+        } else {
+            .None
+        }
+        let .Some(close) = close_opt else {
+            fail psy_types.PsyError.invalid("unterminated quote in repeat modifier")
+        }
+        let until = s[1..close].clone()
+        let rest = s[(close + 1)..n].trim()
+        let max_n: u64 = if rest.is_empty() {
+            8
+        } else {
+            let parsed = std.text.parse_u64(rest) catch {
+                _ => fail psy_types.PsyError.invalid("invalid repeat count: $rest")
+            }
+            if parsed == 0 { 1 } else { parsed }
+        }
+        return RepeatSpec { until, max: max_n }
+    }
+    // Unquoted: check if final whitespace-separated token is a positive integer
+    let last_sp: u64 = 0
+    let has_sp = false
+    for i in 0..n {
+        if is_ascii_space(s.byte(i)) {
+            last_sp = i
+            has_sp = true
+        }
+    }
+    if has_sp {
+        let tail = s[(last_sp + 1)..n].trim()
+        let parsed_opt: Option<u64> = try std.text.parse_u64(tail)
+        if parsed_opt is .Some(cnt) {
+            let until = s[0..last_sp].trim().clone()
+            if until.is_empty() {
+                fail psy_types.PsyError.invalid("repeat modifier requires predicate text")
+            }
+            return RepeatSpec { until, max: if cnt == 0 { 1 } else { cnt } }
+        }
+    }
+    RepeatSpec { until: s, max: 8 }
+}
+
+priv fn rc_is_valid_verb(v: str) -> bool {
+    v == "click" || v == "dbl" || v == "double_click" || v == "move"
+        || v == "drag" || v == "path" || v == "type" || v == "key"
+        || v == "scroll" || v == "wait" || v == "script" || v == "read"
+}
+
+/// Parse one plain-text `psycursis do run` step obeying the EBNF pipe grammar.
+/// Enforces data-only `{{var}}`: rejects template placeholders in selectors,
+/// key chords, URLs, `script` paths, `cursor`, and `guard` modifiers.
+pub fn parse_reflex_step(raw: str, step_id: str) -> BurstStep fails { psy_types.PsyError } {
+    let segs = rc_split_pipes(raw.trim())
+    if segs.is_empty() {
+        fail psy_types.PsyError.invalid("empty reflex step")
+    }
+    let head = rc_split_first_word(segs[0])
+    let raw_verb = ascii_lower(head.0)
+    if !rc_is_valid_verb(raw_verb) {
+        fail psy_types.PsyError.invalid("unknown reflex verb: $raw_verb")
+    }
+    let verb = if raw_verb == "dbl" { "double_click" } else { raw_verb }
+    let arg_raw = head.1
+    let referent = rc_unquote(arg_raw)
+    let amount: i64 = 0
+
+    if verb == "wait" {
+        if !arg_raw.is_empty() {
+            let ms = rc_parse_i64(referent)?
+            if ms < 0 {
+                fail psy_types.PsyError.invalid("wait duration must be non-negative")
+            }
+            amount = ms
+        } else {
+            amount = 1000
+        }
+    } else if verb == "scroll" {
+        if !arg_raw.is_empty() {
+            amount = rc_parse_i64(referent)?
+        }
+    } else if verb == "type" {
+        // `{{var}}` interpolation is explicitly allowed inside `type` text values.
+    } else {
+        if rc_has_template_var(referent) {
+            fail psy_types.PsyError.invalid("template {{var}} is forbidden in '$verb' argument")
+        }
+        if verb == "script" && referent.is_empty() {
+            fail psy_types.PsyError.invalid("script verb requires cartridge path")
+        }
+    }
+
+    let step = BurstStep {
+        step_id: step_id.clone(),
+        verb: verb.clone(),
+        referent,
+        action: verb,
+        amount,
+    }
+
+    for i in 1..segs.len() {
+        let m = rc_split_first_word(segs[i])
+        let mname = ascii_lower(m.0)
+        let marg = m.1
+        if mname == "expect" {
+            let pred = rc_unquote(marg)
+            if pred.is_empty() {
+                fail psy_types.PsyError.invalid("expect modifier requires text")
+            }
+            step.expect = .Some(pred)
+        } else if mname == "repeat" {
+            step.repeat = .Some(rc_parse_repeat_args(marg)?)
+        } else if mname == "at" {
+            let coords = marg.trim().split(" ")
+            let nums: Vec<str> = []
+            for ci in 0..coords.len() {
+                let c = coords[ci].trim()
+                if !c.is_empty() {
+                    nums.push(c)
+                }
+            }
+            if nums.len() != 2 {
+                fail psy_types.PsyError.invalid("at modifier expects two numbers: at <x> <y>")
+            }
+            step.at_x = .Some(rc_parse_f64(nums[0])?)
+            step.at_y = .Some(rc_parse_f64(nums[1])?)
+        } else if mname == "ignore" {
+            if rc_has_template_var(marg) {
+                fail psy_types.PsyError.invalid("template {{var}} is forbidden in ignore modifier")
+            }
+            step.ignore_rects.push(rc_parse_rect(marg)?)
+        } else if mname == "cursor" {
+            if marg.is_empty() || rc_has_template_var(marg) {
+                fail psy_types.PsyError.invalid("invalid cursor modifier: $marg")
+            }
+            step.cursor_id = marg.trim()
+        } else if mname == "guard" {
+            let gm = ascii_lower(marg.trim())
+            if gm != "region" && gm != "whole" && gm != "none" {
+                fail psy_types.PsyError.invalid("guard modifier must be region, whole, or none")
+            }
+            step.guard_mode = gm
+        } else {
+            fail psy_types.PsyError.invalid("unknown reflex modifier: $mname")
+        }
+    }
+    step
+}
+
+priv fn rc_interpolate_str(s: str, vars: Map<str, str>) -> str fails { psy_types.PsyError } {
+    if !s.contains("{{") && !s.contains("}}") {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if i + 1 < n && s.byte(i) == 123 && s.byte(i + 1) == 123 {
+            let end_pos = s.find_from("}}", i + 2) catch {
+                NotFound => fail psy_types.PsyError.invalid("unterminated {{var}} placeholder")
+            }
+            let key = s[(i + 2)..end_pos].trim()
+            if key.is_empty() {
+                fail psy_types.PsyError.invalid("empty {{}} placeholder")
+            }
+            let val = vars.get(key) catch {
+                NotFound => fail psy_types.PsyError.invalid("missing template variable: $key")
+            }
+            out.push_str(val)
+            i = end_pos + 2
+        } else {
+            out.push_byte(s.byte(i))
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Strictly interpolate `{{var}}` placeholders ONLY inside `type` text values and
+/// `expect`/`repeat` assertions. Fails if placeholders appear in selectors, key chords,
+/// URLs, `script` paths, `cursor_id`, or `guard_mode`.
+pub fn interpolate_data_only(step: BurstStep, vars: Map<str, str>) -> BurstStep fails { psy_types.PsyError } {
+    if step.verb != "type" && rc_has_template_var(step.referent) {
+        fail psy_types.PsyError.invalid("template {{var}} is forbidden in '${step.verb}' referent")
+    }
+    if rc_has_template_var(step.cursor_id) || rc_has_template_var(step.guard_mode) {
+        fail psy_types.PsyError.invalid("template {{var}} is forbidden in step metadata")
+    }
+    let next_ref = if step.verb == "type" {
+        rc_interpolate_str(step.referent, vars)?
+    } else {
+        step.referent.clone()
+    }
+    let next_expect: Option<str> = match step.expect {
+        .Some(pred) => .Some(rc_interpolate_str(pred, vars)?),
+        .None => .None,
+    }
+    let next_repeat: Option<RepeatSpec> = match step.repeat {
+        .Some(rep) => .Some(RepeatSpec {
+            until: rc_interpolate_str(rep.until, vars)?,
+            max: rep.max,
+        }),
+        .None => .None,
+    }
+    BurstStep {
+        step_id: step.step_id.clone(),
+        verb: step.verb.clone(),
+        referent: next_ref,
+        action: step.action.clone(),
+        amount: step.amount,
+        at_x: step.at_x,
+        at_y: step.at_y,
+        at_point: step.at_point.clone(),
+        expect: next_expect,
+        repeat: next_repeat,
+        ignore_rects: step.ignore_rects.clone(),
+        cursor_id: step.cursor_id.clone(),
+        guard_mode: step.guard_mode.clone(),
+    }
+}

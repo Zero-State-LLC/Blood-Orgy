@@ -311,3 +311,35 @@ test "2027 HTTP /watch sends framing headers and profile gates block /rooms and 
         }?
     }
 }
+
+test "reflex profile exposes exactly 5 lean tools without modifying catalog" {
+    let cfg = McpServerConfig {
+        tool_profile: .Full,
+        reflex_profile: true,
+    }
+    let tools = filter_tools_for_cfg(cfg)
+    assert tools.len() == 5u64
+    assert is_reflex_profile_tool("window_state")
+    assert is_reflex_profile_tool("cursor_batch")
+    assert is_reflex_profile_tool("swarm_command")
+    assert is_reflex_profile_tool("policy_set")
+    assert is_reflex_profile_tool("trace_control")
+    assert !is_reflex_profile_tool("cursor_click")
+    assert !is_reflex_profile_tool("fleet_manage")
+    assert filter_tools(.Full).len() == 75u64
+
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_mcp_reflex_prof_") { root =>
+            let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let list_resp = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#)
+            let .Some(lr) = list_resp else { c.close(); assert false; return }
+            assert lr.contains("cursor_batch") && lr.contains("window_state")
+            assert !lr.contains("\"name\":\"cursor_click\"")
+
+            let deny_resp = handle_rpc_message(mut c, cfg, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cursor_click","arguments":{"cursor_id":"c1"}}}"#)
+            let .Some(dr) = deny_resp else { c.close(); assert false; return }
+            assert dr.contains("permission_denied") && dr.contains("reflex")
+            c.close()
+        }?
+    }
+}

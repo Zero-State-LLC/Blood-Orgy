@@ -408,3 +408,277 @@ test "audit hardening: takeover ttl cap, note inbox unblocks waiting colleague, 
     }
     assert filter_shadow_event(bare_ui, [], ["bank.example"], 0.985) is .None
 }
+
+test "reflex_core input_guard ignore coverage and off-target rebase" {
+    let tok = FrameToken { opaque: "f1", seq: 42, width: 1000, height: 1000, refresh_hz: 60.0 }
+    let guarded: Vec<psy_types.RegionBounds> = [psy_types.RegionBounds { x: 100.0, y: 100.0, width: 50.0, height: 50.0 }]
+    let ign: Vec<psy_types.RegionBounds> = [psy_types.RegionBounds { x: 100.0, y: 100.0, width: 50.0, height: 50.0 }]
+    // Change fully inside ignore rect (>= 90%) -> dropped -> Applied
+    let c_ign: [psy_types.RegionBounds; 1] = [psy_types.RegionBounds { x: 100.0, y: 100.0, width: 50.0, height: 50.0 }]
+    let out1 = evaluate_input_guard(.Region { rects: guarded.clone(), ignore: ign }, c_ign, [], 1_000_000.0, 1, .Atomic, tok)
+    assert out1 is .Applied { .. }
+
+    // Off-target change < 35% of target area -> rebase Applied
+    let c_off: [psy_types.RegionBounds; 1] = [psy_types.RegionBounds { x: 500.0, y: 500.0, width: 100.0, height: 100.0 }]
+    let out2 = evaluate_input_guard(.Region { rects: guarded.clone(), ignore: [] }, c_off, [], 1_000_000.0, 1, .Checked { gap_us: 800 }, tok)
+    assert out2 is .Applied { .. }
+
+    // Off-target change >= 35% of target area -> Stale
+    let c_big: [psy_types.RegionBounds; 1] = [psy_types.RegionBounds { x: 300.0, y: 300.0, width: 600.0, height: 600.0 }]
+    let out3 = evaluate_input_guard(.Region { rects: guarded.clone(), ignore: [] }, c_big, [], 1_000_000.0, 0, .Unchecked, tok)
+    assert out3 is .Stale { .. }
+
+    // Direct hit on guarded rect -> Stale
+    let c_hit: [psy_types.RegionBounds; 1] = [psy_types.RegionBounds { x: 110.0, y: 110.0, width: 20.0, height: 20.0 }]
+    let out4 = evaluate_input_guard(.Region { rects: guarded, ignore: [] }, c_hit, [], 1_000_000.0, 0, .Atomic, tok)
+    assert out4 is .Stale { .. }
+}
+
+test "reflex_core loop_ring, settle_oracle, and dual_axis_gate" {
+    let ring = PerceptualLoopRing.new()
+    assert ring.capacity == 16 && ring.hamming_max == 2
+    let grid: Vec<u64> = []
+    for _ in 0..64 { grid.push(0x0F0Fu64) }
+    let e = PerceptualLoopEntry {
+        pre_dhash: grid.clone(),
+        post_dhash: grid.clone(),
+        step_hash: 77,
+        qbox: PerceptualLoopRing.quantise_box(16.0, 32.0, 64.0, 32.0),
+    }
+    ring.record(e)
+    assert ring.check(e, 0, 0.995) == .Some(0)
+    assert ring.check(e, 0, 0.950) is .None
+
+    let oracle = ConformalSettleOracle.new()
+    assert oracle.quiet_ms("app", "click") == 120.0
+    assert oracle.is_no_effect("app", "click", 0, 0.9999, 130.0)
+    assert !oracle.is_no_effect("app", "click", 0, 0.9999, 90.0)
+    for _ in 0..10 { oracle.observe("app", "click", 10.0) }
+    // Clamped lower bound 25 ms, NoEffect wait floored at 80 ms
+    assert oracle.quiet_ms("app", "click") == 25.0
+    assert !oracle.is_no_effect("app", "click", 0, 0.9999, 50.0)
+    assert oracle.is_no_effect("app", "click", 0, 0.9999, 85.0)
+
+    let gate = ConformalDualAxisGate.new()
+    let d1 = gate.route("llamacpp", "1080p", 0.98, 0.98)
+    assert d1.tier == "S1"
+    let d2 = gate.route("llamacpp", "1080p", 0.80, 0.80)
+    assert d2.tier == "S1_zoom"
+    let d3 = gate.route("llamacpp", "1080p", 0.40, 0.40)
+    assert d3.tier == "S2"
+    assert (dual_axis_score(1.0, 1.0)).abs() < 1e-9
+}
+
+test "reflex_core ebnf parser and data-only template interpolation" {
+    let s1 = parse_reflex_step("click 'Next' | repeat 'Order confirmed' 5 | guard region | cursor c2", "s1")?
+    assert s1.verb == "click" && s1.referent == "Next"
+    assert s1.cursor_id == "c2" && s1.guard_mode == "region"
+    assert s1.repeat is .Some(rep) && rep.until == "Order confirmed" && rep.max == 5
+
+    let s2 = parse_reflex_step("type {{city}} | expect '{{city}} shown'", "s2")?
+    let vars: Map<str, str> = Map.new()
+    vars.insert("city", "Portland")
+    let out = interpolate_data_only(s2, vars)?
+    assert out.referent == "Portland"
+    assert out.expect == .Some("Portland shown")
+
+    // Reject {{var}} in selectors, key chords, and script paths
+    let bad_click = try {
+        let _ = parse_reflex_step("click {{target}}", "b1")?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert bad_click
+
+    let bad_key = try {
+        let _ = parse_reflex_step("key {{chord}}", "b2")?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert bad_key
+
+    let bad_script = try {
+        let _ = parse_reflex_step("script {{mod}}.star", "b3")?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert bad_script
+}
+
+test "starlark_vm deterministic execution, static guards, fuel trap, and host protocol" {
+    let src = "def add2(x):\n    return x + 2\nd = {\"b\": 2, \"a\": 1}\nacc = 0\nfor i in range(4):\n    acc += add2(i)\nresult = (acc, d.keys())\n"
+    let rt = CartridgeRuntime.open("t1", src, FuelBudget {})?
+    let out = rt.run_step(.None)
+    assert out is .Done { value, .. } && star_val_str(value) == "(14, [a, b])"
+    CartridgeRuntime.close(move rt)
+
+    // Reject direct recursion statically
+    let rec_bad = try {
+        let r = CartridgeRuntime.open("rec", "def f(x):\n    return f(x)\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert rec_bad
+
+    // Reject mutual recursion statically
+    let mut_bad = try {
+        let r = CartridgeRuntime.open("mut", "def a():\n    return b()\ndef b():\n    return a()\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert mut_bad
+
+    // Reject while, import, and dunder
+    let while_bad = try {
+        let r = CartridgeRuntime.open("w", "while True:\n    pass\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert while_bad
+
+    let imp_bad = try {
+        let r = CartridgeRuntime.open("i", "import os\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert imp_bad
+
+    let dunder_bad = try {
+        let r = CartridgeRuntime.open("d", "x = __name__\n", FuelBudget {})?
+        CartridgeRuntime.close(move r)
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert dunder_bad
+
+    // Fuel exhaustion trap
+    let tight = CartridgeRuntime.open("fuel", "s = 0\nfor i in range(100):\n    s += i\n", FuelBudget { max_instructions: 15 })?
+    let trap = tight.run_step(.None)
+    assert trap is .Trap { code, .. } && code == "fuel_exhausted"
+    CartridgeRuntime.close(move tight)
+
+    // Resumable host-call yield + replay
+    let hc_rt = CartridgeRuntime.open("hc", "p = vision.pixel(1, 2)\nresult = p\n", FuelBudget {})?
+    let y1 = hc_rt.run_step(.None)
+    assert y1 is .HostCall { ns, method, .. } && ns == "vision" && method == "pixel"
+    let y2 = hc_rt.run_step(.Some(.Int(42)))
+    assert y2 is .Done { value, .. } && star_val_str(value) == "42"
+    CartridgeRuntime.close(move hc_rt)
+}
+
+test "taint_firewall untrusted_visual and shadow_cascade auto_distill" {
+    assert trust_level_tag(.UntrustedVisual) == "untrusted_visual"
+    assert trust_rank(.UntrustedVisual) == trust_rank(.UntrustedWeb)
+    let tv = tag_visual_taint("ctrl+alt+del", " ocr ")
+    assert tv.taint_label == TAINT_UNTRUSTED_VISUAL && tv.origin == "ocr"
+
+    let blk = check_visual_taint_flow("desktop.key", .UntrustedVisual, true, false)
+    assert !blk.allowed && blk.taint_violation && blk.trigger_pawl_catch
+    let blk_url = check_visual_taint_flow("url", .UntrustedVisual, true, false)
+    assert !blk_url.allowed && blk_url.trigger_pawl_catch
+    let blk_script = check_visual_taint_flow("script", .UntrustedVisual, true, false)
+    assert !blk_script.allowed && blk_script.trigger_pawl_catch
+    // Fast mode or explicit approval permits non-blocked flow
+    assert check_visual_taint_flow("desktop.key", .UntrustedVisual, false, false).allowed
+    assert check_visual_taint_flow("desktop.key", .UntrustedVisual, true, true).allowed
+
+    // Unlock #1 AutoDistillEngine lifecycle: promote -> valid -> drift fallback -> recompile
+    let eng = AutoDistillEngine.new(AutoDistillPolicy { min_verified_runs: 2, ssim_drift_threshold: 0.92, target_kind: "starlark", max_params: 8 })
+    let evs: [ShadowEvent; 2] = [
+        ShadowEvent { app: "browser", origin: "https://example.com", action_kind: "click", target_fp: "search", ssim: 0.5 },
+        ShadowEvent { app: "browser", origin: "https://example.com", action_kind: "type", target_fp: "city", value: "NYC", ssim: 0.5 },
+    ]
+    assert eng.record_verified_s1("flight_search", evs, [11u64], 100.0) is .None
+    let promoted = eng.record_verified_s1("flight_search", evs, [11u64], 200.0)
+    let .Some(cart) = promoted else { assert false; return }
+    assert cart.params.len() == 1 && cart.sha256.len() == 64
+    assert cart.source_or_wasm.contains("desktop.type(param_1)")
+    assert eng.check_s0_valid("flight_search", 0.95)
+    assert !eng.check_s0_valid("flight_search", 0.80)
+    assert eng.cartridges.lookup("flight_search") is .Some(after) && after.fallback_count == 1
+    // Re-compile after min_verified_runs consecutive S1 successes
+    assert eng.record_verified_s1("flight_search", evs, [22u64], 300.0) is .None
+    assert eng.record_verified_s1("flight_search", evs, [22u64], 400.0) is .Some(c2) && c2.fallback_count == 1
+}
+
+test "wasm_vm execution, canonical NaN, WASI rejection, fuel trap, memory bounds, and sha256" {
+    // Module exporting add(i32, i32) -> i32
+    let wasm_add: Vec<u8> = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+        0x03, 0x02, 0x01, 0x00,
+        0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00,
+        0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
+    ]
+    let r_ok = run_wasm_cartridge(wasm_add.view_of(), "add", [19, 23], 1000)
+    assert r_ok is .Ok { value, sha256, .. } && value == 42 && sha256.len() == 64
+
+    // Fuel exhaustion trap
+    let r_fuel = run_wasm_cartridge(wasm_add.view_of(), "add", [1, 2], 1)
+    assert r_fuel is .Trap { code, .. } && code == "fuel_exhausted"
+
+    // Canonical NaN normalization
+    assert wasm_canon_f32_bits(0x7fc0_1234u32) == WASM_CANON_F32_NAN
+    assert wasm_canon_f64_bits(0x7ff8_0000_0000_1234u64) == WASM_CANON_F64_NAN
+
+    // Reject non-"psy" WASI import module
+    let wasm_wasi: Vec<u8> = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        0x02, 0x09, 0x01, 0x04, 0x77, 0x61, 0x73, 0x69, 0x01, 0x66, 0x00, 0x00,
+    ]
+    let r_wasi = run_wasm_cartridge(wasm_wasi.view_of(), "main", [], 1000)
+    assert r_wasi is .Trap { code, .. } && code == "forbidden_import"
+
+    // Reject memory > 256 pages
+    let wasm_mem: Vec<u8> = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x05, 0x04, 0x01, 0x00, 0x81, 0x02, // 257 pages (LEB128)
+    ]
+    let r_mem = run_wasm_cartridge(wasm_mem.view_of(), "main", [], 1000)
+    assert r_mem is .Trap { code, .. } && code == "memory_limit"
+
+    // Loop & memory store/load + OOB trap
+    let wasm_oob: Vec<u8> = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
+        0x03, 0x02, 0x01, 0x00,
+        0x05, 0x03, 0x01, 0x00, 0x01, // 1 page
+        0x07, 0x07, 0x01, 0x03, 0x6f, 0x6f, 0x62, 0x00, 0x00,
+        0x0a, 0x0b, 0x01, 0x09, 0x00, 0x41, 0x80, 0x80, 0x08, 0x28, 0x02, 0x00, 0x0b,
+    ]
+    let r_oob = run_wasm_cartridge(wasm_oob.view_of(), "oob", [], 1000)
+    assert r_oob is .Trap { code, .. } && code == "memory_oob"
+
+    // Direct self-recursion stack overflow trap
+    let wasm_rec: Vec<u8> = [
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        0x03, 0x02, 0x01, 0x00,
+        0x07, 0x07, 0x01, 0x03, 0x72, 0x65, 0x63, 0x00, 0x00,
+        0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b,
+    ]
+    let r_rec = run_wasm_cartridge(wasm_rec.view_of(), "rec", [], 10_000)
+    assert r_rec is .Trap { code, .. } && code == "stack_overflow"
+}
+
+test "ag_ui reflex custom events and watch reflex observatory invariants" {
+    let rect = psy_types.RegionBounds { x: 10.0, y: 20.0, width: 30.0, height: 40.0 }
+    let e1 = ag_ui_reflex_grounding("c1", "Submit Bearer sk-secret999999", rect, "S1", 0.96, 0.92, 0.05, 18.0, 1000)
+    assert e1.event_type == "CUSTOM" && e1.name == "reflex.grounding" && !e1.payload_json.contains("sk-secret999999")
+    let e2 = ag_ui_reflex_noise_mask("w1", [rect], 1001)
+    assert e2.name == "reflex.noise_mask" && e2.payload_json.contains("\"auto_masked\":true")
+    let e3 = ag_ui_reflex_sovereignty(8, 2, 0, 60.0, 1002)
+    assert e3.name == "reflex.sovereignty" && e3.payload_json.contains("\"local_sovereignty_ratio\":1.0")
+    let e4 = ag_ui_reflex_cartridge_trace("cart-1", "wasm", 120, 5000, "add", "abc123", 1003)
+    assert e4.name == "reflex.cartridge_trace" && e4.payload_json.contains("\"receipt_sha256\":\"abc123\"")
+    let e5 = ag_ui_reflex_distilled("cart-1", 2, ["city"], 0.92, "def456", 1004)
+    assert e5.name == "reflex.distilled" && e5.payload_json.contains("\"from_runs\":2")
+
+    // Watch HTML invariants: zero unsafe DOM sinks, zero forbidden labels, Aperture gating present
+    let html = render_watch_html()
+    assert html.contains("reflex-observatory")
+    assert html.contains("reflex.grounding") && html.contains("reflex.distilled")
+    assert html.contains("[data-aperture=\"0\"] .reflex-obs")
+    assert html.contains("[data-aperture=\"3\"] .reflex-detail-ap3")
+    assert !html.contains("innerHTML") && !html.contains("outerHTML")
+    assert !html.contains("insertAdjacentHTML") && !html.contains("document.write")
+    assert !html.contains("new Function") && !html.contains("eval(")
+    assert !html.contains("Mission Control") && !html.contains("Blood")
+}
