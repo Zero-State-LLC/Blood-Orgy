@@ -166,8 +166,11 @@ pub fn compact_js_module(source: str) -> str {
                 word_bytes.push_byte(wb)
                 i += 1
             }
-            let word = word_bytes.to_str() catch { std.Malformed { .. } => "" }
-            can_start_regex = is_regex_keyword(word)
+            can_start_regex = if (try word_bytes.to_str()) is .Ok(word) {
+                is_regex_keyword(word)
+            } else {
+                false
+            }
             continue
         }
         if b == 41 || b == 93 {
