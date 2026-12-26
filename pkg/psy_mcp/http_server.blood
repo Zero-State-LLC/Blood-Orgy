@@ -129,7 +129,7 @@ priv fn handle_control_post(
     }
     if path == "/control/approve-esc" {
         if find_tool_spec("swarm_resume") is .Some(spec) {
-            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+            if !spec_in_profile(spec.name, spec.profile, cfg.tool_profile) {
                 return psy_net.HttpResponse.error_json(403, "forbidden: tool 'swarm_resume' is not enabled in profile '${cfg.tool_profile.as_str()}'")
             }
         }
@@ -143,7 +143,7 @@ priv fn handle_control_post(
     }
     if path == "/control/bubble" {
         if find_tool_spec("coop_set_human_bubble") is .Some(spec) {
-            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+            if !spec_in_profile(spec.name, spec.profile, cfg.tool_profile) {
                 return psy_net.HttpResponse.error_json(403, "forbidden: tool 'coop_set_human_bubble' is not enabled in profile '${cfg.tool_profile.as_str()}'")
             }
         }
@@ -155,7 +155,7 @@ priv fn handle_control_post(
     }
     if path == "/control/command" || path == "/api/smart_act" {
         if find_tool_spec("swarm_command") is .Some(spec) {
-            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+            if !spec_in_profile(spec.name, spec.profile, cfg.tool_profile) {
                 return psy_net.HttpResponse.error_json(403, "forbidden: tool 'swarm_command' is not enabled in profile '${cfg.tool_profile.as_str()}'")
             }
         }
@@ -179,7 +179,7 @@ priv fn handle_control_post(
             .Some(s) => s,
             .None => return psy_net.HttpResponse.error_json(404, "unknown tool: $tool"),
         }
-        if !tool_in_profile(spec.profile, cfg.tool_profile) {
+        if !spec_in_profile(spec.name, spec.profile, cfg.tool_profile) {
             return psy_net.HttpResponse.error_json(403, "forbidden: tool '$tool' is not enabled in profile '${cfg.tool_profile.as_str()}'")
         }
         let raw_args = match psy_coord.json_field_raw(body, "arguments") {
@@ -232,7 +232,7 @@ priv fn handle_control_post(
     }
     if path == "/control/playbook" {
         if find_tool_spec("playbook_manage") is .Some(spec) {
-            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+            if !spec_in_profile(spec.name, spec.profile, cfg.tool_profile) {
                 return psy_net.HttpResponse.error_json(403, "forbidden: tool 'playbook_manage' is not enabled in profile '${cfg.tool_profile.as_str()}'")
             }
         }
@@ -791,7 +791,7 @@ priv fn handle_single_http_request(
 
     if req.method == "GET" && req.path == "/control/webmcp" {
         if find_tool_spec("cdp_snapshot") is .Some(spec) {
-            if !tool_in_profile(spec.profile, cfg.tool_profile) {
+            if !spec_in_profile(spec.name, spec.profile, cfg.tool_profile) {
                 let resp = psy_net.HttpResponse.error_json(403, "forbidden: tool 'cdp_snapshot' is not enabled in profile '${cfg.tool_profile.as_str()}'")
                 return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
             }

@@ -280,7 +280,7 @@ pub fn handle_rpc_message(
             .Some(s) => s,
             .None => return .Some(rpc_ok(id_raw, tool_result_err("not_found", "unknown tool: $tool_name"))),
         }
-        if !tool_in_profile(spec.profile, cfg.tool_profile) {
+        if !spec_in_profile(spec.name, spec.profile, cfg.tool_profile) {
             return .Some(rpc_ok(id_raw, tool_result_err("permission_denied", "tool '$tool_name' is not enabled in profile '${cfg.tool_profile.as_str()}'")))
         }
         let raw_args = match psy_coord.json_field_raw(params_raw, "arguments") {

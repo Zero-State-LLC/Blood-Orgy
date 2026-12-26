@@ -96,6 +96,7 @@ pub enum ToolProfile {
     Core,
     Browser,
     Qa,
+    Cua,
     Full,
 }
 
@@ -104,6 +105,7 @@ pub fn ToolProfile.as_str(p: ToolProfile) -> str {
         .Core => "core",
         .Browser => "browser",
         .Qa => "qa",
+        .Cua => "cua",
         .Full => "full",
     }
 }
@@ -113,6 +115,7 @@ pub fn ToolProfile.parse(s: str) -> ToolProfile fails { PsyError } {
     if key == "core" { return .Core }
     if key == "browser" { return .Browser }
     if key == "qa" { return .Qa }
+    if key == "cua" { return .Cua }
     if key == "full" { return .Full }
     fail PsyError.invalid("unknown tool profile: $s")
 }
