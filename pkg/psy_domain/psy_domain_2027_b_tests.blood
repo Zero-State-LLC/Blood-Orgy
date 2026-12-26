@@ -408,3 +408,96 @@ test "audit hardening: takeover ttl cap, note inbox unblocks waiting colleague, 
     }
     assert filter_shadow_event(bare_ui, [], ["bank.example"], 0.985) is .None
 }
+
+test "reflex_core input_guard ignore coverage and off-target rebase" {
+    let tok = FrameToken { opaque: "f1", seq: 42, width: 1000, height: 1000, refresh_hz: 60.0 }
+    let guarded: Vec<psy_types.RegionBounds> = [psy_types.RegionBounds { x: 100.0, y: 100.0, width: 50.0, height: 50.0 }]
+    let ign: Vec<psy_types.RegionBounds> = [psy_types.RegionBounds { x: 100.0, y: 100.0, width: 50.0, height: 50.0 }]
+    // Change fully inside ignore rect (>= 90%) -> dropped -> Applied
+    let c_ign: [psy_types.RegionBounds; 1] = [psy_types.RegionBounds { x: 100.0, y: 100.0, width: 50.0, height: 50.0 }]
+    let out1 = evaluate_input_guard(.Region { rects: guarded.clone(), ignore: ign }, c_ign, [], 1_000_000.0, 1, .Atomic, tok)
+    assert out1 is .Applied { .. }
+
+    // Off-target change < 35% of target area -> rebase Applied
+    let c_off: [psy_types.RegionBounds; 1] = [psy_types.RegionBounds { x: 500.0, y: 500.0, width: 100.0, height: 100.0 }]
+    let out2 = evaluate_input_guard(.Region { rects: guarded.clone(), ignore: [] }, c_off, [], 1_000_000.0, 1, .Checked { gap_us: 800 }, tok)
+    assert out2 is .Applied { .. }
+
+    // Off-target change >= 35% of target area -> Stale
+    let c_big: [psy_types.RegionBounds; 1] = [psy_types.RegionBounds { x: 300.0, y: 300.0, width: 600.0, height: 600.0 }]
+    let out3 = evaluate_input_guard(.Region { rects: guarded.clone(), ignore: [] }, c_big, [], 1_000_000.0, 0, .Unchecked, tok)
+    assert out3 is .Stale { .. }
+
+    // Direct hit on guarded rect -> Stale
+    let c_hit: [psy_types.RegionBounds; 1] = [psy_types.RegionBounds { x: 110.0, y: 110.0, width: 20.0, height: 20.0 }]
+    let out4 = evaluate_input_guard(.Region { rects: guarded, ignore: [] }, c_hit, [], 1_000_000.0, 0, .Atomic, tok)
+    assert out4 is .Stale { .. }
+}
+
+test "reflex_core loop_ring, settle_oracle, and dual_axis_gate" {
+    let ring = PerceptualLoopRing.new()
+    assert ring.capacity == 16 && ring.hamming_max == 2
+    let grid: Vec<u64> = []
+    for _ in 0..64 { grid.push(0x0F0Fu64) }
+    let e = PerceptualLoopEntry {
+        pre_dhash: grid.clone(),
+        post_dhash: grid.clone(),
+        step_hash: 77,
+        qbox: PerceptualLoopRing.quantise_box(16.0, 32.0, 64.0, 32.0),
+    }
+    ring.record(e)
+    assert ring.check(e, 0, 0.995) == .Some(0)
+    assert ring.check(e, 0, 0.950) is .None
+
+    let oracle = ConformalSettleOracle.new()
+    assert oracle.quiet_ms("app", "click") == 120.0
+    assert oracle.is_no_effect("app", "click", 0, 0.9999, 130.0)
+    assert !oracle.is_no_effect("app", "click", 0, 0.9999, 90.0)
+    for _ in 0..10 { oracle.observe("app", "click", 10.0) }
+    // Clamped lower bound 25 ms, NoEffect wait floored at 80 ms
+    assert oracle.quiet_ms("app", "click") == 25.0
+    assert !oracle.is_no_effect("app", "click", 0, 0.9999, 50.0)
+    assert oracle.is_no_effect("app", "click", 0, 0.9999, 85.0)
+
+    let gate = ConformalDualAxisGate.new()
+    let d1 = gate.route("llamacpp", "1080p", 0.98, 0.98)
+    assert d1.tier == "S1"
+    let d2 = gate.route("llamacpp", "1080p", 0.80, 0.80)
+    assert d2.tier == "S1_zoom"
+    let d3 = gate.route("llamacpp", "1080p", 0.40, 0.40)
+    assert d3.tier == "S2"
+    assert (dual_axis_score(1.0, 1.0)).abs() < 1e-9
+}
+
+test "reflex_core ebnf parser and data-only template interpolation" {
+    let s1 = parse_reflex_step("click 'Next' | repeat 'Order confirmed' 5 | guard region | cursor c2", "s1")?
+    assert s1.verb == "click" && s1.referent == "Next"
+    assert s1.cursor_id == "c2" && s1.guard_mode == "region"
+    assert s1.repeat is .Some(rep) && rep.until == "Order confirmed" && rep.max == 5
+
+    let s2 = parse_reflex_step("type {{city}} | expect '{{city}} shown'", "s2")?
+    let vars: Map<str, str> = Map.new()
+    vars.insert("city", "Portland")
+    let out = interpolate_data_only(s2, vars)?
+    assert out.referent == "Portland"
+    assert out.expect == .Some("Portland shown")
+
+    // Reject {{var}} in selectors, key chords, and script paths
+    let bad_click = try {
+        let _ = parse_reflex_step("click {{target}}", "b1")?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert bad_click
+
+    let bad_key = try {
+        let _ = parse_reflex_step("key {{chord}}", "b2")?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert bad_key
+
+    let bad_script = try {
+        let _ = parse_reflex_step("script {{mod}}.star", "b3")?
+        false
+    } catch { psy_types.PsyError { .. } => true }
+    assert bad_script
+}

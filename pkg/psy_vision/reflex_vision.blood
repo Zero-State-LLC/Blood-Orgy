@@ -1,0 +1,502 @@
+namespace psy_vision
+
+/// Entry stored in the 8x8 perceptual dHash loop-detection ring buffer.
+pub struct LoopEntry {
+    pub pre_dhash: Vec<u64>,
+    pub post_dhash: Vec<u64>,
+    pub step_hash: u64,
+    pub qbox: (i64, i64, i64, i64),
+}
+
+/// VSync-paced adaptive pointer sample with normalized contact pressure.
+@derive(Copy, Eq, Show)
+pub struct PathSample {
+    pub x: f64,
+    pub y: f64,
+    pub dt_ms: f64,
+    pub pressure: f64,
+}
+
+/// Stage-1 native ROI verification metrics (SSIM, RGB MAD 0..255, Sobel edge delta 0..1).
+@derive(Copy, Eq, Show)
+pub struct RoiVerifyResult {
+    pub ssim: f64,
+    pub mad: f64,
+    pub edge_delta: f64,
+}
+
+priv fn rv_luma_at(rgb: [u8], idx: u64) -> f64 {
+    0.299 * rgb[idx].to_f64() + 0.587 * rgb[idx + 1].to_f64() + 0.114 * rgb[idx + 2].to_f64()
+}
+
+priv fn rv_abs_diff_u8(a: u8, b: u8) -> f64 {
+    if a >= b { (a - b).to_f64() } else { (b - a).to_f64() }
+}
+
+priv fn rv_overlap_area(ax0: f64, ay0: f64, ax1: f64, ay1: f64, r: psy_types.RegionBounds) -> f64 {
+    if r.width <= 0.0 || r.height <= 0.0 {
+        return 0.0
+    }
+    let bx0 = r.x
+    let by0 = r.y
+    let bx1 = r.x + r.width
+    let by1 = r.y + r.height
+    let ox0 = if ax0 > bx0 { ax0 } else { bx0 }
+    let oy0 = if ay0 > by0 { ay0 } else { by0 }
+    let ox1 = if ax1 < bx1 { ax1 } else { bx1 }
+    let oy1 = if ay1 < by1 { ay1 } else { by1 }
+    if ox1 <= ox0 || oy1 <= oy0 {
+        0.0
+    } else {
+        (ox1 - ox0) * (oy1 - oy0)
+    }
+}
+
+priv fn rv_clamp_i64_to_u64(v: i64, hi: u64) -> u64 {
+    if v <= 0 {
+        0
+    } else if v.to_u64() > hi {
+        hi
+    } else {
+        v.to_u64()
+    }
+}
+
+priv fn rv_floor_i64(v: f64) -> i64 {
+    if !std.f64.is_finite(v) {
+        return 0
+    }
+    std.f64.floor(v).to_i64()
+}
+
+priv fn rv_ceil_i64(v: f64) -> i64 {
+    if !std.f64.is_finite(v) {
+        return 0
+    }
+    std.f64.ceil(v).to_i64()
+}
+
+/// FNV-1a 64-bit hash used for compact `step_hash` keys in loop-ring entries.
+pub fn fnv1a_step_hash(s: str) -> u64 {
+    let h: u64 = 14_695_981_039_346_656_037
+    let prime: u64 = 1_099_511_628_211
+    for i in 0..s.len() {
+        h = (h ^ s.byte(i).to_u64()).wrapping_mul(prime)
+    }
+    h
+}
+
+/// Quantise a bounding box to 16 px cells for loop-ring matching.
+pub fn quantise_box_16(x: f64, y: f64, w: f64, h: f64) -> (i64, i64, i64, i64) {
+    (
+        rv_floor_i64(x / 16.0),
+        rv_floor_i64(y / 16.0),
+        rv_floor_i64(w / 16.0),
+        rv_floor_i64(h / 16.0),
+    )
+}
+
+/// Compute an 8x8 tile grid of 64-bit 9x8 luma gradient dHashes and an ignore bitmask.
+/// Bit `k` (`k = ty * 8 + tx`) is set when clamped overlap area sum with `ignore` >= `0.5 * tile_area`.
+pub fn tile_dhash_grid(img: RgbImage, ignore: [psy_types.RegionBounds]) -> (Vec<u64>, u64) {
+    let hashes = Vec.with_capacity<u64>(64)
+    let w = img.width
+    let h = img.height
+    if w == 0 || h == 0 || img.data.len() < w * h * 3 {
+        for _ in 0..64 {
+            hashes.push(0)
+        }
+        return (hashes, 0)
+    }
+    let rgb = img.data.view_of()
+    let mask: u64 = 0
+    for ty in 0..8 {
+        let y0 = (ty * h) / 8
+        let y1 = ((ty + 1) * h) / 8
+        for tx in 0..8 {
+            let x0 = (tx * w) / 8
+            let x1 = ((tx + 1) * w) / 8
+            let k = ty * 8 + tx
+            let tw = x1 - x0
+            let th = y1 - y0
+            if tw == 0 || th == 0 {
+                hashes.push(0)
+                continue
+            }
+            let tile_area = (tw * th).to_f64()
+            let cov = 0.0
+            for i in 0..ignore.len() {
+                cov += rv_overlap_area(x0.to_f64(), y0.to_f64(), x1.to_f64(), y1.to_f64(), ignore[i])
+            }
+            if cov >= 0.5 * tile_area {
+                mask = mask | (1u64 << k)
+            }
+            let grid: [f64; 72] = [0.0; 72]
+            for gy in 0..8 {
+                let sy_raw = y0 + (gy * th) / 8
+                let sy = if sy_raw < y1 { sy_raw } else { y1 - 1 }
+                let row = sy * w
+                for gx in 0..9 {
+                    let sx_raw = x0 + (gx * tw) / 9
+                    let sx = if sx_raw < x1 { sx_raw } else { x1 - 1 }
+                    grid[gy * 9 + gx] = rv_luma_at(rgb, (row + sx) * 3)
+                }
+            }
+            let bits: u64 = 0
+            let bit_idx: u64 = 0
+            for gy in 0..8 {
+                for gx in 0..8 {
+                    if grid[gy * 9 + gx] > grid[gy * 9 + gx + 1] {
+                        bits = bits | (1u64 << bit_idx)
+                    }
+                    bit_idx += 1
+                }
+            }
+            hashes.push(bits)
+        }
+    }
+    (hashes, mask)
+}
+
+/// Check `candidate` against prior `entries`, matching `step_hash`, `qbox`, and
+/// unmasked tile mean Hamming distance `<= hamming_max` for both pre and post grids.
+/// Requires at least 1 unmasked tile; returns the matching entry index on hit.
+pub fn loop_ring_check(
+    entries: [LoopEntry],
+    candidate: LoopEntry,
+    mask: u64,
+    hamming_max: u64,
+) -> Option<u64> {
+    if candidate.pre_dhash.len() != 64 || candidate.post_dhash.len() != 64 {
+        return .None
+    }
+    let unmasked: u64 = 0
+    for k in 0..64 {
+        if ((mask >> k) & 1u64) == 0u64 {
+            unmasked += 1
+        }
+    }
+    if unmasked == 0 {
+        return .None
+    }
+    let max_sum = hamming_max * unmasked
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.step_hash != candidate.step_hash || e.qbox != candidate.qbox {
+            continue
+        }
+        if e.pre_dhash.len() != 64 || e.post_dhash.len() != 64 {
+            continue
+        }
+        let pre_sum: u64 = 0
+        let post_sum: u64 = 0
+        for k in 0..64 {
+            if ((mask >> k) & 1u64) == 0u64 {
+                pre_sum += (e.pre_dhash[k] ^ candidate.pre_dhash[k]).popcount()
+                post_sum += (e.post_dhash[k] ^ candidate.post_dhash[k]).popcount()
+            }
+        }
+        if pre_sum <= max_sum && post_sum <= max_sum {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Detect steady animated noise tiles (blinking carets, ticking clocks) across `>= 3` frames.
+/// Marks an 8x8 tile active on a frame pair when RGB MAD `>= 4.0`.
+/// Suppresses masking (returns empty) on global scene shifts (`> max_global_change_ratio`).
+pub fn optical_noise_mask(
+    frames: [RgbImage],
+    min_active_ratio: f64,
+    max_global_change_ratio: f64,
+) -> Vec<psy_types.RegionBounds> {
+    let out = Vec.new<psy_types.RegionBounds>()
+    let nf = frames.len()
+    if nf < 3 {
+        return out
+    }
+    let w = frames[0].width
+    let h = frames[0].height
+    let need = w * h * 3
+    if w == 0 || h == 0 {
+        return out
+    }
+    for f in 0..nf {
+        if frames[f].width != w || frames[f].height != h || frames[f].data.len() < need {
+            return out
+        }
+    }
+    let total_area = (w * h).to_f64()
+    let pair_count = nf - 1
+    let active_counts: [u64; 64] = [0; 64]
+    let global_cap = if max_global_change_ratio < 0.0 { 0.0 } else { max_global_change_ratio }
+
+    for f in 0..pair_count {
+        let a = frames[f].data.view_of()
+        let b = frames[f + 1].data.view_of()
+        let pair_active_area = 0.0
+        let pair_flags: [u8; 64] = [0; 64]
+        for ty in 0..8 {
+            let y0 = (ty * h) / 8
+            let y1 = ((ty + 1) * h) / 8
+            for tx in 0..8 {
+                let x0 = (tx * w) / 8
+                let x1 = ((tx + 1) * w) / 8
+                let tw = x1 - x0
+                let th = y1 - y0
+                if tw == 0 || th == 0 {
+                    continue
+                }
+                let sum_diff = 0.0
+                for y in y0..y1 {
+                    let row = y * w
+                    for x in x0..x1 {
+                        let idx = (row + x) * 3
+                        sum_diff += rv_abs_diff_u8(a[idx], b[idx])
+                        sum_diff += rv_abs_diff_u8(a[idx + 1], b[idx + 1])
+                        sum_diff += rv_abs_diff_u8(a[idx + 2], b[idx + 2])
+                    }
+                }
+                let pix_area = (tw * th).to_f64()
+                let mad = sum_diff / (pix_area * 3.0)
+                if mad >= 4.0 {
+                    pair_flags[ty * 8 + tx] = 1
+                    pair_active_area += pix_area
+                }
+            }
+        }
+        if pair_active_area > global_cap * total_area {
+            return Vec.new<psy_types.RegionBounds>()
+        }
+        for k in 0..64 {
+            if pair_flags[k] == 1 {
+                active_counts[k] = active_counts[k] + 1
+            }
+        }
+    }
+
+    let req = min_active_ratio.clamp(0.0, 1.0)
+    let denom = pair_count.to_f64()
+    for ty in 0..8 {
+        let y0 = (ty * h) / 8
+        let y1 = ((ty + 1) * h) / 8
+        for tx in 0..8 {
+            let x0 = (tx * w) / 8
+            let x1 = ((tx + 1) * w) / 8
+            let tw = x1 - x0
+            let th = y1 - y0
+            if tw == 0 || th == 0 {
+                continue
+            }
+            if active_counts[ty * 8 + tx].to_f64() / denom >= req {
+                out.push(psy_types.RegionBounds {
+                    x: x0.to_f64(),
+                    y: y0.to_f64(),
+                    width: tw.to_f64(),
+                    height: th.to_f64(),
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn crop_rgb_rect(img: RgbImage, x0: u64, y0: u64, rw: u64, rh: u64) -> RgbImage {
+    let data = Vec.with_capacity_u8(rw * rh * 3)
+    let src = img.data.view_of()
+    let row_bytes = rw * 3
+    for ry in 0..rh {
+        let start = ((y0 + ry) * img.width + x0) * 3
+        data.push_bytes(src[start..(start + row_bytes)])
+    }
+    RgbImage { width: rw, height: rh, data }
+}
+
+priv fn sobel_mag_at(luma: [f64], w: u64, h: u64, x: u64, y: u64) -> f64 {
+    let xm = if x > 0 { x - 1 } else { 0 }
+    let xp = if x + 1 < w { x + 1 } else { w - 1 }
+    let ym = if y > 0 { y - 1 } else { 0 }
+    let yp = if y + 1 < h { y + 1 } else { h - 1 }
+    let tl = luma[ym * w + xm]
+    let tc = luma[ym * w + x]
+    let tr = luma[ym * w + xp]
+    let ml = luma[y * w + xm]
+    let mr = luma[y * w + xp]
+    let bl = luma[yp * w + xm]
+    let bc = luma[yp * w + x]
+    let br = luma[yp * w + xp]
+    let gx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br
+    let gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br
+    (gx * gx + gy * gy).sqrt()
+}
+
+/// Stage-1 fast ROI verifier returning clamped ROI SSIM (reusing `ssim_dhash`),
+/// RGB MAD (`0..255`), and 3x3 Sobel luma gradient magnitude delta (`0..1`).
+pub fn roi_verify_stage1(prev: RgbImage, curr: RgbImage, roi: psy_types.RegionBounds) -> Option<RoiVerifyResult> {
+    let w = prev.width
+    let h = prev.height
+    let need = w * h * 3
+    if w == 0 || h == 0 || curr.width != w || curr.height != h || prev.data.len() < need || curr.data.len() < need {
+        return .None
+    }
+    let x0 = rv_clamp_i64_to_u64(rv_floor_i64(roi.x), w)
+    let y0 = rv_clamp_i64_to_u64(rv_floor_i64(roi.y), h)
+    let x1 = rv_clamp_i64_to_u64(rv_ceil_i64(roi.x + roi.width), w)
+    let y1 = rv_clamp_i64_to_u64(rv_ceil_i64(roi.y + roi.height), h)
+    if x1 <= x0 || y1 <= y0 {
+        return .None
+    }
+    let rw = x1 - x0
+    let rh = y1 - y0
+    let crop_a = crop_rgb_rect(prev, x0, y0, rw, rh)
+    let crop_b = crop_rgb_rect(curr, x0, y0, rw, rh)
+    let ssim = ssim_dhash(crop_a, crop_b, 0).ssim
+
+    let n = rw * rh
+    let pa = crop_a.data.view_of()
+    let pb = crop_b.data.view_of()
+    let mad_sum = 0.0
+    let la = Vec.with_capacity<f64>(n)
+    let lb = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        let idx = i * 3
+        mad_sum += rv_abs_diff_u8(pa[idx], pb[idx])
+        mad_sum += rv_abs_diff_u8(pa[idx + 1], pb[idx + 1])
+        mad_sum += rv_abs_diff_u8(pa[idx + 2], pb[idx + 2])
+        la.push(rv_luma_at(pa, idx))
+        lb.push(rv_luma_at(pb, idx))
+    }
+    let mad = (mad_sum / (n.to_f64() * 3.0)).clamp(0.0, 255.0)
+
+    let edge_sum = 0.0
+    let la_v = la.view_of()
+    let lb_v = lb.view_of()
+    // Maximum theoretical 3x3 Sobel magnitude on 8-bit luma is 4 * 255 * sqrt(2)
+    let max_mag = 1020.0 * 1.414_213_562_373_095_1
+    for y in 0..rh {
+        for x in 0..rw {
+            let ma = sobel_mag_at(la_v, rw, rh, x, y)
+            let mb = sobel_mag_at(lb_v, rw, rh, x, y)
+            let d = (mb - ma).abs() / max_mag
+            edge_sum += d
+        }
+    }
+    let edge_delta = (edge_sum / n.to_f64()).clamp(0.0, 1.0)
+    .Some(RoiVerifyResult { ssim, mad, edge_delta })
+}
+
+priv fn turning_curvature(pts: [psy_types.Point2D], idx: u64) -> f64 {
+    let n = pts.len()
+    if idx == 0 || idx + 1 >= n {
+        return 0.0
+    }
+    let ax = pts[idx].x - pts[idx - 1].x
+    let ay = pts[idx].y - pts[idx - 1].y
+    let bx = pts[idx + 1].x - pts[idx].x
+    let by = pts[idx + 1].y - pts[idx].y
+    let la = (ax * ax + ay * ay).sqrt()
+    let lb = (bx * bx + by * by).sqrt()
+    if la < 1e-6 || lb < 1e-6 {
+        return 0.0
+    }
+    let cos_t = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0)
+    (1.0 - cos_t).clamp(0.0, 2.0)
+}
+
+/// Curvature-proportional VSync-adaptive path sampler with optional Kerr bubble deflection.
+/// `style`: `0 = min_jerk`, `1 = beltrami`, `2 = linear`.
+pub fn adaptive_path_sample(
+    pts: [psy_types.Point2D],
+    refresh_hz: f64,
+    style: u8,
+    bubbles: [(f64, f64, f64)],
+) -> Vec<PathSample> {
+    let out = Vec.new<PathSample>()
+    let n = pts.len()
+    if n == 0 {
+        return out
+    }
+    let hz = if std.f64.is_finite(refresh_hz) { refresh_hz.clamp(30.0, 240.0) } else { 60.0 }
+    let dt_ms = 1000.0 / hz
+    if n == 1 {
+        out.push(PathSample { x: pts[0].x, y: pts[0].y, dt_ms, pressure: 0.5 })
+        return out
+    }
+    let hz_scale = hz / 60.0
+    let pi: f64 = 3.141_592_653_589_793
+    let seg_count = n - 1
+    for si in 0..seg_count {
+        let p0 = pts[si]
+        let p1 = pts[si + 1]
+        let dx = p1.x - p0.x
+        let dy = p1.y - p0.y
+        let seg_len = (dx * dx + dy * dy).sqrt()
+        let curv = turning_curvature(pts, si) + turning_curvature(pts, si + 1)
+        let raw_steps = (seg_len / 50.0) * hz_scale * (1.0 + curv * 0.75)
+        let steps_i = std.f64.ceil(raw_steps).to_u64()
+        let steps = if steps_i < 2 { 2 } else if steps_i > 64 { 64 } else { steps_i }
+        let start_k: u64 = if si == 0 { 0 } else { 1 }
+        for k in start_k..=steps {
+            let t = k.to_f64() / steps.to_f64()
+            let s = if style == 0u8 {
+                t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
+            } else if style == 1u8 {
+                t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
+            } else {
+                t
+            }
+            let px = p0.x + dx * s
+            let py = p0.y + dy * s
+            if style == 1u8 && k > 0 && k < steps {
+                let curl = beltrami_curl_2d(px, py, 0.045)
+                let amp = (seg_len * 0.08).clamp(0.0, 24.0) * (pi * t).sin()
+                px += curl.0 * amp
+                py += curl.1 * amp
+            }
+            let is_endpoint = (si == 0 && k == 0) || (si + 1 == seg_count && k == steps)
+            if !is_endpoint {
+                for bi in 0..bubbles.len() {
+                    let b = bubbles[bi]
+                    if b.2 > 0.0 {
+                        let routed = kerr_laminar_deflect(px, py, p1.x, p1.y, b.0, b.1, b.2 + 1.5, 0.9)
+                        px = routed.0
+                        py = routed.1
+                    }
+                }
+            }
+            let pressure = (0.2 + 0.6 * (4.0 * t * (1.0 - t))).clamp(0.2, 0.8)
+            out.push(PathSample { x: px, y: py, dt_ms, pressure })
+        }
+    }
+    out
+}
+
+/// Aspect-preserving downscale cap (e.g., `1920x1080`) using nearest-neighbor sampling.
+pub fn cap_rgb_image(img: RgbImage, max_w: u64, max_h: u64) -> RgbImage {
+    let w = img.width
+    let h = img.height
+    if w == 0 || h == 0 || max_w == 0 || max_h == 0 || (w <= max_w && h <= max_h) {
+        return RgbImage.clone_img(img)
+    }
+    let sx = max_w.to_f64() / w.to_f64()
+    let sy = max_h.to_f64() / h.to_f64()
+    let scale = if sx < sy { sx } else { sy }
+    let nw = std.f64.round(w.to_f64() * scale).to_u64()
+    let nh = std.f64.round(h.to_f64() * scale).to_u64()
+    let out_w = if nw == 0 { 1 } else if nw > max_w { max_w } else { nw }
+    let out_h = if nh == 0 { 1 } else if nh > max_h { max_h } else { nh }
+    let data = Vec.with_capacity_u8(out_w * out_h * 3)
+    let src = img.data.view_of()
+    for dy in 0..out_h {
+        let src_y = (dy * h) / out_h
+        for dx in 0..out_w {
+            let src_x = (dx * w) / out_w
+            let si = (src_y * w + src_x) * 3
+            data.push(src[si])
+            data.push(src[si + 1])
+            data.push(src[si + 2])
+        }
+    }
+    RgbImage { width: out_w, height: out_h, data }
+}
