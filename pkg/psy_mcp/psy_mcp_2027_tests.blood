@@ -1,12 +1,30 @@
 namespace psy_mcp
 
+priv fn serve_n_reqs_with_cfg(
+    listener: std.os.Fd,
+    root: str,
+    cfg: McpServerConfig,
+    count: u64,
+) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+    let sessions: Set<str> = Set.new()
+    let sid_seq: u64 = 0
+    let watch_bytes = std.bytes.of_str(psy_domain.render_watch_html())
+    for _ in 0..count {
+        let conn = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => break }
+        let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move conn); break } }
+        handle_http_connection(move conn, mut c, cfg, mut sessions, mut sid_seq, watch_bytes.view_of(), mut poller)
+        let _ = try std.sys.Poll.close(mut poller)
+    }
+    c.close()
+}
+
 priv fn serve_n_reqs_with_token(
     listener: std.os.Fd,
     root: str,
     token: str,
     count: u64,
 ) needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
     let cfg = McpServerConfig {
         tool_profile: .Full,
         host: "127.0.0.1",
@@ -18,16 +36,7 @@ priv fn serve_n_reqs_with_token(
         decks_port: 8789u16,
         allow_insecure_remote: false,
     }
-    let sessions: Set<str> = Set.new()
-    let sid_seq: u64 = 0
-    let watch_bytes = std.bytes.of_str(psy_domain.render_watch_html())
-    for _ in 0..count {
-        let conn = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => break }
-        let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move conn); break } }
-        handle_http_connection(move conn, mut c, cfg, mut sessions, mut sid_seq, watch_bytes.view_of(), mut poller)
-        let _ = try std.sys.Poll.close(mut poller)
-    }
-    c.close()
+    serve_n_reqs_with_cfg(listener, root, cfg, count)
 }
 
 priv fn http_call_raw(
@@ -64,26 +73,44 @@ test "2027 HTTP rooms, receipts, colleagues, seats, guest routes enforce Bearer 
                 psy_net.HttpHeader { name: "Authorization", value: "Bearer secret-2027" },
                 psy_net.HttpHeader { name: "Content-Type", value: "application/json" },
             ]
+            let h1_hdr: Vec<psy_net.HttpHeader> = [
+                psy_net.HttpHeader { name: "Authorization", value: "Bearer tok-h1-2027" },
+                psy_net.HttpHeader { name: "Content-Type", value: "application/json" },
+            ]
+            let h2_hdr: Vec<psy_net.HttpHeader> = [
+                psy_net.HttpHeader { name: "Authorization", value: "Bearer tok-h2-2027" },
+                psy_net.HttpHeader { name: "Content-Type", value: "application/json" },
+            ]
+            let cfg = McpServerConfig {
+                tool_profile: .Full,
+                host: "127.0.0.1",
+                port: 0u16,
+                auth_token: .Some(token),
+                principals: [
+                    psy_domain.AuthPrincipalRecord { id: "h1", role: "operator", token_sha256: psy_domain.hash_auth_token_sha256("tok-h1-2027") },
+                    psy_domain.AuthPrincipalRecord { id: "h2", role: "reviewer", token_sha256: psy_domain.hash_auth_token_sha256("tok-h2-2027") },
+                ],
+            }
             let results: Vec<(u16, str)> = []
             scope {
                 let cli = fork {
                     let out: Vec<(u16, str)> = []
                     // 1. Reject ?token= query param with 401
-                    out.push(http_call_raw("GET", "$base/rooms?token=$token", [], ""))
+                    out.push(http_call_raw("GET", "$base/rooms?token=secret-2027", [], ""))
                     // 2. GET /rooms with Bearer header
                     out.push(http_call_raw("GET", "$base/rooms", auth_hdr, ""))
                     // 3. POST /rooms
                     out.push(http_call_raw("POST", "$base/rooms", json_hdr, r#"{"room_id":"alpha","title":"Alpha Room"}"#))
-                    // 4. POST /rooms/alpha/presence (register both h1 operator and h2 reviewer)
-                    out.push(http_call_raw("POST", "$base/rooms/alpha/presence", json_hdr, r#"{"human_id":"h1","display_name":"Ada","role":"operator","cursor_x":40,"cursor_y":50,"bubble_radius":30}"#))
-                    out.push(http_call_raw("POST", "$base/rooms/alpha/presence", json_hdr, r#"{"human_id":"h2","display_name":"Grace","role":"reviewer","x":60,"y":70,"radius":25}"#))
+                    // 4. POST /rooms/alpha/presence (register both h1 operator and h2 reviewer via verified principal tokens)
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/presence", h1_hdr, r#"{"human_id":"h1","display_name":"Ada","role":"operator","cursor_x":40,"cursor_y":50,"bubble_radius":30}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/presence", h2_hdr, r#"{"human_id":"h2","display_name":"Grace","role":"reviewer","x":60,"y":70,"radius":25}"#))
                     // 5. POST /rooms/alpha/takeover (operator acquire)
-                    out.push(http_call_raw("POST", "$base/rooms/alpha/takeover", json_hdr, r#"{"cursor_id":"c1","human_id":"h1","role":"operator","op":"request","ttl_ms":30000}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/takeover", h1_hdr, r#"{"cursor_id":"c1","human_id":"h1","role":"operator","op":"request","ttl_ms":30000}"#))
                     // 6. POST /rooms/alpha/approve: reject missing esc_id, explicit create, 1st pending, 2nd approved
-                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", json_hdr, r#"{"human_id":"h1","summary":"deploy"}"#))
-                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", json_hdr, r#"{"action":"create","esc_id":"e1","human_id":"h1","summary":"deploy","required_k":2}"#))
-                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", json_hdr, r#"{"esc_id":"e1","human_id":"h1","role":"operator","summary":"deploy","required_k":2}"#))
-                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", json_hdr, r#"{"esc_id":"e1","human_id":"h2","role":"reviewer","summary":"deploy","required_k":2}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", h1_hdr, r#"{"human_id":"h1","summary":"deploy"}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", h1_hdr, r#"{"action":"create","esc_id":"e1","human_id":"h1","summary":"deploy","required_k":2}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", h1_hdr, r#"{"esc_id":"e1","human_id":"h1","role":"operator","summary":"deploy","required_k":2}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/alpha/approve", h2_hdr, r#"{"esc_id":"e1","human_id":"h2","role":"reviewer","summary":"deploy","required_k":2}"#))
                     // 7. POST /control/colleagues & GET /control/colleagues
                     out.push(http_call_raw("POST", "$base/control/colleagues", json_hdr, r#"{"colleague_id":"c-ada","name":"Ada","role":"qa","seat_id":"s-1"}"#))
                     out.push(http_call_raw("GET", "$base/control/colleagues", auth_hdr, ""))
@@ -95,7 +122,7 @@ test "2027 HTTP rooms, receipts, colleagues, seats, guest routes enforce Bearer 
                     out.push(http_call_raw("POST", "$base/guest/act", json_hdr, r#"{"seat_id":"s-1","action_class":"shell","input_trust":"trusted_local"}"#))
                     out
                 }
-                serve_n_reqs_with_token(listener, root, token, 15u64)
+                serve_n_reqs_with_cfg(listener, root, cfg, 15u64)
                 results = cli.join_ok()
             }
             assert results.len() == 15u64
@@ -166,20 +193,33 @@ test "2027 HTTP rooms return 404 on unknown room, enforce 5s default ttl, and bl
                     // 9-10: missing role fails closed to observer
                     out.push(http_call_raw("POST", "$base/rooms/beta/takeover", json_hdr, r#"{"cursor_id":"c1","human_id":"anon"}"#))
                     out.push(http_call_raw("POST", "$base/rooms/beta/approve", json_hdr, r#"{"esc_id":"e1","human_id":"anon"}"#))
-                    // 11: register op as operator and acquire takeover with default 5000ms ttl
+                    // 10: legacy single-token cannot register privileged operator role
                     out.push(http_call_raw("POST", "$base/rooms/beta/presence", json_hdr, r#"{"human_id":"op","role":"operator"}"#))
+                    // 11-12: admin token registers op as operator, then takeover succeeds with default 5000ms ttl
+                    let adm_hdr: Vec<psy_net.HttpHeader> = [
+                        psy_net.HttpHeader { name: "Authorization", value: "Bearer admin-2027-secret" },
+                        psy_net.HttpHeader { name: "Content-Type", value: "application/json" },
+                    ]
+                    out.push(http_call_raw("POST", "$base/rooms/beta/presence", adm_hdr, r#"{"human_id":"op","role":"operator"}"#))
                     let t0 = psy_storage.wall_timestamp_ms()
-                    out.push(http_call_raw("POST", "$base/rooms/beta/takeover", json_hdr, r#"{"cursor_id":"c1","human_id":"op"}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/beta/takeover", adm_hdr, r#"{"cursor_id":"c1","human_id":"op"}"#))
                     let t1 = psy_storage.wall_timestamp_ms()
                     (out, t0, t1)
                 }
-                serve_n_reqs_with_token(listener, root, token, 12u64)
+                let room_cfg = McpServerConfig {
+                    tool_profile: .Full,
+                    host: "127.0.0.1",
+                    port: 0u16,
+                    auth_token: .Some(token),
+                    admin_token: .Some("admin-2027-secret"),
+                }
+                serve_n_reqs_with_cfg(listener, root, room_cfg, 13u64)
                 let joined = cli.join_ok()
                 results = joined.0
                 before_ms = joined.1
                 after_ms = joined.2
             }
-            assert results.len() == 12u64
+            assert results.len() == 13u64
             assert results[0].0 == 404u16
             assert results[1].0 == 404u16
             assert results[2].0 == 404u16
@@ -190,9 +230,10 @@ test "2027 HTTP rooms return 404 on unknown room, enforce 5s default ttl, and bl
             assert results[7].0 == 403u16
             assert results[8].0 == 403u16
             assert results[9].0 == 403u16
-            assert results[10].0 == 200u16
+            assert results[10].0 == 403u16
             assert results[11].0 == 200u16
-            let t_raw = match psy_coord.json_field_raw(results[11].1, "takeover") {
+            assert results[12].0 == 200u16
+            let t_raw = match psy_coord.json_field_raw(results[12].1, "takeover") {
                 .Some(s) => s,
                 .None => "{}",
             }
@@ -367,6 +408,91 @@ test "expanded prometheus metrics and disabled otlp default" {
             assert text.contains("psycursis_otlp_dropped_spans_total 0")
             assert (try psy_coord.configure_otlp(mut c, "http://169.254.169.254", .None, "psy", "local")) is .Err(_)
             c.close()
+        }?
+    }
+}
+
+test "2027 HTTP per-principal hashed tokens enforce real k-of-n multi-sig separation" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 8 },
+        ) catch { _ => { assert false; return } }
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener) catch {
+            _ => { assert false; return }
+        }
+        std.test.with_temp_dir("psy_mcp_2027_principals_") { root =>
+            let base = "http://127.0.0.1:$port"
+            let obs_tok = "tok-obs-111"
+            let opa_tok = "tok-opa-222"
+            let revb_tok = "tok-revb-333"
+            let leg_tok = "tok-legacy-444"
+            let obs_h: Vec<psy_net.HttpHeader> = [
+                psy_net.HttpHeader { name: "Authorization", value: "Bearer tok-obs-111" },
+                psy_net.HttpHeader { name: "Content-Type", value: "application/json" },
+            ]
+            let opa_h: Vec<psy_net.HttpHeader> = [
+                psy_net.HttpHeader { name: "Authorization", value: "Bearer tok-opa-222" },
+                psy_net.HttpHeader { name: "Content-Type", value: "application/json" },
+            ]
+            let revb_h: Vec<psy_net.HttpHeader> = [
+                psy_net.HttpHeader { name: "Authorization", value: "Bearer tok-revb-333" },
+                psy_net.HttpHeader { name: "Content-Type", value: "application/json" },
+            ]
+            let leg_h: Vec<psy_net.HttpHeader> = [
+                psy_net.HttpHeader { name: "Authorization", value: "Bearer tok-legacy-444" },
+                psy_net.HttpHeader { name: "Content-Type", value: "application/json" },
+            ]
+            let cfg = McpServerConfig {
+                tool_profile: .Full,
+                host: "127.0.0.1",
+                port: 0u16,
+                auth_token: .Some(leg_tok),
+                principals: [
+                    psy_domain.AuthPrincipalRecord { id: "obs", role: "observer", token_sha256: psy_domain.hash_auth_token_sha256(obs_tok) },
+                    psy_domain.AuthPrincipalRecord { id: "op-a", role: "operator", token_sha256: psy_domain.hash_auth_token_sha256(opa_tok) },
+                    psy_domain.AuthPrincipalRecord { id: "rev-b", role: "reviewer", token_sha256: psy_domain.hash_auth_token_sha256(revb_tok) },
+                ],
+            }
+            let results: Vec<(u16, str)> = []
+            scope {
+                let cli = fork {
+                    let out: Vec<(u16, str)> = []
+                    // 0: create room
+                    out.push(http_call_raw("POST", "$base/rooms", opa_h, r#"{"room_id":"ms","title":"MultiSig"}"#))
+                    // 1-2: obs cannot claim operator or spoof op-a
+                    out.push(http_call_raw("POST", "$base/rooms/ms/presence", obs_h, r#"{"human_id":"obs","role":"operator"}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/ms/presence", obs_h, r#"{"human_id":"op-a","role":"observer"}"#))
+                    // 3: op-a registers itself
+                    out.push(http_call_raw("POST", "$base/rooms/ms/presence", opa_h, r#"{"human_id":"op-a","role":"operator"}"#))
+                    // 4: op-a creates 2-of-2 escalation
+                    out.push(http_call_raw("POST", "$base/rooms/ms/approve", opa_h, r#"{"action":"create","esc_id":"e2","summary":"prod deploy","required_k":2}"#))
+                    // 5: op-a casts 1st approval (pending)
+                    out.push(http_call_raw("POST", "$base/rooms/ms/approve", opa_h, r#"{"esc_id":"e2","human_id":"op-a"}"#))
+                    // 6: op-a cannot forge 2nd approval as rev-b
+                    out.push(http_call_raw("POST", "$base/rooms/ms/approve", opa_h, r#"{"esc_id":"e2","human_id":"rev-b"}"#))
+                    // 7: legacy single-token cannot approve required_k >= 2 even if omitting required_k
+                    out.push(http_call_raw("POST", "$base/rooms/ms/approve", leg_h, r#"{"esc_id":"e2","human_id":"rev-b","required_k":1}"#))
+                    // 8-9: rev-b registers itself and completes 2-of-2 approval
+                    out.push(http_call_raw("POST", "$base/rooms/ms/presence", revb_h, r#"{"human_id":"rev-b","role":"reviewer"}"#))
+                    out.push(http_call_raw("POST", "$base/rooms/ms/approve", revb_h, r#"{"esc_id":"e2","human_id":"rev-b"}"#))
+                    out
+                }
+                serve_n_reqs_with_cfg(listener, root, cfg, 10u64)
+                results = cli.join_ok()
+            }
+            assert results.len() == 10u64
+            assert results[0].0 == 200u16
+            assert results[1].0 == 403u16
+            assert results[2].0 == 403u16
+            assert results[3].0 == 200u16
+            assert results[4].0 == 200u16
+            assert results[5].0 == 200u16 && results[5].1.contains("\"status\":\"pending\"")
+            assert results[6].0 == 403u16
+            assert results[7].0 == 403u16
+            assert results[8].0 == 200u16
+            assert results[9].0 == 200u16 && results[9].1.contains("\"status\":\"approved\"")
         }?
     }
 }

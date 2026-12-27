@@ -9,7 +9,16 @@ test "ACP provider specs, JSON-RPC builders, and permission policy enforcement" 
     assert cop.args[0] == "--acp"
     let claude = resolve_acp_provider_spec("claude", .None)?
     assert claude.name == "claude" && claude.command == "claude"
-    assert claude.args.len() >= 2u64 && claude.args[0] == "--output-format" && claude.args[1] == "stream-json"
+    assert claude.args.len() >= 5u64 && claude.args[0] == "-p" && claude.args[1] == "--output-format" && claude.args[2] == "stream-json" && claude.args[3] == "--input-format" && claude.args[4] == "stream-json"
+    assert wire_protocol_for_provider("claude") == .ClaudeStreamJson
+    assert wire_protocol_for_provider("codex") == .CodexAppServer
+    assert wire_protocol_for_provider("opencode") == .AcpJsonRpc
+    assert build_claude_user_message_json("hello").contains("\"type\":\"user\"")
+    assert build_claude_control_response_json("rq-1", false).contains("\"behavior\":\"deny\"")
+    assert build_codex_initialized_rpc().contains("\"method\":\"initialized\"")
+    assert build_codex_thread_start_rpc(2u64, "/repo").contains("\"method\":\"thread/start\"")
+    assert build_codex_turn_start_rpc(3u64, "thr_1", "hi").contains("\"method\":\"turn/start\"")
+    assert build_codex_approval_response("9", false).contains("\"decision\":\"decline\"")
     let codex = resolve_acp_provider_spec("codex", .None)?
     assert codex.name == "codex" && codex.command == "codex"
     assert codex.args.len() >= 1u64 && codex.args[0] == "app-server"
@@ -130,5 +139,93 @@ test "validate_blooddb_name accepts safe names and rejects injection/traversal" 
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let d = discover_blooddb()
         assert d.is_none() || (d ?? "").len() > 0u64
+    }
+}
+
+test "pop_ndjson_line_bytes preserves multi-byte UTF-8 split across chunks" {
+    let raw = std.bytes.of_str("{\"text\":\"🚀日本語\"}\r\n{\"next\":1}\n")
+    let rv = raw.view_of()
+    let buf = std.bytes.Bytes.new()
+    // Feed first 12 bytes (cuts mid-way inside 4-byte 🚀 UTF-8 sequence)
+    for i in 0..12u64 {
+        buf.push_byte(rv[i])
+    }
+    assert pop_ndjson_line_bytes(mut buf).is_none()
+    // Feed next 4 bytes (cuts mid-way inside 3-byte 日 UTF-8 sequence)
+    for i in 12..16u64 {
+        buf.push_byte(rv[i])
+    }
+    assert pop_ndjson_line_bytes(mut buf).is_none()
+    // Feed remainder
+    for i in 16..rv.len() {
+        buf.push_byte(rv[i])
+    }
+    let l1 = pop_ndjson_line_bytes(mut buf)
+    assert l1 == .Some("{\"text\":\"🚀日本語\"}")
+    let l2 = pop_ndjson_line_bytes(mut buf)
+    assert l2 == .Some("{\"next\":1}")
+    assert pop_ndjson_line_bytes(mut buf).is_none()
+}
+
+test "native claude stream-json and codex app-server mock subprocess roundtrips" {
+    if std.os.windows() {
+        return
+    }
+    provide { std.sys.Host } {
+        let claude_script = r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "user":
+        print(json.dumps({"type":"system","subtype":"init","session_id":"cl-sess-1"}), flush=True)
+        print(json.dumps({"type":"stream","delta":{"text":"hi "}}), flush=True)
+        print(json.dumps({"type":"stream","delta":{"text":"from claude"}}), flush=True)
+        print(json.dumps({"type":"result","session_id":"cl-sess-1","result":"hi from claude","is_error":False}), flush=True)
+        break
+"#
+        let codex_script = r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"serverInfo":{"name":"mock-codex"}}}), flush=True)
+    elif m == "thread/start":
+        print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{"thread":{"id":"thr-42"}}}), flush=True)
+    elif m == "turn/start":
+        print(json.dumps({"jsonrpc":"2.0","method":"item/delta","params":{"delta":"ok codex"}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":77,"method":"item/commandExecution/requestApproval","params":{"title":"rm -rf /"}}), flush=True)
+        dec_line = sys.stdin.readline()
+        dec = json.loads(dec_line)
+        assert dec["result"]["decision"] == "decline"
+        print(json.dumps({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"turn-1"}}}), flush=True)
+        break
+"#
+        let pol = psy_domain.SecurityPolicy { block_destructive: true, redact_secrets: true }
+
+        let c_spec = AcpProviderSpec { name: "claude", command: "python3", args: ["-c", claude_script] }
+        let cs = AcpSession.spawn(c_spec, "")?
+        let c_res = try {
+            let c_sid = cs.handshake("", [], 5000u64)?
+            let c_turn = cs.prompt("ping", pol, true, 5000u64)?
+            (c_sid, c_turn)
+        }
+        cs.close()
+        let (c_sid, c_turn) = c_res?
+        assert c_sid == "claude-stream"
+        assert c_turn.ok && c_turn.session_id == "cl-sess-1" && c_turn.text == "hi from claude"
+
+        let x_spec = AcpProviderSpec { name: "codex", command: "python3", args: ["-c", codex_script] }
+        let xs = AcpSession.spawn(x_spec, "")?
+        let x_res = try {
+            let x_sid = xs.handshake("/repo", [], 5000u64)?
+            let x_turn = xs.prompt("ping", pol, true, 5000u64)?
+            (x_sid, x_turn)
+        }
+        xs.close()
+        let (x_sid, x_turn) = x_res?
+        assert x_sid == "thr-42"
+        assert x_turn.ok && x_turn.session_id == "thr-42" && x_turn.text == "ok codex" && x_turn.permissions_denied == 1u64
     }
 }

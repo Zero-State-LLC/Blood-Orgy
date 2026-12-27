@@ -12,6 +12,8 @@ priv struct CliOpts {
     pub host: str = "127.0.0.1",
     pub port: u16 = 8790u16,
     pub auth_token: Option<str> = .None,
+    pub admin_token: Option<str> = .None,
+    pub principals_path: Option<str> = .None,
     pub allowed_origins: Vec<str> = [],
     pub cdp_url: Option<str> = .None,
     pub cdp_port: u16 = 9222u16,
@@ -182,6 +184,16 @@ priv fn parse_args(args: Vec<str>) -> CliOpts {
         }
         if a == "--auth-token" && i + 1 < args.len() {
             o.auth_token = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--admin-token" && i + 1 < args.len() {
+            o.admin_token = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--principals" && i + 1 < args.len() {
+            o.principals_path = .Some(next_val.clone())
             i = i + 2
             continue
         }
@@ -499,6 +511,9 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     let reel_title = "Swarmsight Proof Reel"
     let reel_out = "reel.mp4"
     let reel_events_path = ""
+    let mint_id = ""
+    let mint_role = "observer"
+    let mint_principals_path = ""
     let pos: Vec<str> = []
     let i: u64 = 1
     while i < opts.sub_args.len() {
@@ -558,6 +573,15 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         } else if a == "--events" && i + 1 < opts.sub_args.len() {
             reel_events_path = nv.clone()
             i = i + 2
+        } else if a == "--id" && i + 1 < opts.sub_args.len() {
+            mint_id = nv.clone()
+            i = i + 2
+        } else if a == "--role" && i + 1 < opts.sub_args.len() {
+            mint_role = nv.clone()
+            i = i + 2
+        } else if a == "--principals" && i + 1 < opts.sub_args.len() {
+            mint_principals_path = nv.clone()
+            i = i + 2
         } else if a == "--host" && i + 1 < opts.sub_args.len() {
             host = nv.clone()
             i = i + 2
@@ -577,6 +601,45 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             pos.push(a.clone())
             i = i + 1
         }
+    }
+
+    if action == "auth-mint" {
+        let eff_id = mint_id.trim()
+        if !psy_domain.validate_principal_id(eff_id) {
+            std.sys.Stdio.eprintln("usage: blood-orgy do auth-mint --id <id> --role <admin|operator|reviewer|observer|agent> [--principals PATH]")
+            return 2
+        }
+        let parsed_role = match psy_domain.parse_principal_role(mint_role) {
+            .Some(r) => r,
+            .None => {
+                std.sys.Stdio.eprintln("blood-orgy do auth-mint: invalid --role '$mint_role' (expected admin, operator, reviewer, observer, or agent)")
+                return 2
+            },
+        }
+        let eff_path = if !mint_principals_path.trim().is_empty() {
+            mint_principals_path.trim().clone()
+        } else if opts.principals_path is .Some(p) && !p.trim().is_empty() {
+            p.trim().clone()
+        } else {
+            psy_storage.join_path(ddir, "principals.json")
+        }
+        let rand_hex = psy_storage.random_hex(32) catch {
+            e => {
+                std.sys.Stdio.eprintln("blood-orgy do auth-mint: RNG failure: ${e.message}")
+                return 2
+            },
+        }
+        let raw_token = "borg_tok_$rand_hex"
+        let digest = psy_domain.hash_auth_token_sha256(raw_token)
+        let role_tag = psy_domain.principal_role_tag(parsed_role)
+        let _ = psy_storage.upsert_principal_hash(eff_path, eff_id, role_tag, digest) catch {
+            e => {
+                std.sys.Stdio.eprintln("blood-orgy do auth-mint: failed updating principals store: ${e.message}")
+                return 2
+            },
+        }
+        stdout_println("{\"ok\":true,\"id\":\"${psy_domain.escape_json_str(eff_id)}\",\"role\":\"$role_tag\",\"token\":\"$raw_token\",\"token_sha256\":\"$digest\",\"principals_path\":\"${psy_domain.escape_json_str(eff_path)}\"}")
+        return 0
     }
 
     if action == "team" {
@@ -1484,12 +1547,33 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         .Some(t) => .Some(t),
         .None => psy_storage.env_with_legacy("BLOOD_ORGY_AUTH_TOKEN", "PSYCURSIS_AUTH_TOKEN"),
     }
+    let effective_admin_token: Option<str> = match opts.admin_token {
+        .Some(t) => .Some(t),
+        .None => std.sys.Env.var_non_empty("BLOOD_ORGY_ADMIN_TOKEN"),
+    }
+    let effective_principals_path: Option<str> = match opts.principals_path {
+        .Some(p) => .Some(p),
+        .None => std.sys.Env.var_non_empty("BLOOD_ORGY_PRINCIPALS_FILE"),
+    }
+    let loaded_principals: Vec<psy_domain.AuthPrincipalRecord> = match effective_principals_path {
+        .Some(p) => psy_storage.load_principals_file(p) catch {
+            e => {
+                std.sys.Stdio.eprintln("blood-orgy: failed to load principals file '$p': ${e.message}")
+                coord.close()
+                close_launched(move launched_child)
+                return 2
+            },
+        },
+        .None => [],
+    }
     let cfg = psy_mcp.McpServerConfig {
         tool_profile: profile,
         reflex_profile: reflex_prof,
         host: opts.host,
         port: opts.port,
         auth_token: effective_auth_token,
+        admin_token: effective_admin_token,
+        principals: loaded_principals,
         allowed_origins: opts.allowed_origins,
         serve_decks: opts.serve_decks,
         decks_dir: opts.decks_dir,

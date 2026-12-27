@@ -1,0 +1,214 @@
+namespace psy_domain
+
+/// Authorization role bound to a verified bearer principal.
+@derive(Copy, Eq, Show)
+pub enum PrincipalRole {
+    Admin,
+    Operator,
+    Reviewer,
+    Observer,
+    Agent,
+}
+
+/// Strictly parse a principal role wire tag. Returns `.None` for unknown values.
+pub fn parse_principal_role(raw: str) -> Option<PrincipalRole> {
+    let low = ascii_lower(raw.trim())
+    if low == "admin" {
+        return .Some(.Admin)
+    }
+    if low == "operator" {
+        return .Some(.Operator)
+    }
+    if low == "reviewer" {
+        return .Some(.Reviewer)
+    }
+    if low == "observer" {
+        return .Some(.Observer)
+    }
+    if low == "agent" {
+        return .Some(.Agent)
+    }
+    .None
+}
+
+/// Canonical lowercase wire tag for a `PrincipalRole`.
+pub fn principal_role_tag(role: PrincipalRole) -> str {
+    match role {
+        .Admin => "admin",
+        .Operator => "operator",
+        .Reviewer => "reviewer",
+        .Observer => "observer",
+        .Agent => "agent",
+    }
+}
+
+/// Map a `PrincipalRole` to its room governance `HumanRole` (least privilege).
+pub fn principal_role_to_human_role(role: PrincipalRole) -> HumanRole {
+    match role {
+        .Admin => .Operator,
+        .Operator => .Operator,
+        .Reviewer => .Reviewer,
+        .Observer => .Observer,
+        .Agent => .Observer,
+    }
+}
+
+/// Validate a principal identifier: non-empty, <= 64 bytes, ASCII `[a-zA-Z0-9._-]`, no leading `-`.
+pub fn validate_principal_id(id: str) -> bool {
+    let t = id.trim()
+    if t.is_empty() || t.len() > 64u64 || t != id {
+        return false
+    }
+    if t.byte(0u64) == 45u8 {
+        return false
+    }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        let ok = is_ascii_alnum(b) || b == 46u8 || b == 95u8 || b == 45u8
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Return true if `s` is a valid 64-character lowercase/uppercase hex SHA-256 digest.
+pub fn is_valid_sha256_hex(s: str) -> bool {
+    let t = s.trim()
+    if t.len() != 64u64 {
+        return false
+    }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        let is_hex = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+        if !is_hex {
+            return false
+        }
+    }
+    true
+}
+
+/// Stored principal entry referencing only a SHA-256 hash of the bearer token (never plaintext).
+@derive(Eq, Show, std.Json)
+pub struct AuthPrincipalRecord {
+    pub id: str,
+    pub role: str,
+    pub token_sha256: str,
+}
+
+/// Verified caller identity resolved strictly from the `Authorization: Bearer` header.
+@derive(Eq, Show)
+pub struct VerifiedPrincipal {
+    pub id: str,
+    pub role: PrincipalRole,
+    pub is_admin_token: bool,
+    pub is_legacy_single_token: bool,
+    pub is_unauthenticated_local: bool,
+}
+
+/// Compute lowercase hex SHA-256 digest for a bearer token.
+pub fn hash_auth_token_sha256(token: str) -> str {
+    sha256_hex(token)
+}
+
+/// Constant-time string equality (scans full max length without early exit).
+pub fn constant_time_str_eq(a: str, b: str) -> bool {
+    let max_len = if a.len() >= b.len() { a.len() } else { b.len() }
+    let diff: u8 = if a.len() == b.len() { 0u8 } else { 1u8 }
+    for i in 0..max_len {
+        let ab: u8 = if i < a.len() { a.byte(i) } else { 0u8 }
+        let bb: u8 = if i < b.len() { b.byte(i) } else { 0u8 }
+        diff = diff | (ab ^ bb)
+    }
+    diff == 0u8
+}
+
+/// Authenticate a bearer token against `--admin-token`, hashed `principals`, and legacy `--auth-token`.
+///
+/// Precedence:
+/// 1. When zero auth mechanisms are configured, returns `.Some(local-dev)` (`is_unauthenticated_local: true`).
+/// 2. Missing/empty bearer returns `.None`.
+/// 3. `--admin-token` matches via constant-time comparison -> `VerifiedPrincipal(id: "admin", role: .Admin, is_admin_token: true)`.
+/// 4. Hashed `principals` are scanned in full (no early exit) using SHA-256 + constant-time comparison.
+/// 5. Legacy single `--auth-token` maps strictly to `role: .Observer` (`is_legacy_single_token: true`).
+pub fn authenticate_principal(
+    bearer: Option<str>,
+    principals: [AuthPrincipalRecord],
+    admin_token: Option<str>,
+    legacy_auth_token: Option<str>,
+) -> Option<VerifiedPrincipal> {
+    let admin_s = match admin_token {
+        .Some(a) => a.trim(),
+        .None => "",
+    }
+    let legacy_s = match legacy_auth_token {
+        .Some(l) => l.trim(),
+        .None => "",
+    }
+    let has_admin = !admin_s.is_empty()
+    let has_legacy = !legacy_s.is_empty()
+    let has_principals = principals.len() > 0u64
+
+    if !has_admin && !has_legacy && !has_principals {
+        return .Some(VerifiedPrincipal {
+            id: "local-dev",
+            role: .Admin,
+            is_admin_token: false,
+            is_legacy_single_token: false,
+            is_unauthenticated_local: true,
+        })
+    }
+    let tok = match bearer {
+        .Some(raw) => raw.trim(),
+        .None => return .None,
+    }
+    if tok.is_empty() {
+        return .None
+    }
+
+    if has_admin && constant_time_str_eq(tok, admin_s) {
+        return .Some(VerifiedPrincipal {
+            id: "admin",
+            role: .Admin,
+            is_admin_token: true,
+            is_legacy_single_token: false,
+            is_unauthenticated_local: false,
+        })
+    }
+
+    let matched: Option<VerifiedPrincipal> = .None
+    if has_principals {
+        let got_hash = hash_auth_token_sha256(tok)
+        for i in 0..principals.len() {
+            let rec = principals[i]
+            let rec_hash = ascii_lower(rec.token_sha256.trim())
+            if is_valid_sha256_hex(rec_hash) && constant_time_str_eq(got_hash, rec_hash) {
+                if validate_principal_id(rec.id) {
+                    if parse_principal_role(rec.role) is .Some(pr) {
+                        matched = .Some(VerifiedPrincipal {
+                            id: rec.id.clone(),
+                            role: pr,
+                            is_admin_token: pr == .Admin,
+                            is_legacy_single_token: false,
+                            is_unauthenticated_local: false,
+                        })
+                    }
+                }
+            }
+        }
+    }
+    if matched.is_some() {
+        return matched
+    }
+
+    if has_legacy && constant_time_str_eq(tok, legacy_s) {
+        return .Some(VerifiedPrincipal {
+            id: "legacy-bearer",
+            role: .Observer,
+            is_admin_token: false,
+            is_legacy_single_token: true,
+            is_unauthenticated_local: false,
+        })
+    }
+    .None
+}

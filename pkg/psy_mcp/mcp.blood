@@ -9,6 +9,8 @@ pub struct McpServerConfig {
     pub host: str = "127.0.0.1",
     pub port: u16 = 8790,
     pub auth_token: Option<str> = .None,
+    pub admin_token: Option<str> = .None,
+    pub principals: Vec<psy_domain.AuthPrincipalRecord> = [],
     pub allowed_origins: Vec<str> = [],
     pub serve_decks: bool = false,
     pub decks_dir: str = "assets/decks",
