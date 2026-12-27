@@ -47,6 +47,7 @@ These projects are invoked as external processes/protocols or CI tooling and are
 | Project | License | Boundary |
 |---|---|---|
 | [`juliomatcom/xade-code`](https://github.com/juliomatcom/xade-code) | MITNC-1.0 | Zero source copied. Interoperates only via public ACP NDJSON JSON-RPC 2.0, CLI discovery, and markdown memory import. |
+| [`ag-ui-protocol/ag-ui`](https://github.com/ag-ui-protocol/ag-ui) | MIT | Zero source copied. Clean-room AG-UI 1.0 SSE wire bridge implemented in `pkg/psy_domain/ag_ui_pawl.blood`. |
 
 ## Policy for Future `blood pkg add` Dependencies
 

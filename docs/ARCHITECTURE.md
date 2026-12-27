@@ -1,19 +1,20 @@
-# Architecture — Psycursis Blood Edition (v9.3.1)
+# Architecture — Blood-Orgy (v10.0.0)
 
-Psycursis-blood is a complete rewrite of Psycursis v8.6.0 (previously ~34.3K LOC Python + ~4.6K LOC Rust) into a single **9-member capability-isolated Blood workspace** compiling to one **`3.81 MiB` (`3,998,832 B`)** native executable (`-O3`, `< 5 MiB` budget) with zero external runtime dependencies. See [`docs/ATLAS.md`](./ATLAS.md) for the capability DAG and cross-repo parity matrix.
+`Blood-Orgy` (evolved in-place from `Psycursis-blood`) is a single **9-member capability-isolated Blood `0.0.25` workspace** compiling to one **`4.57 MiB` (`4,793,568 B`)** native executable (`-O3`, `< 8 MiB` budget) with **6 verified `package.lock` dependencies** (`inet`, `bm25`, transitive `bitmap`, `hnsw`, `raft`, `yamux`) and zero required runtime dependencies. See [`docs/ATLAS.md`](./ATLAS.md), [`ECOSYSTEM.md`](../ECOSYSTEM.md), and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 ## Capability-Isolated Dependency DAG
 
 ```text
 psy_types (caps: [])
   ├── psy_vision (caps: [])        ── replaces rust/psycursis-core & rust/psycursis-overlay
-  └── psy_domain (caps: [])        ── pure policy, SSRF, DAG, WebMCP, SmartAct, AG-UI, Pawl, /watch UI
-        └── psy_storage            caps: [.Fs, .Env, .Random, .Clock]
+  └── psy_domain (caps: [])        ── pure policy (inet), bm25/bitmap, raft/yamux, auth_principals,
+                                      durable_actors, DAG, WebMCP, SmartAct, AG-UI, Pawl, /watch UI
+        └── psy_storage            caps: [.Fs, .Env, .Random, .Clock, .Scheduler]  (+ hnsw, 0600 principals)
               └── psy_net          caps: [.Net, .Clock, .Random, .Fs, .Env, .Process, .Scheduler]
                     └── psy_backends   caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]
                           └── psy_coord    caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]
                                 └── psy_mcp    caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
-                                      └── app/psycursis (entry: psycursis.main)
+                                      └── app/blood_orgy (entry: blood_orgy.main / borg)
 ```
 
 Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `package.blood` — enforced at compile time by Blood and checked by `G1-workspace-and-types`.

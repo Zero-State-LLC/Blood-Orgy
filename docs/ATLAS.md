@@ -4,7 +4,7 @@ Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Blo
 
 ## Identity
 
-- **What it is:** Single-binary native **Blood `0.0.25`** multi-agent coordination engine & ecosystem showcase (**9-member capability-isolated workspace**, `< 8 MiB` `-O3` core binary budget) shipping `75+` MCP tools (exact `core: 15` / `browser: 35` / `qa: 47` subset parity), pinned `Apache-2.0` packages (`inet`, `bm25`, `hnsw`), optional `MIT`/`Apache-2.0` external adapters (`BloodDB`, `argos`, `blood-computer-use`, `blade`, `dracula`, `blood-mcp`, `acp-blood` `507bb6e`, all 6 agent providers), pure `caps: []` durable actors, JS guard split (`overlay_js_guard.blood`), perceptual freshness & `Starlark-Core`/`WASM` MVP cartridges, universal cross-OS surface adapters, `--doctor` `"ecosystem"` discovery, and Swarmsight `/watch` + [`VISUAL_BIBLE.md`](./design/VISUAL_BIBLE.md).
+- **What it is:** Single-binary native **Blood `0.0.25`** multi-agent coordination engine & ecosystem showcase (**9-member capability-isolated workspace**, `< 8 MiB` `-O3` core binary budget) shipping `75+` MCP tools (exact `core: 15` / `browser: 35` / `qa: 47` subset parity), **6 verified `package.lock` dependencies** (`inet`, `bm25`, transitive `bitmap`, `hnsw`, `raft`, `yamux`), **22 optional `MIT`/`Apache-2.0` external adapters** (`blood-browser`, `bloodwright`, `devour`, `pawl-blood`, `BloodDB`, `argos`, `blood-computer-use`, `blade`, `dracula`, `acp-blood` `507bb6e`, `claude-agents-sdk-blood`, `codex-sdk-blood`, `blood-mcp`, `bloodmotion`, `bloodshot`, `batatui`, experimental `blood-rtc`, `blood-transfusion`, `blood-infer`, `llama.blood`, `bloodleaks`, `bashkit`), per-principal SHA-256 hashed auth (`auth_principals.blood`, `http_auth.blood`), pure `caps: []` durable actors, JS guard split (`overlay_js_guard.blood`), perceptual freshness & `Starlark-Core`/`WASM` MVP cartridges, universal cross-OS surface adapters, `--doctor` `"ecosystem"` discovery, and Swarmsight `/watch` + [`VISUAL_BIBLE.md`](./design/VISUAL_BIBLE.md).
 - **What it is not:** A Python/Rust wrapper, a JS/TS runtime host, a wlroots-only Wayland stack, a vendorer of non-permissive (`NONE`, `NOASSERTION`, GPL, `MITNC-1.0`) code, or an unaudited TLS/crypto provider (see **Security Caveats** below).
 - **Evidence paths:** `VERSION` (`10.0.0`), `package.lock` (6 verified deps incl. `yamux` & `raft`), `ECOSYSTEM.md`, `THIRD_PARTY_NOTICES.md`, `pawl.toml`, `pawl.baseline.json`, `docs/design/VISUAL_BIBLE.md`, `scripts/gates/g1..g10`, `scripts/verify_phase3_ecosystem.py`, `scripts/verify_phase4_ecosystem.py`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
 - **Governance posture:** Compile-time `caps: []` purity on `psy_types`, `psy_vision`, and `psy_domain`; linear resource ownership on OS/VM/CDP handles; `pkg/psy_mcp/catalog.blood` protected at 75 tools; header-only Bearer auth; fail-closed `TaintFirewall` (`TAINT_UNTRUSTED_VISUAL`).
@@ -15,13 +15,13 @@ Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Blo
 flowchart TB
   TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (10.0.0)"]
   VISION["pkg/psy_vision\ncaps: []\nPNG, diff, SSIM/dHash, Boids/Kerr/Beltrami,\ncoherence, reflex_vision"]
-  DOMAIN["pkg/psy_domain\ncaps: []\npolicy, durable_actors, overlay_js_guard,\nstarlark_vm, wasm_vm, ag_ui_pawl, overlay_watch"]
-  STORAGE["pkg/psy_storage\ncaps: [Fs, Env, Random, Clock, Scheduler]\natomic I/O, ActionCache, AuthProfileStore, Trace, hybrid_memory (hnsw)"]
-  NET["pkg/psy_net\ncaps: [Net, Clock, Random, Fs, Env, Process, Scheduler]\nHTTP/1.1 Poll, WS, CDP, FleetMesh, visual_grounder"]
+  DOMAIN["pkg/psy_domain\ncaps: []\npolicy(inet), hybrid(bm25/bitmap), mesh_consensus(raft/yamux),\nauth_principals, durable_actors, overlay_js_guard, starlark_vm, wasm_vm, /watch"]
+  STORAGE["pkg/psy_storage\ncaps: [Fs, Env, Random, Clock, Scheduler]\natomic I/O, ActionCache, AuthProfileStore, principals.json,\nTrace, hybrid_memory (hnsw), xade_memory"]
+  NET["pkg/psy_net\ncaps: [Net, Clock, Random, Fs, Env, Process, Scheduler]\nHTTP/1.1 Poll, WS, CDP, ACP+claude/codex, Bloodwright,\nBloodDB/Phase3/Phase4 adapters, OTLP, FleetMesh, visual_grounder"]
   BACKENDS["pkg/psy_backends\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nMock, MPX, MultiTouch, CUA, NOCA, WindowsUIA, universal_surface"]
-  COORD["pkg/psy_coord\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nCoordinator, coord_cdp/swarm/platform/reflex"]
-  MCP["pkg/psy_mcp\ncaps: [Net, Fs, Process, Env, Stdio, Clock, Random, Scheduler]\ncatalog (75, protected), mcp (reflex profile), http/stdio"]
-  APP["app/blood_orgy\nmain.blood: blood-orgy / borg CLI, do run|eval|goal|conformance,\nbench, reflex-bench, overlay-probe"]
+  COORD["pkg/psy_coord\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nCoordinator, coord_cdp/swarm/platform/actors/memory/phase4/reflex"]
+  MCP["pkg/psy_mcp\ncaps: [Net, Fs, Process, Env, Stdio, Clock, Random, Scheduler]\ncatalog (75, protected), mcp (reflex), http_auth, http/stdio"]
+  APP["app/blood_orgy\nmain.blood: blood-orgy / borg CLI, do auth-mint|team|blood-check|\nscan-secrets|sandbox-exec|reel|tui|run|eval|goal|conformance"]
 
   TYPES --> VISION
   TYPES --> DOMAIN
@@ -44,7 +44,7 @@ flowchart TB
 | `WsClient` | `pkg/psy_net/ws.blood` | explicit close | RFC 6455 WebSocket socket |
 | `CdpSession` | `pkg/psy_net/cdp.blood` | explicit close | Live CDP tab session (closed-tab fail-fast) |
 | `BloodwrightSession` | `pkg/psy_net/bloodwright.blood` | `BloodwrightSession.close(move s)` | Native Bloodwright NDJSON stdio pipe agent session (`chromium`/`firefox`/`webkit`) |
-| `AcpSession` | `pkg/psy_net/acp.blood` | `AcpSession.close(move s)` | Clean-room ACP NDJSON JSON-RPC 2.0 agent CLI session (`agy`/`opencode`/`grok`/`copilot`) & `xade --mcp-tools` verifier |
+| `AcpSession` | `pkg/psy_net/acp.blood` | `AcpSession.close(move s)` | Byte-buffered UTF-8 NDJSON session across all 6 providers (`agy`/`opencode`/`grok`/`copilot` ACP, native `claude` stream-json, native `codex app-server`), `blood-mcp`, and `xade --mcp-tools` |
 | `Coordinator` | `pkg/psy_coord/coord.blood` | `Coordinator.close(move c)` | Root pool, stores, and backend owner |
 | `ParcelSeal` / `MitosisShard` | `pkg/psy_domain/parcel_sightlines.blood` | `split_mitosis` / `merge_mitosis` / `release_parcel` | Compile-time exclusive zone ownership (`caps: []`) |
 | `CartridgeRuntime` | `pkg/psy_domain/starlark_vm.blood` | `CartridgeRuntime.close(move rt)` | Hermetic VM state, `FuelBudget`, SHA-256, lazy cache flag |
@@ -65,14 +65,14 @@ flowchart TB
 | `pkg/psy_backends/` (`+ universal_surface.blood`) | `backends/{mock,mpx_x11,multitouch,cua_driver,noca_lite,windows_desktop,universal_surface}.py` | `g5_net.sh`, `do conformance` | PASS (`16/16` replay fixtures, honest live probes) |
 | `pkg/psy_coord/` (`+ coord_reflex.blood`, `coord_bloodwright.blood`) | `coordinator.py`, `coord_{cdp,swarm,platform,reflex}.py` | `g6_mcp_parity.sh`, `g7_live_chromium.sh` | PASS (`159` Chromium E2E green) |
 | `pkg/psy_mcp/` (`catalog.blood` protected, `mcp.blood` `reflex_profile`) | `mcp_schemas.py`, `mcp_server.py`, `http_transport.py`, `harness.py` | `g6_mcp_parity.sh` | PASS (`15/35/47/75` + `cua:12`, `reflex:5`) |
-| `app/psycursis/main.blood` (`do run\|eval\|goal\|conformance`, `reflex-bench`) | `cli.py`, `cli_daemon.py`, `cli_reflex.py`, `examples/reflex_benchmark.py` | `g8_cli_daemon.sh`, `g9_quality.sh` | PASS (`3,998,832 B` `-O3`, `0` lint warnings) |
-| `pawl.toml` / `PAWL_DEBT.md` | `pawl.toml` / `PAWL_DEBT.md` | `g10_pawl_blood.sh` | SKIP locally (missing LLVM 18 for `pawl-blood`; `tomllib` validated) |
+| `app/blood_orgy/main.blood` (`do auth-mint\|team\|blood-check\|scan-secrets\|sandbox-exec\|reel\|tui\|run\|eval\|goal\|conformance`, `reflex-bench`) | `cli.py`, `cli_daemon.py`, `cli_reflex.py`, `examples/reflex_benchmark.py` | `g8_cli_daemon.sh`, `g9_quality.sh` | PASS (`4,793,568 B` / `4.57 MiB` `-O3`, `220/220` release tests, `0` lint warnings) |
+| `pawl.toml` / `PAWL_DEBT.md` | `pawl.toml` / `PAWL_DEBT.md` | `g10_pawl_blood.sh` | PASS locally & CI (`0/0/3/75/245414`) |
 
 ## Security Caveats & Open Upstream Tracking
 
-- **Pre-alpha `std.crypto` & missing `std.sys.Net` TLS ([Issue #8](https://github.com/Zero-State-LLC/Psycursis-blood/issues/8)):** Blood's `std.crypto` is documented upstream as early pre-alpha/unaudited, and `std.sys.Net` does not link TLS (`https://` / `wss://` return `PsyError.unsupported`). `--doctor` reports both explicitly in `tls_crypto_readiness`.
-- **Artifact confinement:** `confine_artifact_path` rejects symlinks and escapes outside `PSYCURSIS_HOME` (default `~/.psycursis`). `scripts/verify_live_chromium.py` isolates test output via `PSYCURSIS_HOME=<tmp_dir>`.
-- **Binary size budget:** `< 5,242,880 B` (`5 MiB`) — measured **`3,998,832 B`** (`3.81 MiB`, `1,244,048 B` headroom).
+- **Pre-alpha `std.crypto` & missing `std.sys.Net` TLS ([Issue #8](https://github.com/Zero-State-LLC/Blood-Orgy/issues/8)):** Blood's `std.crypto` is documented upstream as early pre-alpha/unaudited, and `std.sys.Net` does not link TLS (`https://` / `wss://` return `PsyError.unsupported`). `--doctor` reports both explicitly in `tls_crypto_readiness`.
+- **Artifact confinement:** `confine_artifact_path` rejects symlinks and escapes outside `BLOOD_ORGY_HOME` (legacy fallback `PSYCURSIS_HOME`, default `~/.blood-orgy`). `scripts/verify_live_chromium.py` isolates test output via a temp directory.
+- **Binary size budget:** `< 8,388,608 B` (`8 MiB`) — measured **`4,793,568 B`** (`4.57 MiB`, `3,595,040 B` headroom).
 
 ## Navigation Map
 
