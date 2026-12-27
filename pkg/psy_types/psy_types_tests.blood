@@ -23,6 +23,22 @@ test "backend tier and conflict policy round-trip" {
     assert ToolProfile.parse("cua")? == .Cua
     assert ToolProfile.Cua.as_str() == "cua"
     assert BrowserEngine.parse("lightpanda")? == .Lightpanda
+    assert BrowserEngine.parse("blood-browser")? == .BloodBrowser
+    assert BrowserEngine.parse("blood_browser")? == .BloodBrowser
+    assert BrowserEngine.parse("BloodBrowser")? == .BloodBrowser
+    assert BrowserEngine.BloodBrowser.as_str() == "blood-browser"
+    assert BrowserEngine.parse("bloodwright")? == .Bloodwright
+    assert BrowserEngine.parse("bloodwright:firefox")? == .Bloodwright
+    assert BrowserEngine.parse("bloodwright:webkit")? == .Bloodwright
+    assert BrowserEngine.parse("bloodwright:chromium")? == .Bloodwright
+    assert BrowserEngine.parse("pw")? == .Bloodwright
+    assert BrowserEngine.Bloodwright.as_str() == "bloodwright"
+    assert parse_bloodwright_sub_engine("bloodwright") == "chromium"
+    assert parse_bloodwright_sub_engine("bloodwright:chromium") == "chromium"
+    assert parse_bloodwright_sub_engine("bloodwright:firefox") == "firefox"
+    assert parse_bloodwright_sub_engine("FIREFOX") == "firefox"
+    assert parse_bloodwright_sub_engine("bloodwright:webkit") == "webkit"
+    assert parse_bloodwright_sub_engine("webkit") == "webkit"
 
     let bad = try {
         let _ = BackendTier.parse("nonexistent")?

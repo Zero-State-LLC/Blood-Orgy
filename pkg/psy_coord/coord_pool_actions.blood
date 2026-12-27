@@ -96,9 +96,14 @@ pub fn tool_pool_capabilities(c: Coordinator, args: str) -> str needs { std.sys.
     std.json.encode(capabilities_now(c))
 }
 
-pub fn tool_pool_close(mut c: Coordinator) -> str needs { std.sys.Net, std.sys.Random, std.sys.Clock } {
+pub fn tool_pool_close(mut c: Coordinator) -> str needs { std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Process } {
     let sess_opt = std.mem.replace(mut c.cdp_session, .None)
     match move sess_opt {
+        .Some(s) => s.close(),
+        .None => {}
+    }
+    let bw_opt = std.mem.replace(mut c.bw_session, .None)
+    match move bw_opt {
         .Some(s) => s.close(),
         .None => {}
     }
@@ -167,7 +172,7 @@ pub fn tool_cursor_move(
 pub fn tool_cursor_click(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
     let cid = json_str(args, "cursor_id", "c1")
     let slot = ensure_cursor_slot(mut c, cid)
     let owner = json_str_opt(args, "owner")
@@ -309,6 +314,11 @@ pub fn tool_cursor_click(
             },
             .None => {},
         }
+    } else if c.bw_session.is_some() {
+        if click_target is .Some(tgt) {
+            let _ = bw_click(mut c, tgt, clicks)?
+            mode = "bloodwright"
+        }
     }
 
     let mr = c.mock_backend.click(slot.clone(), target, resolved_x, resolved_y, button, clicks, tok_opt, mode)
@@ -442,12 +452,15 @@ pub fn tool_cursor_scroll(
 pub fn tool_cursor_type(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
     let cid = json_str(args, "cursor_id", "c1")
     let slot = ensure_cursor_slot(mut c, cid)
     let text = json_str(args, "text", "")
     let owner = json_str_opt(args, "owner")
-    let ref_opt = json_str_opt(args, "ref")
+    let ref_opt: Option<str> = match json_str_opt(args, "ref") {
+        .Some(r) => .Some(r),
+        .None => json_str_opt(args, "selector"),
+    }
     let tok_opt = json_str_opt(args, "element_token")
     let x_opt = json_f64_opt(args, "x")
     let y_opt = json_f64_opt(args, "y")
@@ -492,6 +505,11 @@ pub fn tool_cursor_type(
                 }
             },
             .None => {},
+        }
+    } else if c.bw_session.is_some() {
+        if ref_opt is .Some(tgt) {
+            let _ = bw_fill(mut c, tgt, text)?
+            mode = "bloodwright"
         }
     }
     let mr = c.mock_backend.type_text(slot, target, text, tok_opt, mode)

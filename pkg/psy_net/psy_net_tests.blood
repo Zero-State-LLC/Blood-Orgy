@@ -877,3 +877,95 @@ test "otlp validator, H3 JSON encoding, redaction, and drop_oldest queue" {
     assert exp.spans.len() == 2u64
     assert exp.dropped_spans == 1u64
 }
+
+test "discover_available_engines and resolve_auto_engine run cleanly" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let engines = discover_available_engines()
+        let auto = resolve_auto_engine()
+        let bb = discover_browser(.BloodBrowser)
+        let bw = discover_browser(.Bloodwright)
+        assert !auto.as_str().is_empty()
+        assert engines.len() <= 4u64
+        if bb.is_some() {
+            assert auto == .BloodBrowser
+            assert engines.len() > 0u64
+        }
+        if bw is .Some(p) {
+            assert !p.is_empty()
+        }
+    }
+}
+
+test "bloodwright request builder validates ops, close, and 32-action limit" {
+    let acts: [BloodwrightAction; 3] = [
+        BloodwrightAction { op: "goto", url: "https://example.com" },
+        BloodwrightAction { op: "fill", target_ref: "e7-1", value: "Ada" },
+        BloodwrightAction { op: "click", selector: "#submit" },
+    ]
+    let req = build_bloodwright_request("r1", acts, "delta", false, false)?
+    assert req.contains("\"id\":\"r1\"")
+    assert req.contains("\"op\":\"goto\"")
+    assert req.contains("\"ref\":\"e7-1\"")
+    assert req.contains("\"selector\":\"#submit\"")
+    assert req.contains("\"observe\":\"delta\"")
+
+    let empty: Vec<BloodwrightAction> = []
+    assert build_bloodwright_request("", empty.view_of(), "delta", false, true)? == "{\"close\":true}"
+
+    let bad_close = try {
+        let _ = build_bloodwright_request("r2", acts, "delta", false, true)?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true,
+    }
+    assert bad_close
+
+    let both_targets: [BloodwrightAction; 1] = [
+        BloodwrightAction { op: "click", target_ref: "e1", selector: "#btn" },
+    ]
+    let bad_target = try {
+        let _ = build_bloodwright_request("r3", both_targets, "delta", false, false)?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true,
+    }
+    assert bad_target
+
+    let too_many: Vec<BloodwrightAction> = []
+    for i in 0..33 {
+        too_many.push(BloodwrightAction { op: "click", selector: "#b$i" })
+    }
+    let bad_cap = try {
+        let _ = build_bloodwright_request("r4", too_many.view_of(), "delta", false, false)?
+        false
+    } catch {
+        psy_types.PsyError { .. } => true,
+    }
+    assert bad_cap
+}
+
+test "bloodwright reply parsing, delta application, and DomElement conversion" {
+    let full_json = r#"{"id":"bw-1","ok":true,"completed":1,"elapsedUs":420,"revision":1,"url":"http://127.0.0.1:8000/","title":"Demo","elements":[{"ref":"e1-1","role":"textbox","name":"Name","tag":"input"},{"ref":"e1-2","role":"button","name":"Save","tag":"button"}]}"#
+    let full_rep = parse_bloodwright_reply(full_json)?
+    assert full_rep.ok && full_rep.completed == 1u64 && full_rep.elapsed_us == 420u64
+    assert full_rep.has_observation && !full_rep.is_delta
+    let obs1 = apply_bloodwright_delta(BloodwrightObservation.empty(), full_rep)
+    assert obs1.revision == 1u64
+    assert obs1.elements.len() == 2u64
+    assert obs1.elements[0].ref_id == "e1-1"
+
+    let delta_json = r#"{"id":"bw-2","ok":true,"completed":1,"base":1,"revision":2,"removed":["e1-1"],"upsert":[{"ref":"e1-3","role":"status","name":"Saved","tag":"output"}],"order":["e1-3","e1-2"]}"#
+    let delta_rep = parse_bloodwright_reply(delta_json)?
+    assert delta_rep.is_delta && delta_rep.base_revision == 1u64 && delta_rep.revision == 2u64
+    let obs2 = apply_bloodwright_delta(obs1, delta_rep)
+    assert obs2.revision == 2u64
+    assert obs2.elements.len() == 2u64
+    assert obs2.elements[0].ref_id == "e1-3"
+    assert obs2.elements[1].ref_id == "e1-2"
+
+    let dom_els = bloodwright_obs_to_dom_elements(obs2)
+    assert dom_els.len() == 2u64
+    assert dom_els[0].ref_id == "e1-3"
+    assert dom_els[0].label == "Saved"
+    assert dom_els[0].ax_role == "status"
+}

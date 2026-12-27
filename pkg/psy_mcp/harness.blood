@@ -88,5 +88,22 @@ pub fn run_doctor_with_cfg(
     let caps = psy_coord.capabilities_now(coord)
     let self_ok = init_ok && list_ok && n_core == 15 && n_browser == 35 && n_qa == 47 && n_cua == 12 && n_reflex == 5 && n_full == 75 && n_res == 14 && n_prompts == 5
     let tls_crypto = "{\"tls_client\":\"pending_upstream_std_sys_net\",\"crypto_provider\":\"embedded_pure_blood_pending_upstream_std_crypto\",\"pbkdf2_iterations\":${psy_storage.DEFAULT_PBKDF2_ITERS},\"tracking_issue\":\"https://github.com/Zero-State-LLC/Psycursis-blood/issues/8\"}"
-    "{\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_profile\":\"${cfg_profile_label(cfg)}\",\"profile_counts\":{\"core\":$n_core,\"browser\":$n_browser,\"qa\":$n_qa,\"cua\":$n_cua,\"reflex\":$n_reflex,\"full\":$n_full},\"resources\":$n_res,\"prompts\":$n_prompts,\"self_test\":{\"ok\":$self_ok,\"initialize\":$init_ok,\"tools_list\":$list_ok},\"tls_crypto_readiness\":$tls_crypto,\"capabilities\":${std.json.encode(caps)}}"
+    let bb_path = match psy_net.discover_browser(.BloodBrowser) {
+        .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
+        .None => "null",
+    }
+    let bw_path = match psy_net.discover_browser(.Bloodwright) {
+        .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
+        .None => "null",
+    }
+    let ch_path = match psy_net.discover_browser(.Chromium) {
+        .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
+        .None => "null",
+    }
+    let lp_path = match psy_net.discover_browser(.Lightpanda) {
+        .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
+        .None => "null",
+    }
+    let browser_engines = "{\"active\":\"${coord.browser_engine.as_str()}\",\"blood_browser\":$bb_path,\"bloodwright\":$bw_path,\"chromium\":$ch_path,\"lightpanda\":$lp_path}"
+    "{\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_profile\":\"${cfg_profile_label(cfg)}\",\"profile_counts\":{\"core\":$n_core,\"browser\":$n_browser,\"qa\":$n_qa,\"cua\":$n_cua,\"reflex\":$n_reflex,\"full\":$n_full},\"resources\":$n_res,\"prompts\":$n_prompts,\"self_test\":{\"ok\":$self_ok,\"initialize\":$init_ok,\"tools_list\":$list_ok},\"browser_engines\":$browser_engines,\"tls_crypto_readiness\":$tls_crypto,\"capabilities\":${std.json.encode(caps)}}"
 }

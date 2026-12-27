@@ -43,6 +43,7 @@ flowchart TB
 |---|---|---|---|
 | `WsClient` | `pkg/psy_net/ws.blood` | explicit close | RFC 6455 WebSocket socket |
 | `CdpSession` | `pkg/psy_net/cdp.blood` | explicit close | Live CDP tab session (closed-tab fail-fast) |
+| `BloodwrightSession` | `pkg/psy_net/bloodwright.blood` | `BloodwrightSession.close(move s)` | Native Bloodwright NDJSON stdio pipe agent session (`chromium`/`firefox`/`webkit`) |
 | `Coordinator` | `pkg/psy_coord/coord.blood` | `Coordinator.close(move c)` | Root pool, stores, and backend owner |
 | `ParcelSeal` / `MitosisShard` | `pkg/psy_domain/parcel_sightlines.blood` | `split_mitosis` / `merge_mitosis` / `release_parcel` | Compile-time exclusive zone ownership (`caps: []`) |
 | `CartridgeRuntime` | `pkg/psy_domain/starlark_vm.blood` | `CartridgeRuntime.close(move rt)` | Hermetic VM state, `FuelBudget`, SHA-256, lazy cache flag |
@@ -59,9 +60,9 @@ flowchart TB
 | `pkg/psy_vision/` (`+ reflex_vision.blood`) | `rust/psycursis-core/src/{lib,math_ext,reflex_ext}.rs`, `vision.py`, `native_reflex_ext.py` | `g2_vision.sh` | PASS (`caps: []`) |
 | `pkg/psy_domain/` (`+ reflex_core, starlark_vm, wasm_vm.blood`) | `policy.py`, `taint_firewall.py`, `shadow_learn.py`, `reflex_core.py`, `reflex_vm.py`, `wasm_vm.rs`, `watch_ui.py`, `ag_ui.py` | `g3_domain.sh` | PASS (`caps: []`, `0` unsafe sinks, `0` forbidden labels) |
 | `pkg/psy_storage/` | `storage.py`, `action_cache.py`, `auth_profiles.py`, `trace.py` | `g4_storage.sh` | PASS |
-| `pkg/psy_net/` (`+ visual_grounder.blood`) | `http_transport.py`, `backends/cdp_ws.py`, `mesh.py`, `jev.py`, `visual_grounder.py` | `g5_net.sh` | PASS |
+| `pkg/psy_net/` (`+ visual_grounder.blood`, `bloodwright.blood`) | `http_transport.py`, `backends/cdp_ws.py`, `mesh.py`, `jev.py`, `visual_grounder.py` | `g5_net.sh` | PASS |
 | `pkg/psy_backends/` (`+ universal_surface.blood`) | `backends/{mock,mpx_x11,multitouch,cua_driver,noca_lite,windows_desktop,universal_surface}.py` | `g5_net.sh`, `do conformance` | PASS (`16/16` replay fixtures, honest live probes) |
-| `pkg/psy_coord/` (`+ coord_reflex.blood`) | `coordinator.py`, `coord_{cdp,swarm,platform,reflex}.py` | `g6_mcp_parity.sh`, `g7_live_chromium.sh` | PASS (`159` Chromium E2E green) |
+| `pkg/psy_coord/` (`+ coord_reflex.blood`, `coord_bloodwright.blood`) | `coordinator.py`, `coord_{cdp,swarm,platform,reflex}.py` | `g6_mcp_parity.sh`, `g7_live_chromium.sh` | PASS (`159` Chromium E2E green) |
 | `pkg/psy_mcp/` (`catalog.blood` protected, `mcp.blood` `reflex_profile`) | `mcp_schemas.py`, `mcp_server.py`, `http_transport.py`, `harness.py` | `g6_mcp_parity.sh` | PASS (`15/35/47/75` + `cua:12`, `reflex:5`) |
 | `app/psycursis/main.blood` (`do run\|eval\|goal\|conformance`, `reflex-bench`) | `cli.py`, `cli_daemon.py`, `cli_reflex.py`, `examples/reflex_benchmark.py` | `g8_cli_daemon.sh`, `g9_quality.sh` | PASS (`3,998,832 B` `-O3`, `0` lint warnings) |
 | `pawl.toml` / `PAWL_DEBT.md` | `pawl.toml` / `PAWL_DEBT.md` | `g10_pawl_blood.sh` | SKIP locally (missing LLVM 18 for `pawl-blood`; `tomllib` validated) |

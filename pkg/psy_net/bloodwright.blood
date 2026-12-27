@@ -1,0 +1,585 @@
+namespace psy_net
+
+/// Single action step for the Bloodwright NDJSON agent protocol (`AGENT-PROTOCOL.md`).
+@derive(Eq, Show, std.Json)
+pub struct BloodwrightAction {
+    pub op: str,
+    pub url: str = "",
+    pub target_ref: str = "",
+    pub selector: str = "",
+    pub value: str = "",
+}
+
+/// Observed interactive element returned by Bloodwright snapshots/deltas.
+@derive(Eq, Show, std.Json)
+pub struct BloodwrightElement {
+    pub ref_id: str,
+    pub role: str = "",
+    pub name: str = "",
+    pub tag: str = "",
+    pub disabled: bool = false,
+}
+
+/// Accumulated page observation state maintained across Bloodwright delta replies.
+@derive(Eq, Show, std.Json)
+pub struct BloodwrightObservation {
+    pub url: str = "",
+    pub title: str = "",
+    pub revision: u64 = 0u64,
+    pub truncated: bool = false,
+    pub elements: Vec<BloodwrightElement>,
+}
+
+pub fn BloodwrightObservation.empty() -> BloodwrightObservation {
+    BloodwrightObservation { elements: [] }
+}
+
+/// Parsed NDJSON reply frame from Bloodwright `agent` mode.
+@derive(Eq, Show, std.Json)
+pub struct BloodwrightReply {
+    pub id: str = "",
+    pub ok: bool = false,
+    pub completed: u64 = 0u64,
+    pub elapsed_us: u64 = 0u64,
+    pub error: str = "",
+    pub has_observation: bool = false,
+    pub is_delta: bool = false,
+    pub base_revision: u64 = 0u64,
+    pub revision: u64 = 0u64,
+    pub url: str = "",
+    pub title: str = "",
+    pub truncated: bool = false,
+    pub removed: Vec<str>,
+    pub upserts: Vec<BloodwrightElement>,
+    pub order: Vec<str>,
+}
+
+pub const BLOODWRIGHT_MAX_ACTIONS: u64 = 32u64
+pub const BLOODWRIGHT_MAX_LINE_BYTES: u64 = 1_048_576u64
+
+priv fn is_valid_bw_op(op: str) -> bool {
+    op == "goto" || op == "click" || op == "dblclick" || op == "hover" || op == "fill" || op == "press" || op == "expectText"
+}
+
+priv fn is_valid_bw_observe(obs: str) -> bool {
+    obs == "delta" || obs == "full" || obs == "none"
+}
+
+priv fn is_valid_bw_sub_engine(sub: str) -> bool {
+    sub == "chromium" || sub == "firefox" || sub == "webkit"
+}
+
+/// Build a Bloodwright `AGENT-PROTOCOL.md` NDJSON request line (without trailing newline).
+pub fn build_bloodwright_request(
+    id: str,
+    actions: [BloodwrightAction],
+    observe: str,
+    reset: bool,
+    close: bool,
+) -> str fails { psy_types.PsyError } {
+    if close {
+        if reset || actions.len() > 0u64 {
+            fail psy_types.PsyError.invalid("bloodwright close request must be sent alone")
+        }
+        return "{\"close\":true}"
+    }
+    let obs_mode = if observe.trim().is_empty() { "delta" } else { observe.trim() }
+    if !is_valid_bw_observe(obs_mode) {
+        fail psy_types.PsyError.invalid("invalid bloodwright observe mode: $obs_mode")
+    }
+    if actions.len() > BLOODWRIGHT_MAX_ACTIONS {
+        fail psy_types.PsyError.invalid("bloodwright supports at most 32 actions per request")
+    }
+    let act_parts: Vec<str> = []
+    for i in 0..actions.len() {
+        let a = actions[i]
+        if !is_valid_bw_op(a.op) {
+            fail psy_types.PsyError.invalid("unsupported bloodwright op: ${a.op}")
+        }
+        if a.op == "goto" {
+            let u = a.url.trim()
+            if u.is_empty() {
+                fail psy_types.PsyError.invalid("bloodwright goto requires non-empty url")
+            }
+            if !a.target_ref.trim().is_empty() || !a.selector.trim().is_empty() {
+                fail psy_types.PsyError.invalid("bloodwright goto must not specify ref or selector")
+            }
+            act_parts.push("{\"op\":\"goto\",\"url\":${std.json.encode(u)}}")
+        } else {
+            let has_ref = !a.target_ref.trim().is_empty()
+            let has_sel = !a.selector.trim().is_empty()
+            if has_ref == has_sel {
+                fail psy_types.PsyError.invalid("bloodwright action '${a.op}' requires exactly one of target_ref or selector")
+            }
+            let target_kv = if has_ref {
+                "\"ref\":${std.json.encode(a.target_ref.trim())}"
+            } else {
+                "\"selector\":${std.json.encode(a.selector.trim())}"
+            }
+            let val_kv = if a.op == "fill" || a.op == "press" || a.op == "expectText" {
+                ",\"value\":${std.json.encode(a.value)}"
+            } else {
+                ""
+            }
+            act_parts.push("{\"op\":${std.json.encode(a.op)},$target_kv$val_kv}")
+        }
+    }
+    let parts: Vec<str> = []
+    if !id.trim().is_empty() {
+        parts.push("\"id\":${std.json.encode(id.trim())}")
+    }
+    if reset {
+        parts.push("\"reset\":true")
+    }
+    if act_parts.len() > 0u64 {
+        parts.push("\"actions\":[${std.text.join(act_parts, ",")}]")
+    }
+    parts.push("\"observe\":${std.json.encode(obs_mode)}")
+    "{${std.text.join(parts, ",")}}"
+}
+
+priv fn bw_cursor_str(c: std.json.Cursor, key: str) -> str {
+    match try c.str_or(key, "") {
+        .Ok(v) => v,
+        .Err(_) => "",
+    }
+}
+
+priv fn bw_cursor_u64(c: std.json.Cursor, key: str, fallback: u64) -> u64 {
+    match try c.u64_or(key, fallback) {
+        .Ok(v) => v,
+        .Err(_) => fallback,
+    }
+}
+
+priv fn bw_cursor_bool(c: std.json.Cursor, key: str, fallback: bool) -> bool {
+    match try c.bool_or(key, fallback) {
+        .Ok(v) => v,
+        .Err(_) => fallback,
+    }
+}
+
+priv fn bw_parse_str_array(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let arr_opt = match try c.opt_field(key) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let .Some(ac) = arr_opt else { return out }
+    let kind = match try ac.kind() {
+        .Ok(k) => k,
+        .Err(_) => return out,
+    }
+    if kind != .Array { return out }
+    while true {
+        let next = match try ac.next_elem() {
+            .Ok(v) => v,
+            .Err(_) => break,
+        }
+        let .Some(elem) = next else { break }
+        if (try elem.as_str()) is .Ok(s) {
+            out.push(s)
+        }
+    }
+    out
+}
+
+priv fn bw_parse_elements(c: std.json.Cursor, key: str) -> Option<Vec<BloodwrightElement>> {
+    let arr_opt = match try c.opt_field(key) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let .Some(ac) = arr_opt else { return .None }
+    let kind = match try ac.kind() {
+        .Ok(k) => k,
+        .Err(_) => return .None,
+    }
+    if kind != .Array { return .None }
+    let out: Vec<BloodwrightElement> = []
+    while true {
+        let next = match try ac.next_elem() {
+            .Ok(v) => v,
+            .Err(_) => break,
+        }
+        let .Some(elem) = next else { break }
+        let ek = match try elem.kind() {
+            .Ok(k) => k,
+            .Err(_) => continue,
+        }
+        if ek != .Object { continue }
+        let ref_id = bw_cursor_str(elem, "ref")
+        if ref_id.is_empty() {
+            ref_id = bw_cursor_str(elem, "ref_id")
+        }
+        if ref_id.is_empty() { continue }
+        let role = bw_cursor_str(elem, "role")
+        let name = bw_cursor_str(elem, "name")
+        if name.is_empty() {
+            name = bw_cursor_str(elem, "label")
+        }
+        let tag = bw_cursor_str(elem, "tag")
+        let disabled = bw_cursor_bool(elem, "disabled", false)
+        out.push(BloodwrightElement { ref_id, role, name, tag, disabled })
+    }
+    .Some(out)
+}
+
+priv fn bw_apply_obs_cursor(mut rep: BloodwrightReply, oc: std.json.Cursor) {
+    let base_opt: Option<std.json.Cursor> = match try oc.opt_field("base") {
+        .Ok(v) => v,
+        .Err(_) => .None,
+    }
+    let has_base = base_opt.is_some()
+    let rev = bw_cursor_u64(oc, "revision", rep.revision)
+    let u = bw_cursor_str(oc, "url")
+    let t = bw_cursor_str(oc, "title")
+    let trunc = bw_cursor_bool(oc, "truncated", rep.truncated)
+    let up_opt = bw_parse_elements(oc, "upsert")
+    let el_opt = bw_parse_elements(oc, "elements")
+    let rem = bw_parse_str_array(oc, "removed")
+    let ord = bw_parse_str_array(oc, "order")
+    let has_rem = rem.len() > 0u64
+    if up_opt.is_some() || el_opt.is_some() || has_rem || ord.len() > 0u64 || has_base || !u.is_empty() || !t.is_empty() || rev > 0u64 {
+        rep.has_observation = true
+    }
+    if has_base || up_opt.is_some() || has_rem {
+        rep.is_delta = true
+        rep.base_revision = bw_cursor_u64(oc, "base", 0u64)
+    }
+    rep.revision = rev
+    if !u.is_empty() { rep.url = u }
+    if !t.is_empty() { rep.title = t }
+    rep.truncated = trunc
+    if has_rem { rep.removed = rem }
+    if ord.len() > 0u64 { rep.order = ord }
+    if up_opt is .Some(ups) {
+        rep.upserts = ups
+    } else if el_opt is .Some(els) {
+        rep.upserts = els
+        if !has_base && !has_rem {
+            rep.is_delta = false
+        }
+    }
+}
+
+/// Parse a single NDJSON reply line from Bloodwright `agent` mode.
+pub fn parse_bloodwright_reply(line: str) -> BloodwrightReply fails { psy_types.PsyError } {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        fail psy_types.PsyError.malformed("empty bloodwright reply line")
+    }
+    let bytes = std.bytes.of_str(trimmed)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch {
+        std.json.Bad { .. } => fail psy_types.PsyError.malformed("invalid JSON in bloodwright reply")
+    }
+    if kind != .Object {
+        fail psy_types.PsyError.malformed("bloodwright reply must be a JSON object")
+    }
+    let rep = BloodwrightReply {
+        id: bw_cursor_str(cur, "id"),
+        ok: bw_cursor_bool(cur, "ok", false),
+        completed: bw_cursor_u64(cur, "completed", 0u64),
+        elapsed_us: bw_cursor_u64(cur, "elapsedUs", 0u64),
+        error: bw_cursor_str(cur, "error"),
+        removed: [],
+        upserts: [],
+        order: [],
+    }
+    bw_apply_obs_cursor(mut rep, cur)
+    if (try cur.opt_field("observation")) is .Ok(.Some(oc)) {
+        if (try oc.kind()) is .Ok(.Object) {
+            bw_apply_obs_cursor(mut rep, oc)
+        }
+    } else if (try cur.opt_field("page")) is .Ok(.Some(pc)) {
+        if (try pc.kind()) is .Ok(.Object) {
+            bw_apply_obs_cursor(mut rep, pc)
+        }
+    }
+    rep
+}
+
+/// Apply a parsed Bloodwright reply (full or delta) to the previous observation state.
+pub fn apply_bloodwright_delta(
+    prev: BloodwrightObservation,
+    reply: BloodwrightReply,
+) -> BloodwrightObservation {
+    if !reply.has_observation {
+        return prev.clone()
+    }
+    let next_url = if reply.url.is_empty() { prev.url.clone() } else { reply.url.clone() }
+    let next_title = if reply.title.is_empty() { prev.title.clone() } else { reply.title.clone() }
+    if !reply.is_delta {
+        let fresh: Vec<BloodwrightElement> = []
+        for i in 0..reply.upserts.len() {
+            let e = reply.upserts[i]
+            fresh.push(BloodwrightElement {
+                ref_id: e.ref_id.clone(),
+                role: e.role.clone(),
+                name: e.name.clone(),
+                tag: e.tag.clone(),
+                disabled: e.disabled,
+            })
+        }
+        return BloodwrightObservation {
+            url: next_url,
+            title: next_title,
+            revision: reply.revision,
+            truncated: reply.truncated,
+            elements: fresh,
+        }
+    }
+
+    let kept: Vec<BloodwrightElement> = []
+    for i in 0..prev.elements.len() {
+        let pe = prev.elements[i]
+        let drop_it = false
+        for r in 0..reply.removed.len() {
+            if reply.removed[r] == pe.ref_id {
+                drop_it = true
+                break
+            }
+        }
+        if !drop_it {
+            kept.push(BloodwrightElement {
+                ref_id: pe.ref_id.clone(),
+                role: pe.role.clone(),
+                name: pe.name.clone(),
+                tag: pe.tag.clone(),
+                disabled: pe.disabled,
+            })
+        }
+    }
+
+    for i in 0..reply.upserts.len() {
+        let ue = reply.upserts[i]
+        let found = false
+        for j in 0..kept.len() {
+            if kept[j].ref_id == ue.ref_id {
+                let role = if ue.role.is_empty() { kept[j].role.clone() } else { ue.role.clone() }
+                let name = if ue.name.is_empty() { kept[j].name.clone() } else { ue.name.clone() }
+                let tag = if ue.tag.is_empty() { kept[j].tag.clone() } else { ue.tag.clone() }
+                kept[j] = BloodwrightElement {
+                    ref_id: ue.ref_id.clone(),
+                    role,
+                    name,
+                    tag,
+                    disabled: ue.disabled,
+                }
+                found = true
+                break
+            }
+        }
+        if !found {
+            kept.push(BloodwrightElement {
+                ref_id: ue.ref_id.clone(),
+                role: ue.role.clone(),
+                name: ue.name.clone(),
+                tag: ue.tag.clone(),
+                disabled: ue.disabled,
+            })
+        }
+    }
+
+    let final_els: Vec<BloodwrightElement> = if reply.order.len() == 0u64 {
+        kept
+    } else {
+        let ordered: Vec<BloodwrightElement> = []
+        for i in 0..reply.order.len() {
+            let oid = reply.order[i]
+            for j in 0..kept.len() {
+                if kept[j].ref_id == oid {
+                    ordered.push(kept[j].clone())
+                    break
+                }
+            }
+        }
+        ordered
+    }
+    BloodwrightObservation {
+        url: next_url,
+        title: next_title,
+        revision: reply.revision,
+        truncated: reply.truncated,
+        elements: final_els,
+    }
+}
+
+/// Convert a Bloodwright observation into canonical `psy_domain.DomElement` records.
+pub fn bloodwright_obs_to_dom_elements(obs: BloodwrightObservation) -> Vec<psy_domain.DomElement> {
+    let out: Vec<psy_domain.DomElement> = []
+    for i in 0..obs.elements.len() {
+        let e = obs.elements[i]
+        out.push(psy_domain.DomElement {
+            ref_id: e.ref_id.clone(),
+            role: e.role.clone(),
+            ax_role: e.role.clone(),
+            tag: e.tag.clone(),
+            label: e.name.clone(),
+            in_viewport: true,
+        })
+    }
+    out
+}
+
+/// Linear handle to a live Bloodwright `agent` child process communicating via NDJSON stdio pipes.
+pub linear struct BloodwrightSession {
+    child: std.sys.IoChild,
+    pub sub_engine: str,
+    pub bin_path: str,
+    pub next_id: u64,
+    pub closed: bool,
+    pub last_obs: BloodwrightObservation,
+    priv rx_buf: str,
+}
+
+/// Spawn `<bin> agent <sub_engine>` over POSIX stdio pipes.
+pub fn BloodwrightSession.spawn(
+    sub_engine: str,
+    bin_path: Option<str>,
+) -> BloodwrightSession needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
+    let eng = sub_engine.trim()
+    if !is_valid_bw_sub_engine(eng) {
+        fail psy_types.PsyError.invalid("invalid bloodwright sub-engine '$eng' (expected chromium, firefox, or webkit)")
+    }
+    let resolved = match bin_path {
+        .Some(p) => {
+            if p.trim().is_empty() {
+                fail psy_types.PsyError.invalid("bloodwright bin_path must be non-empty")
+            }
+            p.trim()
+        },
+        .None => match discover_browser(.Bloodwright) {
+            .Some(p) => p,
+            .None => fail psy_types.PsyError.not_found("bloodwright binary not found (set BLOODWRIGHT_PATH or install bloodwright on PATH)"),
+        },
+    }
+    let cmd = std.sys.command(resolved)
+    std.sys.arg(mut cmd, "agent")
+    std.sys.arg(mut cmd, eng)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch {
+        err => fail psy_types.PsyError.io("failed to spawn bloodwright ($resolved): ${err.kind.message()}")
+    }
+    BloodwrightSession {
+        child,
+        sub_engine: eng,
+        bin_path: resolved,
+        next_id: 1u64,
+        closed: false,
+        last_obs: BloodwrightObservation.empty(),
+        rx_buf: "",
+    }
+}
+
+pub fn BloodwrightSession.is_available(s: BloodwrightSession) -> bool {
+    !s.closed
+}
+
+priv fn bw_read_line(
+    mut s: BloodwrightSession,
+    timeout_ms: u64,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let start_ns = std.sys.Clock.now()
+    let deadline_ns = start_ns + timeout_ms * 1_000_000u64
+    let scratch = std.bytes.Bytes.with_capacity(4096)
+    while true {
+        if (try s.rx_buf.find("\n")) is .Ok(nl_idx) {
+            let line = s.rx_buf[0..nl_idx].clone()
+            s.rx_buf = s.rx_buf[(nl_idx + 1)..s.rx_buf.len()].clone()
+            return line
+        }
+        if s.rx_buf.len() > BLOODWRIGHT_MAX_LINE_BYTES {
+            s.closed = true
+            fail psy_types.PsyError.malformed("bloodwright reply exceeded 1 MiB line limit")
+        }
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns {
+            fail psy_types.PsyError.net("timed out waiting for bloodwright reply")
+        }
+        let rem_ns = deadline_ns - now
+        scratch.clear()
+        let n = s.child.read_stdout_within(mut scratch, rem_ns) catch {
+            err => {
+                s.closed = true
+                fail psy_types.PsyError.io("bloodwright stdout read failed: ${err.kind.message()}")
+            },
+        }
+        if n == 0u64 {
+            s.closed = true
+            fail psy_types.PsyError.net("bloodwright agent closed stdout unexpectedly")
+        }
+        s.rx_buf.push(bytes_to_str_lossy(scratch.view_of()))
+    }
+    ""
+}
+
+priv fn bw_roundtrip(
+    mut s: BloodwrightSession,
+    req_json: str,
+    timeout_ms: u64,
+) -> BloodwrightReply needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let wire = std.bytes.Bytes.with_capacity(req_json.len() + 1)
+    wire.push_str(req_json)
+    wire.push_byte(10u8)
+    s.child.write_all(wire.view_of()) catch {
+        err => {
+            s.closed = true
+            fail psy_types.PsyError.io("bloodwright stdin write failed: ${err.kind.message()}")
+        },
+    }
+    let line = bw_read_line(mut s, timeout_ms)?
+    parse_bloodwright_reply(line)?
+}
+
+/// Send one batched `AGENT-PROTOCOL.md` step and update accumulated observation state.
+/// Automatically resyncs with a `"full"` observation request if a delta base revision mismatches.
+pub fn BloodwrightSession.step(
+    mut s: BloodwrightSession,
+    actions: [BloodwrightAction],
+    observe: str,
+    reset: bool,
+    timeout_ms: u64,
+) -> BloodwrightReply needs { std.sys.Clock } fails { psy_types.PsyError } {
+    if s.closed {
+        fail psy_types.PsyError.net("bloodwright session is closed")
+    }
+    let req_id = "bw-${s.next_id}"
+    s.next_id = s.next_id + 1u64
+    let req = build_bloodwright_request(req_id, actions, observe, reset, false)?
+    let wait_ms = if timeout_ms == 0u64 { 15000u64 } else { timeout_ms }
+    let rep = bw_roundtrip(mut s, req, wait_ms)?
+    if reset {
+        s.last_obs = BloodwrightObservation.empty()
+    }
+    if rep.is_delta && rep.has_observation && s.last_obs.revision > 0u64 && rep.base_revision != s.last_obs.revision {
+        let sync_id = "bw-${s.next_id}"
+        s.next_id = s.next_id + 1u64
+        let empty_acts: Vec<BloodwrightAction> = []
+        let sync_req = build_bloodwright_request(sync_id, empty_acts.view_of(), "full", false, false)?
+        let sync_rep = bw_roundtrip(mut s, sync_req, wait_ms)?
+        s.last_obs = apply_bloodwright_delta(s.last_obs.clone(), sync_rep.clone())
+        return sync_rep
+    }
+    s.last_obs = apply_bloodwright_delta(s.last_obs.clone(), rep.clone())
+    rep
+}
+
+/// Cleanly consume the linear `BloodwrightSession`, sending `{"close":true}` and reaping the child.
+pub fn BloodwrightSession.close(move s: BloodwrightSession) needs { std.sys.Process } {
+    let BloodwrightSession { child, closed, .. } = move s
+    if !closed {
+        let bye = std.bytes.of_str("{\"close\":true}\n")
+        let _ = try child.write_all(bye.view_of())
+    }
+    child.close_stdin()
+    let _ = try child.wait_within(500_000_000u64)
+    child.abort()
+}

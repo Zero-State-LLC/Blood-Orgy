@@ -815,3 +815,28 @@ test "v9.2.2 vision_predict_intercept supports nested roi object and intercept f
     }
 }
 
+test "Coordinator tracks browser_engine, bloodwright_connected, and bw_make_target" {
+    assert bw_make_target("@e7-1") == ("e7-1", "")
+    assert bw_make_target("e12") == ("e12", "")
+    assert bw_make_target("#submitBtn") == ("", "#submitBtn")
+    assert bw_make_target("button[type=submit]") == ("", "button[type=submit]")
+    assert bw_make_target("email") == ("", "email")
+
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_bw_eng_") { dir =>
+            let coord = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, dir)
+            set_browser_engine(mut coord, .Bloodwright, "firefox")
+            assert coord.browser_engine == .Bloodwright
+            assert coord.bw_sub_engine == "firefox"
+            let st = status_json(mut coord)
+            assert st.contains("\"browser_engine\":\"bloodwright\"")
+            assert st.contains("\"bloodwright_connected\":false")
+            assert st.contains("browser_engine=bloodwright")
+            set_browser_engine(mut coord, .BloodBrowser, "chromium")
+            let st2 = status_json(mut coord)
+            assert st2.contains("\"browser_engine\":\"blood-browser\"")
+            coord.close()
+        }?
+    }
+}
+
