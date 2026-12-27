@@ -83,15 +83,21 @@ test "JSON-RPC framing: initialize, notifications, ping, tools/list, tools/call,
     }
 }
 
-test "all 9 harness client configs render non-empty and reject unknown client" {
-    let clients = ["hermes", "hermes-noca", "openclaw", "codex", "claude", "cursor", "antigravity", "windsurf", "http"]
+test "all 12 harness client configs render non-empty and reject unknown client" {
+    let clients = ["hermes", "hermes-noca", "openclaw", "codex", "claude", "cursor", "antigravity", "windsurf", "acp", "xade", "xade-team", "http"]
     for i in 0..clients.len() {
         let cfg = render_client_config(clients[i], "/usr/local/bin/psycursis", "mock", "full", "stdio", "127.0.0.1", 8790, .None) catch {
             _ => { assert false; return }
         }
         assert cfg.len() > 20
-        assert cfg.contains("psycursis")
+        assert psy_domain.ascii_lower(cfg).contains("psycursis")
     }
+    let acp_cfg = render_client_config("acp", "/bin/psy", "auto", "full", "stdio", "127.0.0.1", 8790, .None)?
+    assert acp_cfg.starts_with("[") && acp_cfg.contains("\"env\":[")
+    let xade_cfg = render_client_config("xade", "/bin/psy", "auto", "full", "stdio", "127.0.0.1", 8790, .None)?
+    assert xade_cfg.contains("\"acp_mcp_servers\"") && xade_cfg.contains("shared_daemon_command")
+    let team_cfg = render_client_config("xade-team", "/bin/psy", "auto", "full", "stdio", "127.0.0.1", 8790, .None)?
+    assert team_cfg.contains("cursor_lease") && team_cfg.contains("pin:x,y")
     let bad = try {
         let _ = render_client_config("unknown_client", "psycursis", "mock", "full", "stdio", "127.0.0.1", 8790, .None)?
         false
@@ -115,6 +121,8 @@ test "run_doctor reports 15/35/47/75 and self_test ok" {
             assert doc.contains("\"crypto_provider\":\"embedded_pure_blood_pending_upstream_std_crypto\"")
             assert doc.contains("\"pbkdf2_iterations\":120000")
             assert doc.contains("\"tracking_issue\":\"https://github.com/Zero-State-LLC/Psycursis-blood/issues/8\"")
+            assert doc.contains("\"xade_and_acp\":")
+            assert doc.contains("\"acp_providers\":[")
             c.close()
         }?
     }

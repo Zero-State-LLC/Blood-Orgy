@@ -1644,6 +1644,7 @@ r#"<!doctype html>
       <span id="rooms-empty" class="conn-meta">No active participants</span>
     </div>
     <span id="receipt-badge" class="receipt-badge" data-verified="pending" role="status" aria-live="polite">Receipts pending</span>
+    <span id="proof-summary" class="receipt-badge" data-proof="idle" hidden role="status" aria-live="polite"></span>
     <a id="devour-badge" class="receipt-badge" data-otlp="off" hidden target="_blank" rel="noopener noreferrer"></a>
   </div>
   <div id="room-ledger-panel" class="container ledger-room-panel" aria-label="Spatial thread and takeover controls">
@@ -1651,6 +1652,7 @@ r#"<!doctype html>
       <label class="visually-hidden" for="room-thread-input">Spatial thread note</label>
       <input id="room-thread-input" class="room-thread-input" type="text" placeholder="Pin note to active room" />
       <button id="room-thread-post-btn" type="button" class="btn btn--sm">Post note</button>
+      <button id="pin-spot-btn" type="button" class="btn btn--sm" aria-pressed="false" title="Click the viewport to attach coordinates to your note">Pin spot</button>
       <button id="room-takeover-btn" type="button" class="btn btn--sm">Take control</button>
       <button id="room-handback-btn" type="button" class="btn btn--sm">Hand back</button>
     </div>
@@ -3796,8 +3798,53 @@ r#"<!doctype html>
       const count = Number(receiptData.count || 0);
       receiptBadgeEl.dataset.verified = ok ? 'true' : 'false';
       receiptBadgeEl.textContent = ok ? ('Receipts verified (' + count + ')') : ('Receipt check failed (' + count + ')');
+      renderProofSummary(receiptData);
     }
   };
+  const proofSummaryEl = document.getElementById('proof-summary');
+  const pinSpotBtn = document.getElementById('pin-spot-btn');
+  const viewportCanvasEl = document.getElementById('viewport-canvas');
+  const formatPinRef = (x, y) => 'pin:' + Math.round(Number(x || 0)) + ',' + Math.round(Number(y || 0));
+  const renderProofSummary = (receiptData) => {
+    if (!proofSummaryEl) return;
+    const count = Number((receiptData && receiptData.count) || 0);
+    if (!receiptData || count <= 0) {
+      proofSummaryEl.hidden = true;
+      proofSummaryEl.dataset.proof = 'idle';
+      proofSummaryEl.textContent = '';
+      return;
+    }
+    const ok = receiptData.verify ? Boolean(receiptData.verify.ok)
+      : (typeof receiptData.verified === 'boolean' ? receiptData.verified : Boolean(receiptData.ok));
+    proofSummaryEl.dataset.proof = ok ? 'pass' : 'fail';
+    proofSummaryEl.textContent = ok ? (count + ' verified') : 'Receipt check failed';
+    proofSummaryEl.hidden = false;
+  };
+  let pinMode = false;
+  let pinnedCoord = null;
+  if (pinSpotBtn) {
+    pinSpotBtn.addEventListener('click', () => {
+      pinMode = !pinMode;
+      pinSpotBtn.setAttribute('aria-pressed', pinMode ? 'true' : 'false');
+      if (pinMode) setStatus('Click the viewport to pin a spot.', 'ok');
+    });
+  }
+  if (viewportCanvasEl) {
+    viewportCanvasEl.addEventListener('click', (ev) => {
+      if (!pinMode) return;
+      const rect = viewportCanvasEl.getBoundingClientRect();
+      const x = Math.round(ev.clientX - rect.left);
+      const y = Math.round(ev.clientY - rect.top);
+      pinnedCoord = { x, y };
+      pinMode = false;
+      if (pinSpotBtn) pinSpotBtn.setAttribute('aria-pressed', 'false');
+      if (roomThreadInput) {
+        roomThreadInput.placeholder = 'Note at ' + x + ', ' + y;
+        roomThreadInput.focus();
+      }
+      setStatus('Pinned spot ' + x + ', ' + y + '.', 'ok');
+    });
+  }
 
   const ensureActiveRoom = async (forceRefresh) => {
     if (!forceRefresh && state.activeRoomId) return state.activeRoomId;
@@ -3928,11 +3975,13 @@ r#"<!doctype html>
         author_id: 'operator',
         author_kind: 'human',
         text,
-        ref: null,
+        ref: pinnedCoord ? formatPinRef(pinnedCoord.x, pinnedCoord.y) : null,
         cursor_id: 'c1',
       }));
       if (res && res.ok) {
         roomThreadInput.value = '';
+        pinnedCoord = null;
+        roomThreadInput.placeholder = 'Pin note to active room';
         setStatus('Note posted.', 'ok');
         await fetchRoomsAndReceipts();
       }
@@ -3992,6 +4041,8 @@ r#"<!doctype html>
     buildThreadPayload,
     buildTakeoverPayload,
     buildApprovePayload,
+    renderProofSummary,
+    formatPinRef,
   };
   document.getElementById('telemetry-refresh-btn').addEventListener('click', fetchRoomsAndReceipts);
 

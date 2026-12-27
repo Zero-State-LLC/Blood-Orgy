@@ -1,0 +1,184 @@
+namespace psy_storage
+
+/// One parsed bullet entry from a plain-markdown shared memory file.
+@derive(Eq, Show, std.Json)
+pub struct MarkdownMemoryNote {
+    pub section: str,
+    pub key: str,
+    pub text: str,
+}
+
+priv fn md_slug_key(s: str) -> str {
+    let trimmed = s.trim()
+    let out = ""
+    let last_dash = false
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) {
+            std.text.push_byte(mut out, b)
+            last_dash = false
+        } else if b >= 65u8 && b <= 90u8 {
+            std.text.push_byte(mut out, b + 32u8)
+            last_dash = false
+        } else if b == 45u8 || b == 95u8 || b == 32u8 || b == 58u8 || b == 46u8 {
+            if !out.is_empty() && !last_dash && out.len() < 40u64 {
+                std.text.push_byte(mut out, 45u8)
+                last_dash = true
+            }
+        }
+        if out.len() >= 40u64 {
+            break
+        }
+    }
+    if out.is_empty() { "note" } else { out }
+}
+
+/// Parse plain markdown memory notes (`## section` + `- **key**: text` or `- text`).
+/// Ignores blank lines and fenced code blocks.
+pub fn parse_markdown_memory(md: str) -> Vec<MarkdownMemoryNote> {
+    let out: Vec<MarkdownMemoryNote> = []
+    let section = "general"
+    let in_fence = false
+    let lines = md.replace("\r\n", "\n").split("\n")
+    for i in 0..lines.len() {
+        let raw = lines[i].trim()
+        if raw.starts_with("```") {
+            in_fence = !in_fence
+            continue
+        }
+        if in_fence || raw.is_empty() {
+            continue
+        }
+        if raw.starts_with("#") {
+            let stripped = raw
+            while stripped.starts_with("#") {
+                stripped = stripped[1..stripped.len()].clone()
+            }
+            let heading = stripped.trim()
+            if !heading.is_empty() {
+                section = md_slug_key(heading)
+            }
+            continue
+        }
+        if raw.starts_with("- ") || raw.starts_with("* ") {
+            let body = raw[2..raw.len()].clone().trim()
+            if body.is_empty() {
+                continue
+            }
+            let key = ""
+            let text = body.clone()
+            if body.starts_with("**") {
+                let after_open = body[2..body.len()].clone()
+                if (try after_open.find("**:")) is .Ok(sep_idx) {
+                    let k_raw = after_open[0..sep_idx].clone().trim()
+                    let v_raw = after_open[(sep_idx + 3)..after_open.len()].clone().trim()
+                    if !k_raw.is_empty() && !v_raw.is_empty() {
+                        key = md_slug_key(k_raw)
+                        text = v_raw
+                    }
+                } else if (try after_open.find("**")) is .Ok(end_idx) {
+                    let k_raw = after_open[0..end_idx].clone().trim()
+                    let rest = after_open[(end_idx + 2)..after_open.len()].clone().trim()
+                    if rest.starts_with(":") {
+                        let v_raw = rest[1..rest.len()].clone().trim()
+                        if !k_raw.is_empty() && !v_raw.is_empty() {
+                            key = md_slug_key(k_raw)
+                            text = v_raw
+                        }
+                    }
+                }
+            }
+            if key.is_empty() {
+                key = md_slug_key(text)
+            }
+            out.push(MarkdownMemoryNote {
+                section: section.clone(),
+                key,
+                text,
+            })
+        }
+    }
+    out
+}
+
+/// Format `SwarmMemory` entries as clean, human-editable markdown grouped by domain.
+pub fn format_markdown_memory(entries: [MemoryEntry], header: str) -> str {
+    let title = if header.trim().is_empty() { "Shared Memory" } else { header.trim() }
+    let out = "# $title\n"
+    let domains: Vec<str> = []
+    for i in 0..entries.len() {
+        let dom = entries[i].domain
+        let seen = false
+        for j in 0..domains.len() {
+            if domains[j] == dom {
+                seen = true
+                break
+            }
+        }
+        if !seen {
+            domains.push(dom.clone())
+        }
+    }
+    for di in 0..domains.len() {
+        let dom = domains[di]
+        out.push("\n## $dom\n\n")
+        for ei in 0..entries.len() {
+            let e = entries[ei]
+            if e.domain != dom {
+                continue
+            }
+            let note_text = if e.notes.len() > 0u64 {
+                e.notes[e.notes.len() - 1u64]
+            } else if e.best_selector is .Some(sel) {
+                "selector: $sel"
+            } else {
+                "success_rate=${e.success_rate}"
+            }
+            out.push("- **${e.key}**: $note_text\n")
+        }
+    }
+    out
+}
+
+/// Import notes from a markdown memory file into `SwarmMemory` idempotently.
+/// Existing identical `(domain, key, note)` entries are skipped.
+pub fn import_markdown_memory(
+    mut mem: SwarmMemory,
+    md_path: str,
+) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let raw = match read_text_safe(md_path) {
+        .Some(t) => t,
+        .None => return 0u64,
+    }
+    let notes = parse_markdown_memory(raw)
+    let imported: u64 = 0u64
+    for i in 0..notes.len() {
+        let n = notes[i]
+        let dom = "xade:${n.section}"
+        let already = false
+        if mem.query(dom, n.key) is .Some(existing) {
+            for ni in 0..existing.notes.len() {
+                if existing.notes[ni] == n.text {
+                    already = true
+                    break
+                }
+            }
+        }
+        if already {
+            continue
+        }
+        let _ = mem.record(dom, n.key, true, 0.0, .None, n.text)?
+        imported = imported + 1u64
+    }
+    imported
+}
+
+/// Export all `SwarmMemory` entries atomically to a plain-markdown file.
+pub fn export_markdown_memory(
+    mem: SwarmMemory,
+    md_path: str,
+) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    let content = format_markdown_memory(mem.entries.view_of(), "Shared Memory")
+    atomic_write_text(md_path, content)?
+    mem.entries.len()
+}
