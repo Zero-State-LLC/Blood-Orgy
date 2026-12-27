@@ -4,8 +4,11 @@ fn discover_tool_bin(env_var: str, bin_name: str) -> Option<str> needs { std.sys
     if !env_var.is_empty() {
         if std.sys.Env.var(env_var) is .Some(p) {
             let pt = p.trim()
-            if !pt.is_empty() && file_exists_quiet(pt) {
-                return .Some(pt.clone())
+            if !pt.is_empty() {
+                if file_exists_quiet(pt) {
+                    return .Some(pt.clone())
+                }
+                return .None
             }
         }
     }
@@ -41,11 +44,15 @@ pub fn discover_ecosystem_json() -> str needs { std.sys.Env, std.sys.Fs } {
     let p3_blade = json_opt_str(discover_blade())
     let p3_dracula = json_opt_str(discover_dracula())
     let p3_bmcp = json_opt_str(discover_blood_mcp())
-    let bmot = json_opt_str(discover_tool_bin("BLOODMOTION_BIN", "bloodmotion"))
-    let bshot = json_opt_str(discover_tool_bin("BLOODSHOT_BIN", "bloodshot"))
-    let bat = json_opt_str(discover_tool_bin("BATATUI_BIN", "batatui"))
-    let btr = json_opt_str(discover_tool_bin("BLOOD_TRANSFUSION_BIN", "blood-transfusion"))
-    let bleak = json_opt_str(discover_tool_bin("BLOODLEAKS_BIN", "bloodleaks"))
+    let bmot = json_opt_str(discover_bloodmotion())
+    let bshot = json_opt_str(discover_bloodshot())
+    let bat = json_opt_str(discover_batatui())
+    let brtc = json_opt_str(discover_blood_rtc())
+    let btr = json_opt_str(discover_blood_transfusion())
+    let binfer = json_opt_str(discover_blood_infer())
+    let lblood = json_opt_str(discover_llama_blood())
+    let bleak = json_opt_str(discover_bloodleaks())
+    let bkit = json_opt_str(discover_bashkit())
     let adapters = "{\"argos\":$p3_argos,\"blood_computer_use\":$p3_bcu,\"blood_mcp\":$p3_bmcp,\"bloodmotion\":$bmot,\"bloodshot\":$bshot,\"batatui\":$bat,\"blood_transfusion\":$btr,\"bloodleaks\":$bleak}"
 
     let bdb = json_opt_str(discover_blooddb())
@@ -54,7 +61,9 @@ pub fn discover_ecosystem_json() -> str needs { std.sys.Env, std.sys.Fs } {
     let agent_provs = "[\"agy\",\"opencode\",\"grok\",\"copilot\",\"claude\",\"codex\"]"
     let phase3 = "{\"argos\":$p3_argos,\"blood_computer_use\":$p3_bcu,\"blade\":$p3_blade,\"dracula\":$p3_dracula,\"blood_mcp\":$p3_bmcp,\"agent_providers\":$agent_provs,\"acp_schema_rev\":\"507bb6e\"}"
 
+    let phase4 = "{\"yamux\":{\"rev\":\"341199cc\",\"caps\":\"[]\",\"license\":\"MIT\"},\"raft\":{\"rev\":\"3b460e93\",\"caps\":\"[]\",\"license\":\"MIT\"},\"bloodmotion\":$bmot,\"bloodshot\":$bshot,\"batatui\":$bat,\"blood_rtc\":{\"bin\":$brtc,\"experimental_unaudited\":true},\"blood_transfusion\":$btr,\"blood_infer\":$binfer,\"llama_blood\":$lblood,\"bloodleaks\":$bleak,\"bashkit\":$bkit}"
+
     let planned = "[\"adonm/blood-inet\",\"adonm/blood-hnsw\",\"adonm/blood-bm25\",\"0xkernveil/BloodDB\"]"
     let policy = "MIT/Apache-2.0 only; zero MITNC-1.0/GPL/unlicensed vendoring"
-    "{\"wave0\":$wave0,\"phase2\":$phase2,\"phase3\":$phase3,\"optional_adapters\":$adapters,\"pure_caps_planned\":$planned,\"license_policy\":\"$policy\"}"
+    "{\"wave0\":$wave0,\"phase2\":$phase2,\"phase3\":$phase3,\"phase4\":$phase4,\"optional_adapters\":$adapters,\"pure_caps_planned\":$planned,\"license_policy\":\"$policy\"}"
 }

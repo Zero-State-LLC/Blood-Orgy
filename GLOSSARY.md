@@ -161,3 +161,19 @@ _Avoid_: session dump, pause flag
 **Visual Benchmark Plate**:
 A canonical concept art reference paired with measurable contrast, density, layout, and motion rules used to evaluate UI quality.
 _Avoid_: moodboard, inspiration pic
+
+**Raft Lease Quorum**:
+A deterministic odd-sized consensus group that elects a single coordinator leader and commits lease commands over serialized wire messages.
+_Avoid_: leader lock, master election
+
+**Yamux Stream Mux**:
+Bidirectional multiplexing of multiple independent logical byte streams over a single framed connection with zero internal I/O.
+_Avoid_: socket pool, pipe splitter
+
+**Secret Pre-Flight Scan**:
+A deterministic check across traces, memory, or source paths that flags leaked credentials with redacted snippets before export or commit.
+_Avoid_: regex dump, leak grep
+
+**Proof Reel**:
+A flat Swiss-Optical storyboard HTML artifact (optionally rendered to video via an external adapter) summarizing ordered execution events for review.
+_Avoid_: demo clip, screen dump

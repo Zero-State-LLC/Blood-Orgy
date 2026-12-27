@@ -1,0 +1,60 @@
+namespace psy_coord
+
+/// Handle additive `mesh_dispatch` Phase 4 actions (`raft_elect`, `yamux_loopback`).
+pub fn handle_mesh_phase4_action(
+    act: str,
+    args: str,
+) -> Option<Result<str, psy_types.PsyError>> {
+    if act == "raft_elect" {
+        let cluster_size = json_u64(args, "cluster_size", 3u64)
+        let lease_cmd = json_str(args, "lease_cmd", "lease:default")
+        let res = try { psy_domain.simulate_raft_lease_election(cluster_size, lease_cmd)? }
+        return .Some(res)
+    }
+    if act == "yamux_loopback" {
+        let payloads = json_str_array(args, "payloads")
+        let res = try { psy_domain.yamux_loopback_roundtrip(payloads)? }
+        return .Some(res)
+    }
+    .None
+}
+
+/// Handle additive `trace_control` Phase 4 actions (`scan_secrets`, `export_reel_html`).
+pub fn handle_trace_phase4_action(
+    c: Coordinator,
+    act: str,
+    args: str,
+) -> Option<Result<str, psy_types.PsyError>> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if act == "scan_secrets" {
+        let text = match json_str_opt(args, "text") {
+            .Some(t) => t,
+            .None => c.trace.export_jsonl(),
+        }
+        let findings = psy_domain.scan_text_for_secrets(text)
+        let clean = if findings.len() == 0u64 { "true" } else { "false" }
+        let enc_parts: Vec<str> = []
+        for i in 0..findings.len() {
+            enc_parts.push(std.json.encode(findings[i]))
+        }
+        return .Some(.Ok("{\"ok\":true,\"action\":\"scan_secrets\",\"engine\":\"builtin_pure\",\"clean\":$clean,\"finding_count\":${findings.len()},\"findings\":[${std.text.join(enc_parts, ",")}]}" ))
+    }
+    if act == "export_reel_html" {
+        let title = json_str(args, "title", "Swarmsight Proof Reel")
+        let rel_path = json_str(args, "path", "reel.html")
+        let safe_path = confine_artifact_path(c.state_dir, rel_path) catch {
+            e => return .Some(.Err(e)),
+        }
+        let events_json = match json_str_opt(args, "events_json") {
+            .Some(ev) => ev,
+            .None => c.trace.export_jsonl(),
+        }
+        let html = psy_domain.render_proof_reel_html(title, events_json)
+        let bytes = std.bytes.of_str(html)
+        let byte_len = bytes.view_of().len()
+        if (try psy_storage.atomic_write_text(safe_path, html)) is .Err(e) {
+            return .Some(.Err(e))
+        }
+        return .Some(.Ok("{\"ok\":true,\"action\":\"export_reel_html\",\"path\":\"${psy_domain.escape_json_str(safe_path)}\",\"bytes\":$byte_len}"))
+    }
+    .None
+}

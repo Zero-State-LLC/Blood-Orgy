@@ -1,0 +1,48 @@
+namespace psy_coord
+
+test "tool_mesh_dispatch handles raft_elect and yamux_loopback" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_p4_mesh_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let res = try {
+                let r = tool_mesh_dispatch(mut c, "{\"action\":\"raft_elect\",\"cluster_size\":3,\"lease_cmd\":\"lease:c1:checkout\"}")?
+                assert r.contains("\"ok\":true")
+                assert r.contains("\"committed_payload\":\"lease:c1:checkout\"")
+                assert !r.contains("\"leader_id\":0")
+
+                let y = tool_mesh_dispatch(mut c, "{\"action\":\"yamux_loopback\",\"payloads\":[\"ping\",\"pong\"]}")?
+                assert y.contains("\"ok\":true")
+                assert y.contains("\"stream_count\":2")
+                assert y.contains("\"ping\"")
+                assert y.contains("\"pong\"")
+                y
+            }
+            c.close()
+            let _ = res?
+        }?
+    }
+}
+
+test "tool_trace_control handles scan_secrets and confined export_reel_html" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_p4_trace_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let res = try {
+                let dirty = tool_trace_control(mut c, "{\"action\":\"scan_secrets\",\"text\":\"key=AKIAIOSFODNN7EXAMPLE\"}")?
+                assert dirty.contains("\"clean\":false")
+                assert !dirty.contains("AKIAIOSFODNN7EXAMPLE")
+
+                let clean = tool_trace_control(mut c, "{\"action\":\"scan_secrets\",\"text\":\"all good\"}")?
+                assert clean.contains("\"clean\":true")
+
+                let reel = tool_trace_control(mut c, "{\"action\":\"export_reel_html\",\"title\":\"Audit run\",\"path\":\"audit_reel.html\"}")?
+                assert reel.contains("\"ok\":true")
+                assert reel.contains("audit_reel.html")
+                assert !reel.contains("\"bytes\":0")
+                reel
+            }
+            c.close()
+            let _ = res?
+        }?
+    }
+}

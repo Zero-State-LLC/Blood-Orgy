@@ -297,6 +297,9 @@ pub fn tool_trace_control(
     args: str,
 ) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
+    if handle_trace_phase4_action(c, act, args) is .Some(pres) {
+        return pres?
+    }
     if handle_trace_platform_action(mut c, act, args) is .Some(res) {
         return res?
     }
@@ -839,6 +842,9 @@ pub fn tool_mesh_dispatch(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    if handle_mesh_phase4_action(act, args) is .Some(pres) {
+        return pres?
+    }
     if act == "register" {
         let name = json_str(args, "name", "")
         let url = json_str(args, "url", "")

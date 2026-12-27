@@ -1,0 +1,71 @@
+namespace psy_net
+
+test "discover_ecosystem_json includes phase4 adapters and blood_rtc experimental flag" {
+    provide { std.sys.Host } {
+        let j = discover_ecosystem_json()
+        assert j.contains("\"phase4\"")
+        assert j.contains("\"yamux\"")
+        assert j.contains("\"raft\"")
+        assert j.contains("\"bloodmotion\"")
+        assert j.contains("\"bloodshot\"")
+        assert j.contains("\"batatui\"")
+        assert j.contains("\"blood_rtc\"")
+        assert j.contains("\"experimental_unaudited\":true")
+        assert j.contains("\"blood_transfusion\"")
+        assert j.contains("\"blood_infer\"")
+        assert j.contains("\"llama_blood\"")
+        assert j.contains("\"bloodleaks\"")
+        assert j.contains("\"bashkit\"")
+    }
+}
+
+test "validate_reel_engine allows only bloodmotion and bloodshot" {
+    assert validate_reel_engine("bloodmotion")
+    assert validate_reel_engine("bloodshot")
+    assert !validate_reel_engine("ffmpeg")
+    assert !validate_reel_engine("")
+}
+
+test "phase4 external runners fail cleanly on invalid args or missing binaries" {
+    provide { std.sys.Host } {
+        let bad_bl = try {
+            let _ = run_bloodleaks_scan(".", .Some("/nonexistent/bloodleaks"), 1000u64)?
+            false
+        } catch {
+            psy_types.PsyError { kind, .. } => kind == .NotFound || kind == .IoFailure,
+        }
+        assert bad_bl
+
+        let bad_bk = try {
+            let _ = run_bashkit_exec("", .Some("/nonexistent/bashkit"), 1000u64)?
+            false
+        } catch {
+            psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+        }
+        assert bad_bk
+
+        let miss_bk = try {
+            let _ = run_bashkit_exec("echo ok", .Some("/nonexistent/bashkit"), 1000u64)?
+            false
+        } catch {
+            psy_types.PsyError { kind, .. } => kind == .NotFound || kind == .IoFailure,
+        }
+        assert miss_bk
+
+        let bad_reel = try {
+            let _ = run_proof_reel_render("ffmpeg", "a.html", "a.mp4", .None, 1000u64)?
+            false
+        } catch {
+            psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+        }
+        assert bad_reel
+
+        let miss_reel = try {
+            let _ = run_proof_reel_render("bloodmotion", "a.html", "a.mp4", .Some("/nonexistent/bloodmotion"), 1000u64)?
+            false
+        } catch {
+            psy_types.PsyError { kind, .. } => kind == .NotFound || kind == .IoFailure,
+        }
+        assert miss_reel
+    }
+}

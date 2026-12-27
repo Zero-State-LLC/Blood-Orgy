@@ -1,19 +1,19 @@
 # BLOOD-ORGY ATLAS (formerly PSYCURSIS-BLOOD)
 
-Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Blood-Orgy** (`v10.0.0-beta.1`, shipping `ADR-0007..0010` / Spec 07..10 + Tailscale parity). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/main/docs/ATLAS.md).
+Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Blood-Orgy** (`v10.0.0` GA, shipping `ADR-0007..0011` / Spec 07..11 + Tailscale parity). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/main/docs/ATLAS.md).
 
 ## Identity
 
 - **What it is:** Single-binary native **Blood `0.0.25`** multi-agent coordination engine & ecosystem showcase (**9-member capability-isolated workspace**, `< 8 MiB` `-O3` core binary budget) shipping `75+` MCP tools (exact `core: 15` / `browser: 35` / `qa: 47` subset parity), pinned `Apache-2.0` packages (`inet`, `bm25`, `hnsw`), optional `MIT`/`Apache-2.0` external adapters (`BloodDB`, `argos`, `blood-computer-use`, `blade`, `dracula`, `blood-mcp`, `acp-blood` `507bb6e`, all 6 agent providers), pure `caps: []` durable actors, JS guard split (`overlay_js_guard.blood`), perceptual freshness & `Starlark-Core`/`WASM` MVP cartridges, universal cross-OS surface adapters, `--doctor` `"ecosystem"` discovery, and Swarmsight `/watch` + [`VISUAL_BIBLE.md`](./design/VISUAL_BIBLE.md).
 - **What it is not:** A Python/Rust wrapper, a JS/TS runtime host, a wlroots-only Wayland stack, a vendorer of non-permissive (`NONE`, `NOASSERTION`, GPL, `MITNC-1.0`) code, or an unaudited TLS/crypto provider (see **Security Caveats** below).
-- **Evidence paths:** `VERSION` (`10.0.0-beta.1`), `package.lock`, `ECOSYSTEM.md`, `THIRD_PARTY_NOTICES.md`, `pawl.toml`, `pawl.baseline.json`, `docs/design/VISUAL_BIBLE.md`, `scripts/gates/g1..g10`, `scripts/verify_phase3_ecosystem.py`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
+- **Evidence paths:** `VERSION` (`10.0.0`), `package.lock` (6 verified deps incl. `yamux` & `raft`), `ECOSYSTEM.md`, `THIRD_PARTY_NOTICES.md`, `pawl.toml`, `pawl.baseline.json`, `docs/design/VISUAL_BIBLE.md`, `scripts/gates/g1..g10`, `scripts/verify_phase3_ecosystem.py`, `scripts/verify_phase4_ecosystem.py`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
 - **Governance posture:** Compile-time `caps: []` purity on `psy_types`, `psy_vision`, and `psy_domain`; linear resource ownership on OS/VM/CDP handles; `pkg/psy_mcp/catalog.blood` protected at 75 tools; header-only Bearer auth; fail-closed `TaintFirewall` (`TAINT_UNTRUSTED_VISUAL`).
 
 ## Capability-Isolated 9-Package DAG
 
 ```mermaid
 flowchart TB
-  TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (10.0.0-beta.1)"]
+  TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (10.0.0)"]
   VISION["pkg/psy_vision\ncaps: []\nPNG, diff, SSIM/dHash, Boids/Kerr/Beltrami,\ncoherence, reflex_vision"]
   DOMAIN["pkg/psy_domain\ncaps: []\npolicy, durable_actors, overlay_js_guard,\nstarlark_vm, wasm_vm, ag_ui_pawl, overlay_watch"]
   STORAGE["pkg/psy_storage\ncaps: [Fs, Env, Random, Clock, Scheduler]\natomic I/O, ActionCache, AuthProfileStore, Trace, hybrid_memory (hnsw)"]

@@ -2,6 +2,18 @@
 
 All notable changes to `Blood-Orgy` (formerly `Psycursis-blood`) are documented in this file.
 
+## [10.0.0] - 2026-12-27 — Blood-Orgy GA: Pure Raft/Yamux, Proof Reels, TUI, Local GGUF & Security Sandbox
+
+### Added
+- **Pinned pure `caps: []` `yamux` & `raft` packages (`pkg/psy_domain/package.blood`, `package.lock`):** Added `AnonJon/blood-yamux` (`MIT`, `core`, `341199cc`) and `AnonJon/blood-raft` (`MIT`, `core`, `3b460e93`) with verified `blake3:` lock hashes (`6` verified workspace dependencies).
+- **Pure consensus, multiplexing, secret scanner & proof reel HTML (`pkg/psy_domain/mesh_consensus.blood`, `caps: []`):** Added `simulate_raft_lease_election` (odd-sized quorum, wire roundtrip `Message.to_bytes`/`from_bytes`), `yamux_loopback_roundtrip`, `scan_text_for_secrets` (redacted snippets, never echoes raw secrets), and `render_proof_reel_html` (flat Swiss-Optical HTML, zero `<script>`, zero unsafe DOM sinks, zero forbidden UI labels).
+- **9 Phase 4 external adapters & `--doctor` `"ecosystem.phase4"` (`pkg/psy_net/phase4_adapters.blood`, `ecosystem.blood`):** Added `bloodmotion`, `bloodshot`, `batatui`, `blood-rtc` (**opt-in experimental/unaudited**, `experimental_unaudited: true`), `blood-transfusion`, `blood-infer`, `llama.blood`, `bloodleaks`, and `bashkit`, reusing shared `discover_adapter_bin` for consistent offline `*_BIN` overrides across `optional_adapters` and `phase4`.
+- **Coordinator & CLI (`pkg/psy_coord/coord_phase4.blood`, `app/blood_orgy/main.blood`):** Added additive `mesh_dispatch` (`raft_elect`, `yamux_loopback`), `trace_control` (`scan_secrets`, `export_reel_html` confined via `confine_artifact_path`), and `blood-orgy do scan-secrets|sandbox-exec|reel|tui`.
+- **Governance & E2E verification:** Added `ADR-0011`, `Spec 11`, `GLOSSARY.md` terms (`Raft Lease Quorum`, `Yamux Stream Mux`, `Secret Pre-Flight Scan`, `Proof Reel`), and `scripts/verify_phase4_ecosystem.py`.
+
+### Changed
+- **GA release bump:** `10.0.0-beta.1` → `10.0.0` across `VERSION`, all 9 `package.blood` manifests, `pkg/psy_types/version.blood`, and version tests.
+
 ## [10.0.0-beta.1] - 2026-12-27 — Surfaces, Durable Actors, All-6 SDKs, `blood-mcp` & Visual/Motion Bible
 
 ### Added

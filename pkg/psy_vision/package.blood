@@ -1,6 +1,6 @@
 Package {
     name: "psy_vision"
-    version: "10.0.0-beta.1"
+    version: "10.0.0"
     caps: []
     deps: [
         Dep { name: "psy_types", caps: [] }
