@@ -620,6 +620,8 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             mint_principals_path.trim().clone()
         } else if opts.principals_path is .Some(p) && !p.trim().is_empty() {
             p.trim().clone()
+        } else if std.sys.Env.var_non_empty("BLOOD_ORGY_PRINCIPALS_FILE") is .Some(ep) {
+            ep.trim().clone()
         } else {
             psy_storage.join_path(ddir, "principals.json")
         }

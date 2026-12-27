@@ -107,6 +107,7 @@ pub struct VerifiedPrincipal {
 }
 
 /// Compute lowercase hex SHA-256 digest for a bearer token.
+/// Note: relies on `std.crypto` SHA-256 via `sha256_hex` (pre-alpha / unaudited runtime caveat per `CODING_STANDARDS.md`).
 pub fn hash_auth_token_sha256(token: str) -> str {
     sha256_hex(token)
 }
@@ -177,12 +178,14 @@ pub fn authenticate_principal(
     }
 
     let matched: Option<VerifiedPrincipal> = .None
+    let match_count: u64 = 0u64
     if has_principals {
         let got_hash = hash_auth_token_sha256(tok)
         for i in 0..principals.len() {
             let rec = principals[i]
             let rec_hash = ascii_lower(rec.token_sha256.trim())
             if is_valid_sha256_hex(rec_hash) && constant_time_str_eq(got_hash, rec_hash) {
+                match_count = match_count + 1u64
                 if validate_principal_id(rec.id) {
                     if parse_principal_role(rec.role) is .Some(pr) {
                         matched = .Some(VerifiedPrincipal {
@@ -196,6 +199,9 @@ pub fn authenticate_principal(
                 }
             }
         }
+    }
+    if match_count > 1u64 {
+        return .None
     }
     if matched.is_some() {
         return matched

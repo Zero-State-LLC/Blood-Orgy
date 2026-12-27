@@ -82,8 +82,11 @@ pub fn resolve_room_action_actor(
         let bound_role = psy_domain.human_role_tag(psy_domain.principal_role_to_human_role(vp.role))
         return .Ok((vp.id.clone(), bound_role))
     }
-    if is_approve && required_k >= 2u64 && vp.is_legacy_single_token {
-        return .Err(psy_net.HttpResponse.error_json(403, "forbidden: multi-sig approval (required_k >= 2) requires per-principal tokens (--principals)"))
+    if vp.is_legacy_single_token {
+        if is_approve && required_k >= 2u64 {
+            return .Err(psy_net.HttpResponse.error_json(403, "forbidden: multi-sig approval (required_k >= 2) requires per-principal tokens (--principals)"))
+        }
+        return .Err(psy_net.HttpResponse.error_json(403, "forbidden: room takeover and approval actions require per-principal tokens (--principals) or --admin-token"))
     }
     .Ok((req_id.clone(), body_role.clone()))
 }

@@ -19,6 +19,8 @@ test "ACP provider specs, JSON-RPC builders, and permission policy enforcement" 
     assert build_codex_thread_start_rpc(2u64, "/repo").contains("\"method\":\"thread/start\"")
     assert build_codex_turn_start_rpc(3u64, "thr_1", "hi").contains("\"method\":\"turn/start\"")
     assert build_codex_approval_response("9", false).contains("\"decision\":\"decline\"")
+    assert build_codex_approval_response("9,\"injected\":true", false).contains("\"id\":null,")
+    assert build_acp_permission_response("9,\"injected\":true", true).contains("\"id\":null,")
     let codex = resolve_acp_provider_spec("codex", .None)?
     assert codex.name == "codex" && codex.command == "codex"
     assert codex.args.len() >= 1u64 && codex.args[0] == "app-server"

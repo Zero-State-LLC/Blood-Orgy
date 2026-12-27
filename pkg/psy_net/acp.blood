@@ -189,20 +189,30 @@ pub fn build_codex_turn_start_rpc(id: u64, thread_id: str, text: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"turn/start\",\"params\":{\"threadId\":${std.json.encode(thread_id)},\"input\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}}"
 }
 
+priv fn sanitize_jsonrpc_id_token(req_id_raw: str) -> str {
+    let raw = req_id_raw.trim()
+    if raw.is_empty() || raw.contains("\n") || raw.contains("\r") || raw.contains("\0") {
+        return "null"
+    }
+    let rb = std.bytes.of_str(raw)
+    let rc = std.json.Cursor.new(rb.view_of())
+    let k_res = try { rc.kind()? }
+    let .Ok(k) = k_res else { return "null" }
+    if k != .Number && k != .Str && k != .Null {
+        return "null"
+    }
+    if (try rc.skip_value()) is .Err(_) {
+        return "null"
+    }
+    if !rc.at_end() {
+        return "null"
+    }
+    raw.clone()
+}
+
 /// Build a Codex `app-server` approval response (`accept` or `decline`).
 pub fn build_codex_approval_response(req_id_raw: str, allow: bool) -> str {
-    let raw = req_id_raw.trim()
-    let id_tok = "null"
-    if !raw.is_empty() && !raw.contains("\n") && !raw.contains("\r") && !raw.contains("\0") {
-        let rb = std.bytes.of_str(raw)
-        let rc = std.json.Cursor.new(rb.view_of())
-        let k_res = try { rc.kind()? }
-        if k_res is .Ok(k) {
-            if k == .Number || k == .Str || k == .Null {
-                id_tok = raw.clone()
-            }
-        }
-    }
+    let id_tok = sanitize_jsonrpc_id_token(req_id_raw)
     let decision = if allow { "accept" } else { "decline" }
     "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"decision\":\"$decision\"}}"
 }
@@ -235,18 +245,7 @@ pub fn pop_ndjson_line_bytes(mut buf: std.bytes.Bytes) -> Option<str> {
 }
 
 pub fn build_acp_permission_response(req_id_raw: str, allow: bool) -> str {
-    let raw = req_id_raw.trim()
-    let id_tok = "null"
-    if !raw.is_empty() && !raw.contains("\n") && !raw.contains("\r") && !raw.contains("\0") {
-        let rb = std.bytes.of_str(raw)
-        let rc = std.json.Cursor.new(rb.view_of())
-        let k_res = try { rc.kind()? }
-        if k_res is .Ok(k) {
-            if k == .Number || k == .Str || k == .Null {
-                id_tok = raw.clone()
-            }
-        }
-    }
+    let id_tok = sanitize_jsonrpc_id_token(req_id_raw)
     if allow {
         "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow_once\"}}}"
     } else {
