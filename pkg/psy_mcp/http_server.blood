@@ -70,6 +70,11 @@ priv fn write_resp_quiet(fd: std.os.Fd, resp: psy_net.HttpResponse) -> bool need
 }
 
 priv fn render_metrics_text(coord: psy_coord.Coordinator, session_count: u64) -> str {
+    let takeovers: u64 = 0u64
+    for i in 0..coord.platform.rooms.len() {
+        takeovers = takeovers + coord.platform.rooms[i].takeovers.len()
+    }
+    let caged_val: u64 = if coord.platform.pawl_caged { 1u64 } else { 0u64 }
     let lines: Vec<str> = [
         "# HELP psycursis_tool_calls_total Total MCP tool calls dispatched.",
         "# TYPE psycursis_tool_calls_total counter",
@@ -83,6 +88,35 @@ priv fn render_metrics_text(coord: psy_coord.Coordinator, session_count: u64) ->
         "# HELP psycursis_events_total Total events published to the EventBus.",
         "# TYPE psycursis_events_total counter",
         "psycursis_events_total ${coord.event_bus.seq}",
+        "# HELP psycursis_pawl_caged Whether Pawl Catch cage is engaged (1=caged).",
+        "# TYPE psycursis_pawl_caged gauge",
+        "psycursis_pawl_caged $caged_val",
+        "# HELP psycursis_active_seats Number of Seat Fabric seats.",
+        "# TYPE psycursis_active_seats gauge",
+        "psycursis_active_seats ${coord.platform.seat_fabric.seats.len()}",
+        "# HELP psycursis_receipts_total Total tamper-evident receipt chain entries.",
+        "# TYPE psycursis_receipts_total counter",
+        "psycursis_receipts_total ${coord.platform.receipts.records.len()}",
+        "# HELP psycursis_cascade_hits_total Cognitive cascade routing hits by tier.",
+        "# TYPE psycursis_cascade_hits_total counter",
+        "psycursis_cascade_hits_total{tier=\"s0\"} ${coord.platform.cascade_s0_hits}",
+        "psycursis_cascade_hits_total{tier=\"s1\"} ${coord.platform.cascade_s1_hits}",
+        "psycursis_cascade_hits_total{tier=\"s2\"} ${coord.platform.cascade_s2_hits}",
+        "# HELP psycursis_taint_blocks_total Total actions blocked by the taint firewall.",
+        "# TYPE psycursis_taint_blocks_total counter",
+        "psycursis_taint_blocks_total ${coord.platform.taint_blocks_total}",
+        "# HELP psycursis_room_takeovers_active Active human cursor takeover leases across rooms.",
+        "# TYPE psycursis_room_takeovers_active gauge",
+        "psycursis_room_takeovers_active $takeovers",
+        "# HELP psycursis_foveated_token_ratio Latest foveated observation token reduction ratio.",
+        "# TYPE psycursis_foveated_token_ratio gauge",
+        "psycursis_foveated_token_ratio ${coord.platform.last_token_ratio}",
+        "# HELP psycursis_otlp_exported_spans_total Total spans exported via OTLP/HTTP JSON.",
+        "# TYPE psycursis_otlp_exported_spans_total counter",
+        "psycursis_otlp_exported_spans_total ${coord.otlp.exported_spans}",
+        "# HELP psycursis_otlp_dropped_spans_total Total spans dropped by the OTLP exporter.",
+        "# TYPE psycursis_otlp_dropped_spans_total counter",
+        "psycursis_otlp_dropped_spans_total ${coord.otlp.dropped_spans}",
     ]
     "${std.text.join(lines, "\n")}\n"
 }

@@ -59,6 +59,7 @@ pub linear struct Coordinator {
     pub intervention_budget: psy_domain.InterventionBudget,
     pub step_latencies_ms: Vec<f64>,
     pub platform: PlatformState,
+    pub otlp: psy_net.OtlpExporter,
     priv contexts: Map<str, str>,
     priv hotfixes: Map<str, str>,
     priv network_capturing: bool,
@@ -169,6 +170,7 @@ pub fn Coordinator.new(
         },
         step_latencies_ms: [],
         platform: PlatformState.new(),
+        otlp: psy_net.OtlpExporter.disabled(),
         contexts: Map.new(),
         hotfixes: Map.new(),
         network_capturing: false,
@@ -1008,7 +1010,102 @@ priv fn is_mutating_tool(name: str) -> bool {
         || name == "qa_chaos_swarm"
 }
 
+/// Enable opt-in OTLP/HTTP JSON export on this Coordinator (Devour / OTLP collectors).
+pub fn configure_otlp(
+    mut c: Coordinator,
+    endpoint: str,
+    bearer_token: Option<str>,
+    service_name: str,
+    environment: str,
+) fails { psy_types.PsyError } {
+    let clean_ep = psy_net.validate_otlp_endpoint(endpoint)?
+    let svc = if service_name.trim().is_empty() { "psycursis" } else { service_name.trim() }
+    let env_s = if environment.trim().is_empty() { "local" } else { environment.trim() }
+    c.otlp = psy_net.OtlpExporter.new(move psy_net.OtlpConfig {
+        enabled: true,
+        endpoint: clean_ep,
+        bearer_token: bearer_token.clone(),
+        service_name: svc,
+        environment: env_s,
+    })
+}
+
 pub fn dispatch_tool(
+    mut c: Coordinator,
+    name: str,
+    args_json: str,
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+    if !c.otlp.config.enabled {
+        return dispatch_tool_inner(mut c, name, args_json)?
+    }
+    let trace_id = psy_net.random_hex_id(16u64)
+    let span_id = psy_net.random_hex_id(8u64)
+    let start_ts = std.sys.Clock.wall()
+    let start_ns = if start_ts.ns < 0i64 { 0u64 } else { start_ts.ns.to_u64() }
+    let res = try dispatch_tool_inner(mut c, name, args_json)
+    let end_ts = std.sys.Clock.wall()
+    let end_ns = if end_ts.ns < 0i64 { 0u64 } else { end_ts.ns.to_u64() }
+    match res {
+        .Ok(out) => {
+            let blocked = out.contains("\"taint_violation\":true") || out.contains("\"status\":\"blocked\"")
+            let ok_flag = !blocked && !out.contains("\"ok\":false")
+            c.otlp.record_span(psy_net.OtlpSpanRecord {
+                trace_id: trace_id.clone(),
+                span_id: span_id.clone(),
+                name: "mcp.$name",
+                kind: 2u64,
+                start_ns,
+                end_ns,
+                status_code: if ok_flag { 1u64 } else { 2u64 },
+                status_message: if ok_flag { "" } else { "tool blocked or returned ok=false" },
+                tool_name: name.clone(),
+                ok: ok_flag,
+            })
+            if !ok_flag {
+                c.otlp.record_log(psy_net.OtlpLogEntry {
+                    time_ns: end_ns,
+                    severity_number: 17u64,
+                    severity_text: "ERROR",
+                    body: "tool $name blocked or returned ok=false",
+                    trace_id,
+                    span_id,
+                    tool_name: name.clone(),
+                })
+                let _ = c.otlp.flush_logs()
+            }
+            let _ = c.otlp.flush_traces()
+            out
+        },
+        .Err(err) => {
+            c.otlp.record_span(psy_net.OtlpSpanRecord {
+                trace_id: trace_id.clone(),
+                span_id: span_id.clone(),
+                name: "mcp.$name",
+                kind: 2u64,
+                start_ns,
+                end_ns,
+                status_code: 2u64,
+                status_message: err.message.clone(),
+                tool_name: name.clone(),
+                ok: false,
+            })
+            c.otlp.record_log(psy_net.OtlpLogEntry {
+                time_ns: end_ns,
+                severity_number: 17u64,
+                severity_text: "ERROR",
+                body: "tool $name failed: ${err.message}",
+                trace_id,
+                span_id,
+                tool_name: name.clone(),
+            })
+            let _ = c.otlp.flush_traces()
+            let _ = c.otlp.flush_logs()
+            fail err
+        },
+    }
+}
+
+priv fn dispatch_tool_inner(
     mut c: Coordinator,
     name: str,
     args_json: str,

@@ -798,3 +798,82 @@ test "visual_grounder 3-stage ladder, llama payload, actor patch, dag waves, and
     assert !rf.value.contains("super-secret-value-999")
     assert rf.taint == psy_domain.TAINT_UNTRUSTED_VISUAL
 }
+
+test "otlp validator, H3 JSON encoding, redaction, and drop_oldest queue" {
+    assert (try validate_otlp_endpoint("http://127.0.0.1:4318/v1/traces")) == .Ok("http://127.0.0.1:4318")
+    assert (try validate_otlp_endpoint("https://otel.example.com/collector/v1/logs/")) == .Ok("https://otel.example.com/collector")
+    assert (try validate_otlp_endpoint("")) is .Err(_)
+    assert (try validate_otlp_endpoint("ftp://127.0.0.1:4318")) is .Err(_)
+    assert (try validate_otlp_endpoint("http://user:pass@127.0.0.1:4318")) is .Err(_)
+    assert (try validate_otlp_endpoint("http://169.254.169.254/latest")) is .Err(_)
+    assert (try validate_otlp_endpoint("http://metadata.google.internal:4318")) is .Err(_)
+    assert (try validate_otlp_endpoint("http://[fe80::1]:4318")) is .Err(_)
+    assert (try validate_otlp_endpoint("http://127.0.0.1:4318?q=1")) is .Err(_)
+
+    let sp = OtlpSpanRecord {
+        trace_id: "0123456789abcdef0123456789abcdef",
+        span_id: "0123456789abcdef",
+        name: "mcp.cursor_click",
+        kind: 2u64,
+        start_ns: 1000u64,
+        end_ns: 2500u64,
+        status_code: 2u64,
+        status_message: "token=sk-1234567890abcdef123456",
+        tool_name: "cursor_click",
+        ok: false,
+    }
+    let traces_json = encode_otlp_traces_json([sp], "psy-blood-test", "ci")
+    assert traces_json.contains("\"resourceSpans\":[")
+    assert traces_json.contains("\"service.version\",\"value\":{\"stringValue\":\"${psy_types.VERSION}\"}")
+    assert traces_json.contains("\"psycursis.runtime\",\"value\":{\"stringValue\":\"blood\"}")
+    assert traces_json.contains("\"kind\":2")
+    assert traces_json.contains("\"startTimeUnixNano\":\"1000\"")
+    assert traces_json.contains("\"endTimeUnixNano\":\"2500\"")
+    assert traces_json.contains("\"code\":2")
+    assert !traces_json.contains("sk-1234567890abcdef123456")
+
+    let lr = OtlpLogEntry {
+        time_ns: 2500u64,
+        severity_number: 17u64,
+        severity_text: "ERROR",
+        body: "Bearer secret-tok-value denied",
+        trace_id: "0123456789abcdef0123456789abcdef",
+        span_id: "0123456789abcdef",
+        tool_name: "cursor_click",
+    }
+    let logs_json = encode_otlp_logs_json([lr], "psy-blood-test", "ci")
+    assert logs_json.contains("\"resourceLogs\":[")
+    assert logs_json.contains("\"severityNumber\":17")
+    assert !logs_json.contains("secret-tok-value")
+
+    let mp = OtlpMetricPoint {
+        name: "psycursis_tool_calls_total",
+        value: 5.0,
+        time_ns: 3000u64,
+    }
+    let metrics_json = encode_otlp_metrics_json([mp], "psy-blood-test", "ci")
+    assert metrics_json.contains("\"aggregationTemporality\":2")
+    assert metrics_json.contains("\"isMonotonic\":true")
+
+    let exp = OtlpExporter.new(move OtlpConfig {
+        enabled: true,
+        endpoint: "http://127.0.0.1:4318",
+        max_queue: 2u64,
+    })
+    for i in 0..3 {
+        exp.record_span(OtlpSpanRecord {
+            trace_id: "0123456789abcdef0123456789abcdef",
+            span_id: "0123456789abcdef",
+            name: "s$i",
+            kind: 2u64,
+            start_ns: 10u64,
+            end_ns: 20u64,
+            status_code: 1u64,
+            status_message: "",
+            tool_name: "pool_status",
+            ok: true,
+        })
+    }
+    assert exp.spans.len() == 2u64
+    assert exp.dropped_spans == 1u64
+}

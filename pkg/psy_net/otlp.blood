@@ -1,0 +1,396 @@
+namespace psy_net
+
+/// Configuration for opt-in zero-dependency OTLP/HTTP JSON export (Devour H1-H3 & A6).
+pub struct OtlpConfig {
+    pub enabled: bool = false,
+    pub endpoint: str = "",
+    pub bearer_token: Option<str> = .None,
+    pub service_name: str = "psycursis",
+    pub environment: str = "local",
+    pub max_queue: u64 = 512u64,
+    pub timeout_ms: u64 = 2000u64,
+}
+
+/// Single OTLP/HTTP JSON span record.
+pub struct OtlpSpanRecord {
+    pub trace_id: str,
+    pub span_id: str,
+    pub name: str,
+    pub kind: u64,
+    pub start_ns: u64,
+    pub end_ns: u64,
+    pub status_code: u64,
+    pub status_message: str,
+    pub tool_name: str,
+    pub ok: bool,
+}
+
+/// Single OTLP/HTTP JSON log record.
+pub struct OtlpLogEntry {
+    pub time_ns: u64,
+    pub severity_number: u64,
+    pub severity_text: str,
+    pub body: str,
+    pub trace_id: str,
+    pub span_id: str,
+    pub tool_name: str,
+}
+
+/// Single OTLP/HTTP JSON monotonic cumulative metric point.
+pub struct OtlpMetricPoint {
+    pub name: str,
+    pub value: f64,
+    pub time_ns: u64,
+}
+
+/// Bounded non-blocking OTLP/HTTP JSON batch exporter.
+pub struct OtlpExporter {
+    pub config: OtlpConfig,
+    pub spans: Vec<OtlpSpanRecord>,
+    pub logs: Vec<OtlpLogEntry>,
+    pub exported_spans: u64,
+    pub dropped_spans: u64,
+    pub exported_logs: u64,
+    pub dropped_logs: u64,
+    pub export_errors: u64,
+}
+
+pub fn OtlpExporter.disabled() -> OtlpExporter {
+    OtlpExporter {
+        config: OtlpConfig {},
+        spans: [],
+        logs: [],
+        exported_spans: 0u64,
+        dropped_spans: 0u64,
+        exported_logs: 0u64,
+        dropped_logs: 0u64,
+        export_errors: 0u64,
+    }
+}
+
+pub fn OtlpExporter.new(move config: OtlpConfig) -> OtlpExporter {
+    OtlpExporter {
+        config,
+        spans: [],
+        logs: [],
+        exported_spans: 0u64,
+        dropped_spans: 0u64,
+        exported_logs: 0u64,
+        dropped_logs: 0u64,
+        export_errors: 0u64,
+    }
+}
+
+priv fn otlp_finite_or_zero(v: f64) -> f64 {
+    if v == v && v != 1.0 / 0.0 && v != -1.0 / 0.0 { v } else { 0.0 }
+}
+
+priv fn otlp_strip_trailing_slash(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == 47u8 {
+        end = end - 1
+    }
+    s[0..end].clone()
+}
+
+priv fn otlp_strip_signal_suffix(url: str) -> str {
+    let base = otlp_strip_trailing_slash(url)
+    for suffix in ["/v1/traces", "/v1/logs", "/v1/metrics"] {
+        if base.ends_with(suffix) {
+            return otlp_strip_trailing_slash(base[0..(base.len() - suffix.len())].clone())
+        }
+    }
+    base
+}
+
+priv fn otlp_has_bad_bytes(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 33u8 || b == 127u8 || b == 92u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Validate and normalize an OTLP/HTTP base endpoint URL.
+/// Rejects CTL/space/backslash, userinfo, non-http(s) schemes, query/fragment,
+/// and cloud metadata / link-local / ULA hosts.
+pub fn validate_otlp_endpoint(raw: str) -> str fails { psy_types.PsyError } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail psy_types.PsyError.invalid("OTLP endpoint must not be empty")
+    }
+    if otlp_has_bad_bytes(trimmed) {
+        fail psy_types.PsyError.invalid("OTLP endpoint contains disallowed control character, space, or backslash")
+    }
+    let parsed = parse_url(trimmed)?
+    if parsed.scheme != "http" && parsed.scheme != "https" {
+        fail psy_types.PsyError.invalid("OTLP endpoint must use http or https scheme")
+    }
+    if parsed.path.contains("?") || trimmed.contains("?") || trimmed.contains("#") {
+        fail psy_types.PsyError.invalid("OTLP endpoint must not contain query string or fragment")
+    }
+    // Reject userinfo in authority.
+    let after_scheme = if parsed.scheme == "https" { trimmed[8..trimmed.len()].clone() } else { trimmed[7..trimmed.len()].clone() }
+    let slash_pos = after_scheme.find("/") catch { NotFound => after_scheme.len() }
+    let auth = after_scheme[0..slash_pos].clone()
+    if auth.contains("@") {
+        fail psy_types.PsyError.invalid("OTLP endpoint must not contain userinfo")
+    }
+    let policy = psy_domain.SecurityPolicy { allow_insecure_remote_http: true }
+    let _ = psy_domain.validate_fleet_url(trimmed, policy, false)?
+    otlp_strip_signal_suffix(trimmed)
+}
+
+priv fn otlp_resource_json(service_name: str, environment: str) -> str {
+    let svc = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(service_name))
+    let ver = psy_domain.escape_json_str(psy_types.VERSION)
+    let env_s = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(environment))
+    "{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"$svc\"}},{\"key\":\"service.version\",\"value\":{\"stringValue\":\"$ver\"}},{\"key\":\"deployment.environment.name\",\"value\":{\"stringValue\":\"$env_s\"}},{\"key\":\"psycursis.runtime\",\"value\":{\"stringValue\":\"blood\"}}]}"
+}
+
+priv fn otlp_scope_json() -> str {
+    let ver = psy_domain.escape_json_str(psy_types.VERSION)
+    "{\"name\":\"psycursis\",\"version\":\"$ver\"}"
+}
+
+priv fn otlp_hex_id(raw: str, expected_len: u64) -> str {
+    let low = psy_domain.ascii_lower(raw.trim())
+    if low.len() == expected_len {
+        let ok = true
+        for i in 0..low.len() {
+            let b = low.byte(i)
+            let is_hex = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+            if !is_hex { ok = false }
+        }
+        if ok { return low }
+    }
+    if expected_len == 32u64 {
+        "00000000000000000000000000000001"
+    } else {
+        "0000000000000001"
+    }
+}
+
+pub fn random_hex_id(byte_count: u64) -> str needs { std.sys.Random } {
+    psy_storage.random_hex(byte_count) catch {
+        psy_types.PsyError { message, .. } => {
+            let _ = message
+            if byte_count == 16u64 { "00000000000000000000000000000001" } else { "0000000000000001" }
+        },
+    }
+}
+
+/// Encode spans into Devour H3-compliant OTLP/HTTP JSON.
+pub fn encode_otlp_traces_json(
+    spans: Vec<OtlpSpanRecord>,
+    service_name: str,
+    environment: str,
+) -> str {
+    let parts: Vec<str> = []
+    for i in 0..spans.len() {
+        let sp = spans[i]
+        let tid = otlp_hex_id(sp.trace_id, 32u64)
+        let sid = otlp_hex_id(sp.span_id, 16u64)
+        let name_s = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(sp.name))
+        let tool_s = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(sp.tool_name))
+        let kind_num: u64 = if sp.kind == 2u64 { 2u64 } else { 1u64 }
+        let start_ns = sp.start_ns
+        let end_ns = if sp.end_ns < start_ns { start_ns } else { sp.end_ns }
+        let sc: u64 = if sp.status_code == 2u64 { 2u64 } else { 1u64 }
+        let status_json = if sc == 2u64 && !sp.status_message.is_empty() {
+            let sm = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(sp.status_message))
+            "{\"code\":2,\"message\":\"$sm\"}"
+        } else {
+            "{\"code\":$sc}"
+        }
+        let ok_str = if sp.ok { "true" } else { "false" }
+        parts.push("{\"traceId\":\"$tid\",\"spanId\":\"$sid\",\"name\":\"$name_s\",\"kind\":$kind_num,\"startTimeUnixNano\":\"$start_ns\",\"endTimeUnixNano\":\"$end_ns\",\"attributes\":[{\"key\":\"psycursis.tool\",\"value\":{\"stringValue\":\"$tool_s\"}},{\"key\":\"psycursis.ok\",\"value\":{\"boolValue\":$ok_str}}],\"status\":$status_json}")
+    }
+    "{\"resourceSpans\":[{\"resource\":${otlp_resource_json(service_name, environment)},\"scopeSpans\":[{\"scope\":${otlp_scope_json()},\"spans\":[${std.text.join(parts, ",")}]}]}]}"
+}
+
+/// Encode log records into Devour H3-compliant OTLP/HTTP JSON.
+pub fn encode_otlp_logs_json(
+    records: Vec<OtlpLogEntry>,
+    service_name: str,
+    environment: str,
+) -> str {
+    let parts: Vec<str> = []
+    for i in 0..records.len() {
+        let rec = records[i]
+        let sev_num: u64 = if rec.severity_number == 17u64 || rec.severity_number == 13u64 { rec.severity_number } else { 9u64 }
+        let sev_txt = if sev_num == 17u64 { "ERROR" } else if sev_num == 13u64 { "WARN" } else { "INFO" }
+        let body_s = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(rec.body))
+        let tool_s = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(rec.tool_name))
+        let tid = otlp_hex_id(rec.trace_id, 32u64)
+        let sid = otlp_hex_id(rec.span_id, 16u64)
+        parts.push("{\"timeUnixNano\":\"${rec.time_ns}\",\"severityNumber\":$sev_num,\"severityText\":\"$sev_txt\",\"body\":{\"stringValue\":\"$body_s\"},\"traceId\":\"$tid\",\"spanId\":\"$sid\",\"attributes\":[{\"key\":\"psycursis.tool\",\"value\":{\"stringValue\":\"$tool_s\"}}]}")
+    }
+    "{\"resourceLogs\":[{\"resource\":${otlp_resource_json(service_name, environment)},\"scopeLogs\":[{\"scope\":${otlp_scope_json()},\"logRecords\":[${std.text.join(parts, ",")}]}]}]}"
+}
+
+/// Encode monotonic cumulative metric points into Devour H3-compliant OTLP/HTTP JSON.
+pub fn encode_otlp_metrics_json(
+    points: Vec<OtlpMetricPoint>,
+    service_name: str,
+    environment: str,
+) -> str {
+    let parts: Vec<str> = []
+    for i in 0..points.len() {
+        let pt = points[i]
+        let name_s = psy_domain.escape_json_str(psy_domain.redact_sensitive_text(pt.name))
+        let val = otlp_finite_or_zero(pt.value)
+        parts.push("{\"name\":\"$name_s\",\"unit\":\"1\",\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[{\"timeUnixNano\":\"${pt.time_ns}\",\"asDouble\":$val}]}}")
+    }
+    "{\"resourceMetrics\":[{\"resource\":${otlp_resource_json(service_name, environment)},\"scopeMetrics\":[{\"scope\":${otlp_scope_json()},\"metrics\":[${std.text.join(parts, ",")}]}]}]}"
+}
+
+priv fn clone_span(s: OtlpSpanRecord) -> OtlpSpanRecord {
+    OtlpSpanRecord {
+        trace_id: s.trace_id.clone(),
+        span_id: s.span_id.clone(),
+        name: s.name.clone(),
+        kind: s.kind,
+        start_ns: s.start_ns,
+        end_ns: s.end_ns,
+        status_code: s.status_code,
+        status_message: s.status_message.clone(),
+        tool_name: s.tool_name.clone(),
+        ok: s.ok,
+    }
+}
+
+priv fn clone_log(l: OtlpLogEntry) -> OtlpLogEntry {
+    OtlpLogEntry {
+        time_ns: l.time_ns,
+        severity_number: l.severity_number,
+        severity_text: l.severity_text.clone(),
+        body: l.body.clone(),
+        trace_id: l.trace_id.clone(),
+        span_id: l.span_id.clone(),
+        tool_name: l.tool_name.clone(),
+    }
+}
+
+/// Enqueue a span using bounded `drop_oldest` semantics.
+pub fn OtlpExporter.record_span(mut exp: OtlpExporter, move span: OtlpSpanRecord) {
+    let cap = if exp.config.max_queue == 0u64 { 1u64 } else { exp.config.max_queue }
+    if exp.spans.len() >= cap {
+        let kept: Vec<OtlpSpanRecord> = []
+        let start = (exp.spans.len() - cap) + 1u64
+        for i in start..exp.spans.len() {
+            kept.push(clone_span(exp.spans[i]))
+        }
+        exp.spans = kept
+        exp.dropped_spans = exp.dropped_spans + 1u64
+    }
+    exp.spans.push(move span)
+}
+
+/// Enqueue a log entry using bounded `drop_oldest` semantics.
+pub fn OtlpExporter.record_log(mut exp: OtlpExporter, move entry: OtlpLogEntry) {
+    let cap = if exp.config.max_queue == 0u64 { 1u64 } else { exp.config.max_queue }
+    if exp.logs.len() >= cap {
+        let kept: Vec<OtlpLogEntry> = []
+        let start = (exp.logs.len() - cap) + 1u64
+        for i in start..exp.logs.len() {
+            kept.push(clone_log(exp.logs[i]))
+        }
+        exp.logs = kept
+        exp.dropped_logs = exp.dropped_logs + 1u64
+    }
+    exp.logs.push(move entry)
+}
+
+priv fn otlp_post_once(
+    url: str,
+    bearer_token: Option<str>,
+    body: str,
+    timeout_ms: u64,
+) -> i32 needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let headers: Vec<HttpHeader> = [
+        HttpHeader { name: "Content-Type", value: "application/json" },
+    ]
+    if bearer_token is .Some(tok) {
+        if !tok.trim().is_empty() {
+            headers.push(HttpHeader { name: "Authorization", value: "Bearer ${tok.trim()}" })
+        }
+    }
+    let payload = std.bytes.of_str(body)
+    let resp = http_request("POST", url, headers, payload.view_of(), timeout_ms)?
+    resp.status.to_i32()
+}
+
+priv fn otlp_post_with_retry(
+    mut exp: OtlpExporter,
+    signal_path: str,
+    body: str,
+) -> bool needs { std.sys.Net, std.sys.Dns } {
+    let url = "${exp.config.endpoint}$signal_path"
+    let timeout = if exp.config.timeout_ms == 0u64 { 2000u64 } else { exp.config.timeout_ms }
+    for attempt in 0..2 {
+        let status = try {
+            otlp_post_once(url, exp.config.bearer_token, body, timeout)?
+        } catch {
+            psy_types.PsyError { message, .. } => {
+                let _ = message
+                exp.export_errors = exp.export_errors + 1u64
+                return false
+            },
+        }
+        if status >= 200 && status < 300 {
+            return true
+        }
+        if (status == 429 || status == 503) && attempt == 0 {
+            continue
+        }
+        exp.export_errors = exp.export_errors + 1u64
+        return false
+    }
+    exp.export_errors = exp.export_errors + 1u64
+    false
+}
+
+/// Flush queued spans to `POST /v1/traces` without stalling or failing callers.
+pub fn OtlpExporter.flush_traces(mut exp: OtlpExporter) -> u64 needs { std.sys.Net, std.sys.Dns } {
+    if !exp.config.enabled || exp.spans.is_empty() {
+        return 0u64
+    }
+    let batch: Vec<OtlpSpanRecord> = []
+    for i in 0..exp.spans.len() {
+        batch.push(clone_span(exp.spans[i]))
+    }
+    let count = batch.len()
+    exp.spans = []
+    let body = encode_otlp_traces_json(batch, exp.config.service_name, exp.config.environment)
+    if otlp_post_with_retry(mut exp, "/v1/traces", body) {
+        exp.exported_spans = exp.exported_spans + count
+        count
+    } else {
+        exp.dropped_spans = exp.dropped_spans + count
+        0u64
+    }
+}
+
+/// Flush queued logs to `POST /v1/logs` without stalling or failing callers.
+pub fn OtlpExporter.flush_logs(mut exp: OtlpExporter) -> u64 needs { std.sys.Net, std.sys.Dns } {
+    if !exp.config.enabled || exp.logs.is_empty() {
+        return 0u64
+    }
+    let batch: Vec<OtlpLogEntry> = []
+    for i in 0..exp.logs.len() {
+        batch.push(clone_log(exp.logs[i]))
+    }
+    let count = batch.len()
+    exp.logs = []
+    let body = encode_otlp_logs_json(batch, exp.config.service_name, exp.config.environment)
+    if otlp_post_with_retry(mut exp, "/v1/logs", body) {
+        exp.exported_logs = exp.exported_logs + count
+        count
+    } else {
+        exp.dropped_logs = exp.dropped_logs + count
+        0u64
+    }
+}

@@ -343,3 +343,26 @@ test "reflex profile exposes exactly 5 lean tools without modifying catalog" {
         }?
     }
 }
+
+test "expanded prometheus metrics and disabled otlp default" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_mcp_metrics_otlp_") { root =>
+            let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            assert !c.otlp.config.enabled
+            c.platform.cascade_s0_hits = 4u64
+            c.platform.taint_blocks_total = 2u64
+            let text = render_metrics_text(c, 1u64)
+            assert text.contains("psycursis_pawl_caged 0")
+            assert text.contains("psycursis_active_seats 0")
+            assert text.contains("psycursis_receipts_total 0")
+            assert text.contains("psycursis_cascade_hits_total{tier=\"s0\"} 4")
+            assert text.contains("psycursis_taint_blocks_total 2")
+            assert text.contains("psycursis_room_takeovers_active 0")
+            assert text.contains("psycursis_foveated_token_ratio")
+            assert text.contains("psycursis_otlp_exported_spans_total 0")
+            assert text.contains("psycursis_otlp_dropped_spans_total 0")
+            assert (try psy_coord.configure_otlp(mut c, "http://169.254.169.254", .None, "psy", "local")) is .Err(_)
+            c.close()
+        }?
+    }
+}
