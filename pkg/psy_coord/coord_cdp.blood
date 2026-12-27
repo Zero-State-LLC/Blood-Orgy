@@ -1220,15 +1220,19 @@ pub fn tool_cdp_state_checkpoint(
 ) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     let name = json_str(args, "name", "")
-    let pass_opt: Option<str> = match json_str_opt(args, "passphrase") {
-        .Some(p) => if p.is_empty() { std.sys.Env.var_non_empty("PSYCURSIS_PROFILE_PASSPHRASE") } else { .Some(p) },
+    let pass_env: Option<str> = match std.sys.Env.var_non_empty("BLOOD_ORGY_PROFILE_PASSPHRASE") {
+        .Some(p) => .Some(p),
         .None => std.sys.Env.var_non_empty("PSYCURSIS_PROFILE_PASSPHRASE"),
+    }
+    let pass_opt: Option<str> = match json_str_opt(args, "passphrase") {
+        .Some(p) => if p.is_empty() { pass_env } else { .Some(p) },
+        .None => pass_env,
     }
 
     if act == "save_profile" {
         if name.is_empty() { fail psy_types.PsyError.invalid("save_profile requires 'name'") }
         let .Some(passphrase) = pass_opt else {
-            fail psy_types.PsyError.invalid("passphrase required (pass passphrase arg or set PSYCURSIS_PROFILE_PASSPHRASE)")
+            fail psy_types.PsyError.invalid("passphrase required (pass passphrase arg or set BLOOD_ORGY_PROFILE_PASSPHRASE / PSYCURSIS_PROFILE_PASSPHRASE)")
         }
         let cookies_json = "[]"
         if c.cdp_session.is_some() {
@@ -1258,7 +1262,7 @@ pub fn tool_cdp_state_checkpoint(
     if act == "load_profile" {
         if name.is_empty() { fail psy_types.PsyError.invalid("load_profile requires 'name'") }
         let .Some(passphrase) = pass_opt else {
-            fail psy_types.PsyError.invalid("passphrase required (pass passphrase arg or set PSYCURSIS_PROFILE_PASSPHRASE)")
+            fail psy_types.PsyError.invalid("passphrase required (pass passphrase arg or set BLOOD_ORGY_PROFILE_PASSPHRASE / PSYCURSIS_PROFILE_PASSPHRASE)")
         }
         let payload = c.auth_profiles.load_profile(name, passphrase)?
         let restored = false

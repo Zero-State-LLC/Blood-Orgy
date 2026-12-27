@@ -1,6 +1,6 @@
-# MCP Tools, Resources & Prompts (v9.3.1)
+# MCP Tools, Resources & Prompts (v10.0.0-alpha.1)
 
-Exact bidirectional surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) **v9.3.1**, generated from the single-source protected registry `pkg/psy_mcp/catalog.blood`:
+Core surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis), generated from the single-source protected registry `pkg/psy_mcp/catalog.blood`:
 
 - **75 annotated tools** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
 - **4 pinned profiles + 2 lean projections:** `core` (**15**), `browser` (**35**), `qa` (**47**), `full` (**75**); `cua` (**12**) and `reflex` (**5**, via `McpServerConfig.reflex_profile` in `pkg/psy_mcp/mcp.blood`, keeping `catalog.blood` untouched)
@@ -67,7 +67,7 @@ All four `v9.2.0` math kernels are wired opt-in through existing tool parameters
 - **`swarm_physics_plan(mode="nematic", target_spread=..., gamma_n=..., steps=...)` & `swarm_step(coherence_dispersion=true)`:** Runs convex nematic dispersion to break collinear collapse (`PR < 1.25`), returning `dispersion_applied` and `energy`.
 - **`swarm_matrix`:** Emits additive `topology_embeddings` (`coords` computed via regularized `diag=0` `nystrom_diag0_embed`).
 - **`cursor_trajectory_plan(style="beltrami")`:** Perturbs interior minimum-jerk waypoints with divergence-free 3D ABC flow (`beltrami_abc_3d`) while preserving exact endpoints.
-- **Diagnostics & HTTP Parity:** `--doctor` emits `tls_crypto_readiness` (tracking upstream `std.sys.Net` TLS & audited `std.crypto` issue [#8](https://github.com/Zero-State-LLC/Psycursis-blood/issues/8)); `GET /stream/<cursor_id>?after=N&unchanged=204` returns `204 No Content` with `X-Psycursis-Viewport` and `X-Psycursis-Frame-Seq`.
+- **Diagnostics & HTTP Parity:** `--doctor` emits `ecosystem` and `tls_crypto_readiness` (tracking upstream `std.sys.Net` TLS & audited `std.crypto` issue [#8](https://github.com/Zero-State-LLC/Blood-Orgy/issues/8)); `GET /stream/<cursor_id>?after=N&unchanged=204` returns `204 No Content` with `X-Psycursis-Viewport` and `X-Psycursis-Frame-Seq`.
 
 ## `v9.2.2` CDP & Docs Fixes
 

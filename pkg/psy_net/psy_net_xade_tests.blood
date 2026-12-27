@@ -54,3 +54,20 @@ test "discover_xade and discover_acp_providers return bounded results" {
         assert xade_opt.is_none() || (xade_opt ?? "").len() > 0u64
     }
 }
+
+test "discover_ecosystem_json reports wave0, optional_adapters, planned pure pkgs, and license policy" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let eco = discover_ecosystem_json()
+        assert eco.starts_with("{") && eco.ends_with("}")
+        assert eco.contains("\"wave0\":")
+        assert eco.contains("\"blood_browser\":")
+        assert eco.contains("\"bloodwright\":")
+        assert eco.contains("\"devour\":")
+        assert eco.contains("\"pawl_blood\":")
+        assert eco.contains("\"optional_adapters\":")
+        assert eco.contains("\"pure_caps_planned\":")
+        assert eco.contains("\"adonm/blood-inet\"")
+        assert eco.contains("\"0xkernveil/BloodDB\"")
+        assert eco.contains("\"license_policy\":\"MIT/Apache-2.0 only; zero MITNC-1.0/GPL/unlicensed vendoring\"")
+    }
+}

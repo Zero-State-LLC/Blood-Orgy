@@ -603,14 +603,19 @@ pub fn NocaLiteBackend.name(noca: NocaLiteBackend) -> str {
     psy_types.BackendTier.NocaLite.as_str()
 }
 
-/// Discover the `noca` CLI binary from explicit override, `PSYCURSIS_NOCA_BIN`,
-/// `PATH`, or `$HOME/.local/bin/noca`.
+/// Discover the `noca` CLI binary from explicit override, `BLOOD_ORGY_NOCA_BIN`,
+/// `PSYCURSIS_NOCA_BIN`, `PATH`, or `$HOME/.local/bin/noca`.
 pub fn NocaLiteBackend.discover_binary(
     noca: NocaLiteBackend,
 ) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if noca.binary_override is .Some(b) {
         if !b.trim().is_empty() && fs_exists_quiet(b.trim()) {
             return .Some(b.trim())
+        }
+    }
+    if std.sys.Env.var("BLOOD_ORGY_NOCA_BIN") is .Some(eb) {
+        if !eb.trim().is_empty() && fs_exists_quiet(eb.trim()) {
+            return .Some(eb.trim())
         }
     }
     if std.sys.Env.var("PSYCURSIS_NOCA_BIN") is .Some(eb) {

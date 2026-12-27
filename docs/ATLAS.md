@@ -1,12 +1,12 @@
-# PSYCURSIS-BLOOD ATLAS
+# BLOOD-ORGY ATLAS (formerly PSYCURSIS-BLOOD)
 
-Architecture, capability-isolation, and cross-repo parity atlas for **Zero-State-LLC/Psycursis-blood** (`v9.3.1`, shipping `ADR-0007` / Spec 07 + Tailscale parity). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/main/docs/ATLAS.md).
+Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Blood-Orgy** (`v10.0.0-alpha.1`, shipping `ADR-0007` / Spec 07, `ADR-0008` / Spec 08 + Tailscale parity). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/main/docs/ATLAS.md).
 
 ## Identity
 
-- **What it is:** Single-binary native **Blood `0.0.23`** rewrite of Psycursis (**9-member capability-isolated workspace**, **`3,998,832 B` / `3.81 MiB`** `-O3` executable, zero external runtime dependencies) shipping exact **75 MCP tool** parity, pure `caps: []` perceptual freshness & `Starlark-Core`/`WASM` MVP cartridges, universal cross-OS surface adapters, and Swarmsight `/watch` + Reflex Observatory.
-- **What it is not:** A Python/Rust wrapper, an external-crate project, a JS/TS runtime host, a wlroots-only Wayland stack, or an unaudited TLS/crypto provider (see **Security Caveats** below).
-- **Evidence paths:** `VERSION` (`9.3.1`), `pawl.toml`, `pawl.baseline.json`, `scripts/gates/g1..g10`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
+- **What it is:** Single-binary native **Blood `0.0.23`** multi-agent coordination engine & ecosystem showcase (**9-member capability-isolated workspace**, `< 8 MiB` `-O3` core binary budget) shipping `75+` MCP tools (exact `core: 15` / `browser: 35` / `qa: 47` subset parity), pure `caps: []` perceptual freshness & `Starlark-Core`/`WASM` MVP cartridges, universal cross-OS surface adapters, `--doctor` `"ecosystem"` discovery, and Swarmsight `/watch` + Reflex Observatory.
+- **What it is not:** A Python/Rust wrapper, a JS/TS runtime host, a wlroots-only Wayland stack, a vendorer of non-permissive (`NONE`, `NOASSERTION`, GPL, `MITNC-1.0`) code, or an unaudited TLS/crypto provider (see **Security Caveats** below).
+- **Evidence paths:** `VERSION` (`10.0.0-alpha.1`), `ECOSYSTEM.md`, `THIRD_PARTY_NOTICES.md`, `pawl.toml`, `pawl.baseline.json`, `scripts/gates/g1..g10`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
 - **Governance posture:** Compile-time `caps: []` purity on `psy_types`, `psy_vision`, and `psy_domain`; linear resource ownership on OS/VM/CDP handles; `pkg/psy_mcp/catalog.blood` protected at 75 tools; header-only Bearer auth; fail-closed `TaintFirewall` (`TAINT_UNTRUSTED_VISUAL`).
 
 ## Capability-Isolated 9-Package DAG
@@ -21,7 +21,7 @@ flowchart TB
   BACKENDS["pkg/psy_backends\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nMock, MPX, MultiTouch, CUA, NOCA, WindowsUIA, universal_surface"]
   COORD["pkg/psy_coord\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nCoordinator, coord_cdp/swarm/platform/reflex"]
   MCP["pkg/psy_mcp\ncaps: [Net, Fs, Process, Env, Stdio, Clock, Random, Scheduler]\ncatalog (75, protected), mcp (reflex profile), http/stdio"]
-  APP["app/psycursis\nmain.blood: CLI, do run|eval|goal|conformance,\nbench, reflex-bench, overlay-probe"]
+  APP["app/blood_orgy\nmain.blood: blood-orgy / borg CLI, do run|eval|goal|conformance,\nbench, reflex-bench, overlay-probe"]
 
   TYPES --> VISION
   TYPES --> DOMAIN

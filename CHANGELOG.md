@@ -1,6 +1,18 @@
 # Changelog
 
-All notable changes to `Psycursis-blood` are documented in this file.
+All notable changes to `Blood-Orgy` (formerly `Psycursis-blood`) are documented in this file.
+
+## [10.0.0-alpha.1] - 2026-12-27 — Blood-Orgy Phase 1 In-Place Rename & Ecosystem Discovery
+
+### Changed
+- **In-place rename (`Psycursis-blood` → `Blood-Orgy`):** Moved `app/psycursis` → `app/blood_orgy` (`namespace blood_orgy`, `entry: "blood_orgy.main"`), bumped `VERSION` and all 9 workspace manifests to `10.0.0-alpha.1` (toolchain stays pinned on Blood `0.0.23`), primary CLI prints `blood-orgy 10.0.0-alpha.1` with short symlink alias `borg`.
+- **`BLOOD_ORGY_*` env vars with legacy `PSYCURSIS_*` fallback:** Added primary `BLOOD_ORGY_HOME`, `BLOOD_ORGY_DAEMON_DIR`, `BLOOD_ORGY_XADE_MEMORY`, `BLOOD_ORGY_OTLP_ENDPOINT`, `BLOOD_ORGY_OTLP_BEARER_TOKEN`, `BLOOD_ORGY_ENV`, `BLOOD_ORGY_NOCA_BIN`, `BLOOD_ORGY_CDP_URL`, and `BLOOD_ORGY_PROFILE_PASSPHRASE` with seamless `PSYCURSIS_*` fallback. Wire URIs (`psycursis://`), `psycursis_quickstart`, `psycursis_` metrics, MCP `serverInfo.name`, and Swarmsight `/watch` zero-`"Blood"` UI guard remain intact.
+- **Lifted exact-75 MCP ceiling:** `full` profile checks now enforce `>= 75` while keeping exact subset parity on `core` (`15`), `browser` (`35`), and `qa` (`47`) and keeping `pawl.toml` `mcp_tool_count` `direction = "up"`.
+- **CI, release & size budget:** Updated `scripts/gates/{g1,g6,g7,g8,g9}*.sh`, `.github/workflows/{ci,release}.yml`, and `verify_windows_uia_smoke.ps1` for `blood-orgy` binaries and enforced `< 8 MiB` (`8,388,608 B`) core binary budget.
+
+### Added
+- **`--doctor` `"ecosystem"` discovery (`pkg/psy_net/ecosystem.blood`):** Probes Wave 0 integrated tools (`blood-browser`, `bloodwright`, `devour`, `pawl-blood`) and optional Phase 3–4 adapters, emitting `pure_caps_planned` and `license_policy`.
+- **Ecosystem & governance docs:** Added `ECOSYSTEM.md`, `THIRD_PARTY_NOTICES.md`, `docs/adr/0008-blood-orgy-in-place-evolution-and-ecosystem-policy.md`, and `docs/specs/08-blood-orgy-phase1-rename-and-ecosystem.md`; updated `GLOSSARY.md` with `Ecosystem Adapter` and `Capability Boundary`.
 
 ## [9.3.1] - 2026-12-27 — Tailscale Host Parity & Local `pawl-blood` Verification
 

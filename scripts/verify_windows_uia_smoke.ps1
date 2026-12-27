@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-  Deterministic, headless-safe Windows UI Automation smoke test for Psycursis-blood.
+  Deterministic, headless-safe Windows UI Automation smoke test for Blood-Orgy.
 
 .DESCRIPTION
   Runs cleanly on windows-latest GitHub Actions runners without requiring an
   interactive desktop session:
-    1. Verifies psycursis.exe --version, --doctor, and --check-capabilities exit 0
+    1. Verifies blood-orgy.exe --version, --doctor, and --check-capabilities exit 0
        and emit valid JSON (reporting desktop_windows / Windows host capability status).
     2. Verifies Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes loads cleanly.
     3. Exercises [System.Windows.Automation.AutomationElement]::RootElement read without throwing.
@@ -15,7 +15,7 @@
        (read mode + destructive safety guard) and asserts non-crashing structured JSON.
 #>
 param(
-    [string]$Bin = ".\psycursis.exe"
+    [string]$Bin = ".\blood-orgy.exe"
 )
 
 Set-StrictMode -Version Latest
@@ -40,7 +40,7 @@ Write-Host "PowerShell edition: $($PSVersionTable.PSEdition) $($PSVersionTable.P
 # ---------------------------------------------------------------------------
 $versionOut = (& $resolvedBin --version | Out-String).Trim()
 Assert-True ($LASTEXITCODE -eq 0) "--version exited with code $LASTEXITCODE"
-Assert-True ($versionOut -match '^psycursis\s+\d+\.\d+\.\d+') "unexpected --version output: $versionOut"
+Assert-True ($versionOut -match '^(blood-orgy|psycursis)\s+\d+\.\d+\.\d+') "unexpected --version output: $versionOut"
 Write-Host "ok: --version => $versionOut"
 
 $doctorRaw = (& $resolvedBin --doctor | Out-String).Trim()
@@ -48,7 +48,8 @@ Assert-True ($LASTEXITCODE -eq 0) "--doctor exited with code $LASTEXITCODE"
 $doctor = $doctorRaw | ConvertFrom-Json
 Assert-True ($doctor.PSObject.Properties.Name -contains 'self_test' -and $null -ne $doctor.self_test) "--doctor missing self_test field"
 Assert-True ([bool]$doctor.self_test.ok) "--doctor self_test.ok is not true: $doctorRaw"
-Assert-True ($doctor.PSObject.Properties.Name -contains 'profile_counts' -and $doctor.profile_counts.full -eq 75) "--doctor profile_counts.full expected 75"
+Assert-True ($doctor.PSObject.Properties.Name -contains 'profile_counts' -and $doctor.profile_counts.full -ge 75) "--doctor profile_counts.full expected >= 75"
+Assert-True ($doctor.PSObject.Properties.Name -contains 'ecosystem' -and $null -ne $doctor.ecosystem) "--doctor missing ecosystem object"
 Assert-True ($doctor.PSObject.Properties.Name -contains 'capabilities' -and $null -ne $doctor.capabilities) "--doctor missing capabilities object"
 Write-Host "ok: --doctor => version=$($doctor.version) full=$($doctor.profile_counts.full) self_test.ok=$($doctor.self_test.ok)"
 

@@ -3,16 +3,39 @@ namespace psy_storage
 /// Indicates that the psy_storage package is fully implemented.
 pub const STORAGE_READY: bool = true
 
-/// Resolve the default Psycursis state directory from `PSYCURSIS_HOME`,
-/// falling back to `$HOME/.psycursis` and finally `.psycursis`.
+/// Pure precedence resolver for the state directory:
+/// `BLOOD_ORGY_HOME` -> `PSYCURSIS_HOME` -> `$HOME/.blood-orgy` -> `.blood-orgy`.
+pub fn resolve_state_dir(
+    bo_home: Option<str>,
+    psy_home: Option<str>,
+    home: Option<str>,
+) -> str {
+    if bo_home is .Some(dir) {
+        if !dir.is_empty() {
+            return dir.clone()
+        }
+    }
+    if psy_home is .Some(dir) {
+        if !dir.is_empty() {
+            return dir.clone()
+        }
+    }
+    if home is .Some(h) {
+        if !h.is_empty() {
+            return std.path.join(h, ".blood-orgy")
+        }
+    }
+    ".blood-orgy"
+}
+
+/// Resolve the default Blood-Orgy state directory from `BLOOD_ORGY_HOME`,
+/// falling back to `PSYCURSIS_HOME`, `$HOME/.blood-orgy`, and finally `.blood-orgy`.
 pub fn default_state_dir() -> str needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("PSYCURSIS_HOME") is .Some(dir) {
-        return dir
-    }
-    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
-        return std.path.join(home, ".psycursis")
-    }
-    ".psycursis"
+    resolve_state_dir(
+        std.sys.Env.var_non_empty("BLOOD_ORGY_HOME"),
+        std.sys.Env.var_non_empty("PSYCURSIS_HOME"),
+        std.sys.Env.var_non_empty("HOME"),
+    )
 }
 
 /// Join two path segments using standard platform path joining.

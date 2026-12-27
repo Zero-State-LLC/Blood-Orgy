@@ -9,5 +9,9 @@ build/
 *.profdata
 *.profraw
 /psycursis
+/blood-orgy
+/borg
+.trail/cache/
+graft/
 __pycache__/
 /tmp/

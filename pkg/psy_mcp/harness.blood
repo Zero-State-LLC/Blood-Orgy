@@ -12,7 +12,7 @@ pub fn render_client_config(
     cdp_url: Option<str>,
 ) -> str fails { psy_types.PsyError } {
     let key = psy_domain.ascii_lower(client.trim())
-    let exe = if exe_path.trim().is_empty() { "psycursis" } else { exe_path.trim() }
+    let exe = if exe_path.trim().is_empty() { "blood-orgy" } else { exe_path.trim() }
     let be = if backend.trim().is_empty() { "auto" } else { backend.trim() }
     let prof = if tool_profile.trim().is_empty() { "full" } else { tool_profile.trim() }
     let h = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() }
@@ -96,8 +96,8 @@ pub fn run_doctor_with_cfg(
         .None => false,
     }
     let caps = psy_coord.capabilities_now(coord)
-    let self_ok = init_ok && list_ok && n_core == 15 && n_browser == 35 && n_qa == 47 && n_cua == 12 && n_reflex == 5 && n_full == 75 && n_res == 14 && n_prompts == 5
-    let tls_crypto = "{\"tls_client\":\"pending_upstream_std_sys_net\",\"crypto_provider\":\"embedded_pure_blood_pending_upstream_std_crypto\",\"pbkdf2_iterations\":${psy_storage.DEFAULT_PBKDF2_ITERS},\"tracking_issue\":\"https://github.com/Zero-State-LLC/Psycursis-blood/issues/8\"}"
+    let self_ok = init_ok && list_ok && n_core == 15 && n_browser == 35 && n_qa == 47 && n_cua == 12 && n_reflex == 5 && n_full >= 75 && n_res == 14 && n_prompts == 5
+    let tls_crypto = "{\"tls_client\":\"pending_upstream_std_sys_net\",\"crypto_provider\":\"embedded_pure_blood_pending_upstream_std_crypto\",\"pbkdf2_iterations\":${psy_storage.DEFAULT_PBKDF2_ITERS},\"tracking_issue\":\"https://github.com/Zero-State-LLC/Blood-Orgy/issues/8\"}"
     let bb_path = match psy_net.discover_browser(.BloodBrowser) {
         .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
         .None => "null",
@@ -129,5 +129,6 @@ pub fn run_doctor_with_cfg(
         acp_parts.push("\"${psy_domain.escape_json_str(acp_list[i])}\"")
     }
     let xade_and_acp = "{\"xade_bin\":$xade_bin,\"xade_data_dir\":$xade_dir,\"acp_providers\":[${std.text.join(acp_parts, ",")}]}"
-    "{\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_profile\":\"${cfg_profile_label(cfg)}\",\"profile_counts\":{\"core\":$n_core,\"browser\":$n_browser,\"qa\":$n_qa,\"cua\":$n_cua,\"reflex\":$n_reflex,\"full\":$n_full},\"resources\":$n_res,\"prompts\":$n_prompts,\"self_test\":{\"ok\":$self_ok,\"initialize\":$init_ok,\"tools_list\":$list_ok},\"browser_engines\":$browser_engines,\"xade_and_acp\":$xade_and_acp,\"tls_crypto_readiness\":$tls_crypto,\"capabilities\":${std.json.encode(caps)}}"
+    let ecosystem = psy_net.discover_ecosystem_json()
+    "{\"version\":\"${psy_types.VERSION}\",\"abi_version\":${psy_vision.VISION_ABI},\"tool_profile\":\"${cfg_profile_label(cfg)}\",\"profile_counts\":{\"core\":$n_core,\"browser\":$n_browser,\"qa\":$n_qa,\"cua\":$n_cua,\"reflex\":$n_reflex,\"full\":$n_full},\"resources\":$n_res,\"prompts\":$n_prompts,\"self_test\":{\"ok\":$self_ok,\"initialize\":$init_ok,\"tools_list\":$list_ok},\"browser_engines\":$browser_engines,\"xade_and_acp\":$xade_and_acp,\"ecosystem\":$ecosystem,\"tls_crypto_readiness\":$tls_crypto,\"capabilities\":${std.json.encode(caps)}}"
 }

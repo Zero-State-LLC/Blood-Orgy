@@ -1,6 +1,6 @@
-# Psycursis (Blood Edition v9.3.1)
+# Blood-Orgy (v10.0.0-alpha.1)
 
-Native **Blood** rewrite of [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single **`3.81 MiB` (`3,998,832 B`)** self-contained native binary (`< 5 MiB` budget) with **zero external runtime dependencies**, compile-time capability isolation, typed effects, exact **75 MCP tool** parity (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`; lean projections `cua: 12`, `reflex: 5`), **14 live resources**, and **5 workflow prompts**.
+In-place evolution of **Psycursis-blood** into the flagship capability-isolated multi-agent showcase for the **Blood** language ecosystem — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single self-contained native binary (`< 8 MiB` release budget), compile-time capability isolation, **`75+` MCP tools** (exact core subset parity: `core: 15`, `browser: 35`, `qa: 47`, `full: 75+`; lean projections `cua: 12`, `reflex: 5`), **14 live resources**, and **5 workflow prompts**. See [`ECOSYSTEM.md`](./ECOSYSTEM.md) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
 
 Replaces the Python `3.10+` runtime and both Rust crates (`psycursis-core` + `psycursis-overlay`) from v8.6.0 with a single 9-member Blood workspace.
 
@@ -13,15 +13,17 @@ Requires Blood `0.0.23+` and Clang `16+` (verified with LLVM/Clang `23.1.8` on L
 ```bash
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
 
-# Typecheck, test, lint, and build the optimized native binary
+# Typecheck, test, lint, and build the optimized native binary (+ optional `borg` alias)
 blood check
 blood test --release
-blood build psycursis.main --opt 3 -o ./psycursis
+blood build blood_orgy.main --opt 3 -o ./blood-orgy
+ln -sfn ./blood-orgy ./borg
 
-# Inspect version, self-test MCP, and check honest OS capabilities
-./psycursis --version
-./psycursis --doctor
-./psycursis --backend mock --check-capabilities
+# Inspect version, self-test MCP + ecosystem discovery, and check OS capabilities
+./blood-orgy --version
+./borg --version
+./blood-orgy --doctor
+./blood-orgy --backend mock --check-capabilities
 
 # Print ready-to-paste configs for 9 agent clients
 ./psycursis --print-config claude
@@ -85,7 +87,7 @@ pkg/psy_net/        caps: [.Net, .Clock, .Random, .Fs, .Env, .Process, .Schedule
 pkg/psy_backends/   caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]  Honest 4-tier Capabilities, Mock, MPX, MultiTouch, cua-driver, noca-lite, WindowsDesktopUiaAdapter, universal_surface (Wayland/bwrap/WGC/SCK/DesktopReplay)
 pkg/psy_coord/      caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]  Linear Coordinator wiring all 75 tools, 14 resources, coord_platform, and coord_reflex
 pkg/psy_mcp/        caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]  Protected 75-tool catalog, mcp (reflex_profile), stdio, Streamable HTTP/SSE, 9 harness configs, --doctor
-app/psycursis/      Entry binary: CLI flags, bench, reflex-bench, overlay-probe, `do` daemon (incl. run|eval|goal|conformance)
+app/blood_orgy/     Entry binary (`blood-orgy` / `borg`): CLI flags, bench, reflex-bench, overlay-probe, `do` daemon (incl. run|eval|goal|conformance)
 ```
 
 ## Measured Highlights (Linux x86-64, `-O3`)
@@ -116,7 +118,21 @@ devour serve --uptime examples/devour-uptime.json
 psycursis-blood --transport http --port 8790 --otlp-endpoint http://127.0.0.1:4318
 ```
 
-Supports `--otlp-endpoint`, `--otlp-bearer-token`, `--otlp-service-name`, `--otlp-env` (env fallbacks: `PSYCURSIS_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`, `PSYCURSIS_OTLP_BEARER_TOKEN`).
+Supports `--otlp-endpoint`, `--otlp-bearer-token`, `--otlp-service-name`, `--otlp-env`.
+
+## Environment Variables (`BLOOD_ORGY_*` + Legacy `PSYCURSIS_*` Fallback)
+
+| Primary | Legacy Fallback | Purpose |
+|---|---|---|
+| `BLOOD_ORGY_HOME` | `PSYCURSIS_HOME` | State directory (default `$HOME/.blood-orgy`) |
+| `BLOOD_ORGY_DAEMON_DIR` | `PSYCURSIS_DAEMON_DIR` | Persistent `do serve` daemon directory |
+| `BLOOD_ORGY_XADE_MEMORY` | `PSYCURSIS_XADE_MEMORY` | Markdown memory file to import on startup |
+| `BLOOD_ORGY_OTLP_ENDPOINT` | `PSYCURSIS_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP JSON collector URL |
+| `BLOOD_ORGY_OTLP_BEARER_TOKEN` | `PSYCURSIS_OTLP_BEARER_TOKEN` | Bearer token for OTLP collector |
+| `BLOOD_ORGY_ENV` | `PSYCURSIS_ENV` | Deployment environment label (default `local`) |
+| `BLOOD_ORGY_NOCA_BIN` | `PSYCURSIS_NOCA_BIN` | Override path to `noca` CLI |
+| `BLOOD_ORGY_CDP_URL` | `PSYCURSIS_CDP_URL` | CDP endpoint probe URL |
+| `BLOOD_ORGY_PROFILE_PASSPHRASE` | `PSYCURSIS_PROFILE_PASSPHRASE` | Auth profile encryption passphrase |
 
 ## License
 

@@ -1,4 +1,4 @@
-# pawl-blood configuration for Psycursis-blood
+# pawl-blood configuration for Blood-Orgy (formerly Psycursis-blood)
 # Schema matches Zero-State-LLC/pawl-blood src/config.blood (v0.4.0 / Pawl 0.6.1).
 # Note: pawl-blood supports only the pytest [[suite]] adapter; Blood typecheck
 # and release tests run in [preflight].commands instead.

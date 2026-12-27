@@ -1,4 +1,4 @@
-# Cross-OS release workflow for Psycursis-blood.
+# Cross-OS release workflow for Blood-Orgy (formerly Psycursis-blood).
 # Builds SHA256-pinned anomalyco/blood v0.0.23 native release binaries across
 # linux-x86_64, linux-arm64, macos-arm64, and windows-x86_64, smoke-checks
 # --version on every binary, generates SHA256SUMS.txt, and publishes the
@@ -19,7 +19,7 @@ env:
 
 jobs:
   build-blood:
-    name: Build psycursis-blood (${{ matrix.target }})
+    name: Build blood-orgy (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -30,22 +30,22 @@ jobs:
             target: linux-x86_64
             archive_ext: tar.gz
             sha256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
-            output_name: psycursis-blood-linux-x86_64
+            output_name: blood-orgy-linux-x86_64
           - os: ubuntu-24.04-arm
             target: linux-arm64
             archive_ext: tar.gz
             sha256: "d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e"
-            output_name: psycursis-blood-linux-arm64
+            output_name: blood-orgy-linux-arm64
           - os: macos-latest
             target: macos-arm64
             archive_ext: tar.gz
             sha256: "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"
-            output_name: psycursis-blood-macos-arm64
+            output_name: blood-orgy-macos-arm64
           - os: windows-latest
             target: windows-x86_64
             archive_ext: zip
             sha256: "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
-            output_name: psycursis-blood-windows-x86_64.exe
+            output_name: blood-orgy-windows-x86_64.exe
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,8 +170,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          blood build psycursis.main --opt 3 -o "release-assets/${OUTPUT_NAME}"
+          blood build blood_orgy.main --opt 3 -o "release-assets/${OUTPUT_NAME}"
           chmod +x "release-assets/${OUTPUT_NAME}"
+          bin_bytes="$(wc -c < "release-assets/${OUTPUT_NAME}" | tr -d ' ')"
+          test "$bin_bytes" -le 8388608 || { echo "FAIL: release binary ${bin_bytes} > 8 MiB" >&2; exit 1; }
           "release-assets/${OUTPUT_NAME}" --version
           ls -lh release-assets
 
@@ -185,9 +187,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           $outPath = Join-Path 'release-assets' $env:OUTPUT_NAME
-          blood build psycursis.main --opt 3 -o $outPath
+          blood build blood_orgy.main --opt 3 -o $outPath
           if ($LASTEXITCODE -ne 0) {
             throw "blood build exited with code $LASTEXITCODE"
+          }
+          $binBytes = (Get-Item $outPath).Length
+          if ($binBytes -gt 8388608) {
+            throw "Release binary $outPath is $binBytes bytes (> 8 MiB budget)"
           }
           & (Join-Path (Resolve-Path '.').Path $outPath) --version
           if ($LASTEXITCODE -ne 0) {
@@ -198,7 +204,7 @@ jobs:
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: psycursis-blood-${{ matrix.target }}
+          name: blood-orgy-${{ matrix.target }}
           path: release-assets/${{ matrix.output_name }}
           if-no-files-found: error
 
@@ -235,5 +241,5 @@ jobs:
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" release-assets/* --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" release-assets/* --title "Psycursis-blood ${GITHUB_REF_NAME}" --generate-notes
+            gh release create "${GITHUB_REF_NAME}" release-assets/* --title "Blood-Orgy ${GITHUB_REF_NAME}" --generate-notes
           fi
