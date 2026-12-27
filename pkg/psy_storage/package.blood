@@ -1,6 +1,6 @@
 Package {
     name: "psy_storage"
-    version: "9.3.1"
+    version: "10.0.0-alpha.1"
     caps: [.Fs, .Env, .Random, .Clock]
     deps: [
         Dep { name: "psy_types", caps: [] }

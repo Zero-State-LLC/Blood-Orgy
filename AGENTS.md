@@ -1,12 +1,12 @@
-# AGENTS.md — Psycursis (Native Edition)
+# AGENTS.md — Blood-Orgy (formerly Psycursis-blood)
 
-Rules and commands for AI agents working in `Psycursis-blood`. `VERSION` is the single source of truth for the release number.
+Rules and commands for AI agents working in `Blood-Orgy`. `VERSION` is the single source of truth for the release number.
 
 ## Hard Invariants
 
-1. **Zero external runtime dependencies:** Only Blood `std` + `cli` + `bind`. No third-party runtime packages.
+1. **Ecosystem & license boundary:** Core runtime uses Blood `std` + `cli` + `bind` plus explicitly pinned `MIT` / `Apache-2.0` packages (`--rev`, `--hash`, `--caps`); never vendor `NONE`, `NOASSERTION`, GPL, or `MITNC-1.0` code. Keep core `-O3` binary `< 8 MiB`.
 2. **Capability isolation:** Keep `caps: []` on `pkg/psy_types`, `pkg/psy_vision`, and `pkg/psy_domain`. Never add I/O or `std.os.Libc` to pure packages.
-3. **Exact MCP parity:** Keep exactly **75 annotated tools** (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`), **14 resources**, and **5 prompts** matching `pkg/psy_mcp/catalog.blood`.
+3. **MCP surface parity:** Keep exact subset parity for `core: 15`, `browser: 35`, `qa: 47`, `full: 75+`, **14 resources**, and **5 prompts** matching `pkg/psy_mcp/catalog.blood`.
 4. **Zero unsafe DOM sinks, Swarmsight `/watch`, & Bearer-only auth:** Keep `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(`, and `new Function` at `0` in `assets/overlay/*.js`, `assets/decks/*`, `WEBMCP_BOOTSTRAP_JS`, and `render_watch_html()` (dual-polarity **Swarmsight**, zero `"Mission Control"` or `"Blood"` in rendered UI HTML/JS/CSS, zero external CDNs). Never accept auth tokens in URL query strings.
 5. **Clean stdio framing & strict CLI:** Only NDJSON JSON-RPC 2.0 goes to stdout in stdio mode; diagnostics go to stderr. Unknown CLI flags must exit `2` rather than swallowing subsequent flags.
 6. **Single version source:** Keep `VERSION`, every `package.blood`, and `psy_types.VERSION` synchronized with `VERSION`.
@@ -20,7 +20,7 @@ export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
 blood check
 blood test --release
 blood lint
-blood build psycursis.main --opt 3 -o /tmp/psycursis-release
+blood build blood_orgy.main --opt 3 -o /tmp/blood-orgy-release
 
 # Looper & pawl-blood gates
 node ~/.gemini/config/plugins/looper/skills/looper/scripts/looper.mjs status

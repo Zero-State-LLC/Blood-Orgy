@@ -34,7 +34,12 @@ test "storage ready and sanitize_slug traversal rejection" {
     assert_invalid_slug("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 }
 
-test "default_state_dir respects PSYCURSIS_HOME and HOME" {
+test "resolve_state_dir prefers BLOOD_ORGY_HOME then PSYCURSIS_HOME then HOME/.blood-orgy" {
+    assert resolve_state_dir(.Some("/bo"), .Some("/psy"), .Some("/home/u")) == "/bo"
+    assert resolve_state_dir(.None, .Some("/psy"), .Some("/home/u")) == "/psy"
+    assert resolve_state_dir(.Some(""), .Some("/psy"), .Some("/home/u")) == "/psy"
+    assert resolve_state_dir(.None, .None, .Some("/home/u")) == "/home/u/.blood-orgy"
+    assert resolve_state_dir(.None, .None, .None) == ".blood-orgy"
     provide { std.sys.Host } {
         let d1 = default_state_dir()
         assert d1.len() > 0u64

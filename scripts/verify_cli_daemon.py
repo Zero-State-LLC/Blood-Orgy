@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 CLIENTS = ["hermes", "hermes-noca", "openclaw", "codex", "claude", "cursor", "antigravity", "windsurf", "http"]
 
@@ -24,11 +25,26 @@ def main() -> None:
     args = ap.parse_args()
     b = args.bin
 
-    ver = run([b, "--version"]).stdout.strip()
-    assert "9.3.1" in ver, f"unexpected --version: {ver}"
+    expected_ver = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
 
-    doc = run([b, "--doctor"]).stdout
-    assert "9.3.1" in doc and "75" in doc, f"unexpected --doctor: {doc}"
+    ver = run([b, "--version"]).stdout.strip()
+    assert "blood-orgy" in ver and expected_ver in ver, f"unexpected --version: {ver} (want blood-orgy {expected_ver})"
+
+    doc_raw = run([b, "--doctor"]).stdout
+    doc = json.loads(doc_raw)
+    assert doc.get("version") == expected_ver, f"unexpected --doctor version: {doc_raw}"
+    pc = doc.get("profile_counts", {})
+    assert pc.get("core") == 15 and pc.get("browser") == 35 and pc.get("qa") == 47 and pc.get("full", 0) >= 75, f"unexpected --doctor profile_counts: {doc_raw}"
+    assert "ecosystem" in doc and "wave0" in doc["ecosystem"], f"missing --doctor ecosystem section: {doc_raw}"
+
+    alias_dir = tempfile.mkdtemp(prefix="borg-alias-")
+    try:
+        borg_link = Path(alias_dir) / "borg"
+        borg_link.symlink_to(Path(b).resolve())
+        borg_ver = run([str(borg_link), "--version"]).stdout.strip()
+        assert borg_ver == ver, f"borg alias mismatch: {borg_ver!r} != {ver!r}"
+    finally:
+        shutil.rmtree(alias_dir, ignore_errors=True)
 
     caps = json.loads(run([b, "--backend", "mock", "--check-capabilities"]).stdout)
     assert "parallel_drag_mode" in caps and "display_server" in caps
@@ -62,7 +78,7 @@ def main() -> None:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    print("ok: CLI (--version, --doctor, --check-capabilities, 9x --print-config, bench, overlay-probe, do serve/status/snap/click/act/webmcp/stop)")
+    print("ok: CLI (blood-orgy --version, borg alias, --doctor ecosystem, --check-capabilities, 9x --print-config, bench, overlay-probe, do serve/status/snap/click/act/webmcp/stop)")
 
 
 if __name__ == "__main__":

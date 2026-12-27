@@ -1,6 +1,6 @@
-# Psycursis (Blood Edition v9.3.1)
+# Blood-Orgy (v10.0.0-alpha.1)
 
-Native **Blood** rewrite of [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single **`3.81 MiB` (`3,998,832 B`)** self-contained native binary (`< 5 MiB` budget) with **zero external runtime dependencies**, compile-time capability isolation, typed effects, exact **75 MCP tool** parity (`core: 15`, `browser: 35`, `qa: 47`, `full: 75`; lean projections `cua: 12`, `reflex: 5`), **14 live resources**, and **5 workflow prompts**.
+In-place evolution of **Psycursis-blood** into the flagship capability-isolated multi-agent showcase for the **Blood** language ecosystem — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single self-contained native binary (`< 8 MiB` release budget), compile-time capability isolation, **`75+` MCP tools** (exact core subset parity: `core: 15`, `browser: 35`, `qa: 47`, `full: 75+`; lean projections `cua: 12`, `reflex: 5`), **14 live resources**, and **5 workflow prompts**. See [`ECOSYSTEM.md`](./ECOSYSTEM.md) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
 
 Replaces the Python `3.10+` runtime and both Rust crates (`psycursis-core` + `psycursis-overlay`) from v8.6.0 with a single 9-member Blood workspace.
 
@@ -13,35 +13,37 @@ Requires Blood `0.0.23+` and Clang `16+` (verified with LLVM/Clang `23.1.8` on L
 ```bash
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
 
-# Typecheck, test, lint, and build the optimized native binary
+# Typecheck, test, lint, and build the optimized native binary (+ optional `borg` alias)
 blood check
 blood test --release
-blood build psycursis.main --opt 3 -o ./psycursis
+blood build blood_orgy.main --opt 3 -o ./blood-orgy
+ln -sfn ./blood-orgy ./borg
 
-# Inspect version, self-test MCP, and check honest OS capabilities
-./psycursis --version
-./psycursis --doctor
-./psycursis --backend mock --check-capabilities
+# Inspect version, self-test MCP + ecosystem discovery, and check OS capabilities
+./blood-orgy --version
+./borg --version
+./blood-orgy --doctor
+./blood-orgy --backend mock --check-capabilities
 
-# Print ready-to-paste configs for 9 agent clients
-./psycursis --print-config claude
-./psycursis --print-config codex --tool-profile browser
-./psycursis --print-config hermes
-./psycursis --print-config cursor
+# Print ready-to-paste configs for agent clients
+./blood-orgy --print-config claude
+./blood-orgy --print-config codex --tool-profile browser
+./blood-orgy --print-config hermes
+./blood-orgy --print-config cursor
 
 # Run native System-0 vision, physics & ADR-0007 reflex benchmarks
-./psycursis bench
-./psycursis reflex-bench
-./psycursis do conformance
+./blood-orgy bench
+./blood-orgy reflex-bench
+./blood-orgy do conformance
 blood bench pkg/psy_vision -k psy_
 ```
 
 ## Transports & CLI Daemon
 
-- **Stdio MCP (default):** `./psycursis --backend auto --tool-profile full` (clean NDJSON JSON-RPC 2.0 on stdout; diagnostics strictly on stderr; supports `--tool-profile core|browser|qa|cua|reflex|full`, `--mode fast|governed`, and `--grounder auto|llamacpp|onnx_gui_actor|jev`, where `cua` exposes the 12-tool 2027 surface and `reflex` exposes the 5-tool ADR-0007 projection via `McpServerConfig.reflex_profile`).
+- **Stdio MCP (default):** `./blood-orgy --backend auto --tool-profile full` (clean NDJSON JSON-RPC 2.0 on stdout; diagnostics strictly on stderr; supports `--tool-profile core|browser|qa|cua|reflex|full`, `--mode fast|governed`, and `--grounder auto|llamacpp|onnx_gui_actor|jev`, where `cua` exposes the 12-tool 2027 surface and `reflex` exposes the 5-tool ADR-0007 projection via `McpServerConfig.reflex_profile`).
 - **Browser engines & auto-launch:** Supports `--engine auto|blood-browser|bloodwright|bloodwright:chromium|bloodwright:firefox|bloodwright:webkit|chromium|lightpanda|remote`, `--launch-browser`, and `--cdp-port <PORT>` (default `9222`). Discovery honors `BLOOD_BROWSER_PATH`, `BLOODWRIGHT_PATH`, `BLOODWRIGHT_DIR`, `CHROME_PATH`, and `LIGHTPANDA_PATH`; `auto` prefers `blood-browser` when installed, falling back to Chromium, Bloodwright, then Lightpanda. `blood-browser` runs natively over CDP (`serve --cdp --shared --enable-features=WebMCP`), while `bloodwright` runs over POSIX stdio NDJSON pipes (`agent <chromium|firefox|webkit>`).
 - **Xade Code & ACP multi-model teams:** Clean-room protocol/CLI/file integration (no MITNC-1.0 source copied): `--print-config acp|xade|xade-team`, `--doctor` (`xade_and_acp` discovery), `--xade-memory <file.md>` (idempotent markdown memory bridge), `do team --provider <agy|opencode|grok|copilot>` (native NDJSON ACP client with `SecurityPolicy` permission gating and injected `psycursis` MCP), optional `do xade-check --root <dir> <paths...>`, and Swarmsight `/watch` **Pin spot** (`pin:x,y` spatial thread refs) + compact proof summary.
-- **Streamable HTTP/SSE MCP:** `./psycursis --transport http --host 127.0.0.1 --port 8790 --auth-token <secret>`
+- **Streamable HTTP/SSE MCP:** `./blood-orgy --transport http --host 127.0.0.1 --port 8790 --auth-token <secret>`
   - Public liveness: `GET /health`
   - Bearer-authenticated routes (`Authorization: Bearer <token>` header only — query-string `?token=` is rejected with `401`): `POST /mcp` (`Mcp-Session-Id`, `404` on forged/unknown session), `DELETE /mcp`, `GET /`, `GET /metrics`, `GET /watch` (**Swarmsight** dual-polarity 2035 UI with `Aperture × Finish × Polarity`, `0` unsafe DOM sinks, `0` CDNs), `GET /events` (`?format=ag-ui`), `GET /events/recent`, `POST /ag-ui`, `GET /stream`, `GET /stream/<cursor_id>` (`?after=<seq>` pushed `Page.startScreencast` JPEGs + `X-Frame`), `GET /stream/<cursor_id>/mjpeg`, `GET/POST /control/*` (incl. `POST /control/view`, profile-enforced `403` for disabled tools), and optional static decks at `/decks/*` (`--serve-decks`).
   - Refuses non-loopback binds without `--auth-token` unless explicitly overridden, and exits `2` on unknown CLI flags.
@@ -66,18 +68,18 @@ blood bench pkg/psy_vision -k psy_
 `Psycursis-blood` (`v9.3.1`) maintains full bidirectional parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis) (including `ADR-0007` / Spec 07, Tailscale `serve`/WireGuard parity, the 2027 CUA Platform: [Psycursis #57](https://github.com/Zero-State-LLC/Psycursis/pull/57) & [Psycursis-blood #15](https://github.com/Zero-State-LLC/Psycursis-blood/pull/15) / [#16](https://github.com/Zero-State-LLC/Psycursis-blood/pull/16), plus v9.0–v9.3.1 parity): identical **75 MCP tools**, Dual-Polarity Hallmark-polished Swarmsight `/watch` (`0 FAIL, 0 REFLEX, 0 REJECTED`), byte-identical showcase decks (`7/7` assets), Kerr/Beltrami/Gordon `K(x)` + Tier 1+2 coherence/conformal math (all 4 opt-in runtime kernels wired), PR #41 closed-tab fail-fast, pushed `Page.startScreencast` (`?after=` / `X-Frame` / `unchanged=204`), `X-Psycursis-Viewport` dynamic scaling, pure `caps: []` `desktop_sort` / `desktop_windows` planning, `WindowsDesktopUiaAdapter` (`pkg/psy_backends/windows_desktop_uia.blood`), 4-OS prebuilt releases, blocking `windows-gates` CI, and `tls_crypto_readiness` in `--doctor`.
 - **Persistent CLI daemon:**
   ```bash
-  ./psycursis do serve --backend mock --port 8790
-  ./psycursis do status
-  ./psycursis do snap
-  ./psycursis do act "click Approve Release"
-  ./psycursis do webmcp
-  ./psycursis do stop
+  ./blood-orgy do serve --backend mock --port 8790
+  ./blood-orgy do status
+  ./blood-orgy do snap
+  ./blood-orgy do act "click Approve Release"
+  ./blood-orgy do webmcp
+  ./blood-orgy do stop
   ```
 
 ## Workspace Architecture
 
 ```text
-pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (9.3.1)
+pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (10.0.0-alpha.1)
 pkg/psy_vision/     caps: []  Pure PNG codec, BFS diff, SSIM+dHash, SAD, optical flow, 64c Boids + Kerr/Beltrami/ReachabilityCone, coherence/nematic/bootstrap/Nystrom, min-jerk, sweep-line, 5x7 annotator, RGBA compositor, reflex_vision (8x8 dHash, loop ring, noise mask, Sobel Stage-1, adaptive path)
 pkg/psy_domain/     caps: []  Pure policy/SSRF/redaction, ActionChecks, AXTree, Kahn DAG, Wormhole, SmartAct, WebMCP, AG-UI 1.0 (incl. reflex.*), Pawl, Parcel/Sightlines, Conformal/Observability, desktop_ops, 2027 platform, ADR-0007 (reflex_core, starlark_vm, wasm_vm), JS compactor, /watch UI + Reflex Observatory
 pkg/psy_storage/    caps: [.Fs, .Env, .Random, .Clock]  Atomic stores (incl. RAMP ActionCache.get_qualified), redacted JSONL traces, encrypted auth profiles, Pawl watcher
@@ -85,7 +87,7 @@ pkg/psy_net/        caps: [.Net, .Clock, .Random, .Fs, .Env, .Process, .Schedule
 pkg/psy_backends/   caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]  Honest 4-tier Capabilities, Mock, MPX, MultiTouch, cua-driver, noca-lite, WindowsDesktopUiaAdapter, universal_surface (Wayland/bwrap/WGC/SCK/DesktopReplay)
 pkg/psy_coord/      caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]  Linear Coordinator wiring all 75 tools, 14 resources, coord_platform, and coord_reflex
 pkg/psy_mcp/        caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]  Protected 75-tool catalog, mcp (reflex_profile), stdio, Streamable HTTP/SSE, 9 harness configs, --doctor
-app/psycursis/      Entry binary: CLI flags, bench, reflex-bench, overlay-probe, `do` daemon (incl. run|eval|goal|conformance)
+app/blood_orgy/     Entry binary (`blood-orgy` / `borg`): CLI flags, bench, reflex-bench, overlay-probe, `do` daemon (incl. run|eval|goal|conformance)
 ```
 
 ## Measured Highlights (Linux x86-64, `-O3`)
@@ -109,14 +111,28 @@ See [docs/ATLAS.md](./docs/ATLAS.md), [docs/BENCHMARKS.md](./docs/BENCHMARKS.md)
 
 ## Observability with Devour (OTLP + Prometheus)
 
-`psycursis-blood` supports **opt-in, zero-dependency OTLP/HTTP JSON** export for [`fahmiirsyadk/devour`](https://github.com/fahmiirsyadk/devour) (`127.0.0.1:4318`) and standard collectors alongside expanded Prometheus exposition on `GET /metrics`:
+`blood-orgy` supports **opt-in, zero-dependency OTLP/HTTP JSON** export for [`fahmiirsyadk/devour`](https://github.com/fahmiirsyadk/devour) (`127.0.0.1:4318`) and standard collectors alongside expanded Prometheus exposition on `GET /metrics`:
 
 ```bash
 devour serve --uptime examples/devour-uptime.json
-psycursis-blood --transport http --port 8790 --otlp-endpoint http://127.0.0.1:4318
+blood-orgy --transport http --port 8790 --otlp-endpoint http://127.0.0.1:4318
 ```
 
-Supports `--otlp-endpoint`, `--otlp-bearer-token`, `--otlp-service-name`, `--otlp-env` (env fallbacks: `PSYCURSIS_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`, `PSYCURSIS_OTLP_BEARER_TOKEN`).
+Supports `--otlp-endpoint`, `--otlp-bearer-token`, `--otlp-service-name`, `--otlp-env`.
+
+## Environment Variables (`BLOOD_ORGY_*` + Legacy `PSYCURSIS_*` Fallback)
+
+| Primary | Legacy Fallback | Purpose |
+|---|---|---|
+| `BLOOD_ORGY_HOME` | `PSYCURSIS_HOME` | State directory (default `$HOME/.blood-orgy`) |
+| `BLOOD_ORGY_DAEMON_DIR` | `PSYCURSIS_DAEMON_DIR` | Persistent `do serve` daemon directory |
+| `BLOOD_ORGY_XADE_MEMORY` | `PSYCURSIS_XADE_MEMORY` | Markdown memory file to import on startup |
+| `BLOOD_ORGY_OTLP_ENDPOINT` | `PSYCURSIS_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP JSON collector URL |
+| `BLOOD_ORGY_OTLP_BEARER_TOKEN` | `PSYCURSIS_OTLP_BEARER_TOKEN` | Bearer token for OTLP collector |
+| `BLOOD_ORGY_ENV` | `PSYCURSIS_ENV` | Deployment environment label (default `local`) |
+| `BLOOD_ORGY_NOCA_BIN` | `PSYCURSIS_NOCA_BIN` | Override path to `noca` CLI |
+| `BLOOD_ORGY_CDP_URL` | `PSYCURSIS_CDP_URL` | CDP endpoint probe URL |
+| `BLOOD_ORGY_PROFILE_PASSPHRASE` | `PSYCURSIS_PROFILE_PASSPHRASE` | Auth profile encryption passphrase |
 
 ## License
 

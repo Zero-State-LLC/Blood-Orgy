@@ -1,0 +1,52 @@
+namespace psy_net
+
+fn discover_tool_bin(env_var: str, bin_name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if !env_var.is_empty() {
+        if std.sys.Env.var(env_var) is .Some(p) {
+            let pt = p.trim()
+            if !pt.is_empty() && file_exists_quiet(pt) {
+                return .Some(pt.clone())
+            }
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        let local_cand = "$h/.local/bin/$bin_name"
+        if file_exists_quiet(local_cand) {
+            return .Some(local_cand)
+        }
+    }
+    if find_in_path(bin_name) is .Some(found) {
+        return .Some(found)
+    }
+    find_in_path("${bin_name}.exe")
+}
+
+fn json_opt_str(val: Option<str>) -> str {
+    match val {
+        .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
+        .None => "null",
+    }
+}
+
+/// Probe locally installed Wave 0 tools and optional Phase 3-4 Blood ecosystem adapters.
+pub fn discover_ecosystem_json() -> str needs { std.sys.Env, std.sys.Fs } {
+    let bb = json_opt_str(discover_browser(.BloodBrowser))
+    let bw = json_opt_str(discover_browser(.Bloodwright))
+    let devour = json_opt_str(discover_tool_bin("DEVOUR_BIN", "devour"))
+    let pawl = json_opt_str(discover_tool_bin("PAWL_BLOOD_BIN", "pawl-blood"))
+    let wave0 = "{\"blood_browser\":$bb,\"bloodwright\":$bw,\"devour\":$devour,\"pawl_blood\":$pawl}"
+
+    let argos = json_opt_str(discover_tool_bin("ARGOS_BIN", "argos"))
+    let bcu = json_opt_str(discover_tool_bin("BLOOD_COMPUTER_USE_BIN", "blood-computer-use"))
+    let bmcp = json_opt_str(discover_tool_bin("BLOOD_MCP_BIN", "blood-mcp"))
+    let bmot = json_opt_str(discover_tool_bin("BLOODMOTION_BIN", "bloodmotion"))
+    let bshot = json_opt_str(discover_tool_bin("BLOODSHOT_BIN", "bloodshot"))
+    let bat = json_opt_str(discover_tool_bin("BATATUI_BIN", "batatui"))
+    let btr = json_opt_str(discover_tool_bin("BLOOD_TRANSFUSION_BIN", "blood-transfusion"))
+    let bleak = json_opt_str(discover_tool_bin("BLOODLEAKS_BIN", "bloodleaks"))
+    let adapters = "{\"argos\":$argos,\"blood_computer_use\":$bcu,\"blood_mcp\":$bmcp,\"bloodmotion\":$bmot,\"bloodshot\":$bshot,\"batatui\":$bat,\"blood_transfusion\":$btr,\"bloodleaks\":$bleak}"
+
+    let planned = "[\"adonm/blood-inet\",\"adonm/blood-hnsw\",\"adonm/blood-bm25\",\"0xkernveil/BloodDB\"]"
+    let policy = "MIT/Apache-2.0 only; zero MITNC-1.0/GPL/unlicensed vendoring"
+    "{\"wave0\":$wave0,\"optional_adapters\":$adapters,\"pure_caps_planned\":$planned,\"license_policy\":\"$policy\"}"
+}

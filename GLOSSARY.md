@@ -1,6 +1,6 @@
-# Psycursis
+# Blood-Orgy (formerly Psycursis)
 
-Multi-cursor computer-use coordination engine for operating browsers, native desktop apps, and headed virtual computers in parallel with verifiable safety and human co-op control.
+Capability-isolated multi-cursor computer-use coordination engine and flagship showcase for the Blood language ecosystem, operating browsers, native desktop apps, and headed virtual computers in parallel with verifiable safety and human co-op control.
 
 ## Language
 
@@ -133,5 +133,15 @@ An adaptive post-action quiet-wait oracle calibrated from rolling frame-settle q
 _Avoid_: sleep timer, fixed wait
 
 **Reflex Profile**:
-The lean 5-tool MCP projection (`REFLEX_PROFILE_TOOLS`) over the locked 75-tool surface tuned for fast visual reflex workflows.
+The lean 5-tool MCP projection (`REFLEX_PROFILE_TOOLS`) over the locked 75-tool core surface tuned for fast visual reflex workflows.
 _Avoid_: mini mode, stripped MCP
+
+### Ecosystem & Governance
+
+**Ecosystem Adapter**:
+An optional external process, protocol bridge, or companion binary that connects a permissively licensed Blood community project without bloating the core single-binary runtime.
+_Avoid_: plugin blob, vendored fork
+
+**Capability Boundary**:
+The compile-time separation between pure zero-effect packages and effectful packages or external adapters holding explicit host permissions.
+_Avoid_: sandbox flag, trust tier
