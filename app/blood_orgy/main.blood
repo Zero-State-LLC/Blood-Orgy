@@ -469,7 +469,7 @@ priv fn call_daemon_tool(
 
 priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     if opts.sub_args.is_empty() {
-        std.sys.Stdio.eprintln("usage: blood-orgy do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|run|eval|goal|conformance|team|xade-check|stop>")
+        std.sys.Stdio.eprintln("usage: blood-orgy do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|run|eval|goal|conformance|team|xade-check|blood-check|stop>")
         return 2
     }
     let action = psy_domain.ascii_lower(opts.sub_args[0].trim())
@@ -489,6 +489,8 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     let acp_prompt = ""
     let xade_root = "."
     let xade_bin: Option<str> = .None
+    let bmcp_tool = "check"
+    let bmcp_bin: Option<str> = .None
     let pos: Vec<str> = []
     let i: u64 = 1
     while i < opts.sub_args.len() {
@@ -518,6 +520,12 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         } else if a == "--xade-bin" && i + 1 < opts.sub_args.len() {
             xade_bin = .Some(nv.clone())
             i = i + 2
+        } else if a == "--tool" && i + 1 < opts.sub_args.len() {
+            bmcp_tool = nv.clone()
+            i = i + 2
+        } else if a == "--bin" && i + 1 < opts.sub_args.len() {
+            bmcp_bin = .Some(nv.clone())
+            i = i + 2
         } else if a == "--host" && i + 1 < opts.sub_args.len() {
             host = nv.clone()
             i = i + 2
@@ -543,7 +551,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         let prov = if acp_provider.trim().is_empty() { "opencode" } else { acp_provider.trim() }
         let prompt_text = if !acp_prompt.trim().is_empty() { acp_prompt } else { std.text.join(pos, " ") }
         if prompt_text.trim().is_empty() {
-            std.sys.Stdio.eprintln("usage: blood-orgy do team --provider <agy|opencode|grok|copilot> [--provider-bin PATH] [--cwd DIR] [--auto-approve] --prompt TEXT")
+            std.sys.Stdio.eprintln("usage: blood-orgy do team --provider <agy|opencode|grok|copilot|claude|codex> [--provider-bin PATH] [--cwd DIR] [--auto-approve] --prompt TEXT")
             return 2
         }
         let spec = psy_net.resolve_acp_provider_spec(prov, acp_provider_bin) catch {
@@ -597,6 +605,18 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         let out_res = psy_net.run_xade_mcp_check(xade_root, pos.view_of(), xade_bin, 30000u64) catch {
             e => {
                 std.sys.Stdio.eprintln("blood-orgy do xade-check: ${e.message}")
+                return 2
+            },
+        }
+        stdout_println(out_res)
+        return 0
+    }
+
+    if action == "blood-check" {
+        let args_json = "{\"root\":${std.json.encode(xade_root)}}"
+        let out_res = psy_net.run_blood_mcp_call(bmcp_tool, args_json, bmcp_bin, 30000u64) catch {
+            e => {
+                std.sys.Stdio.eprintln("blood-orgy do blood-check: ${e.message}")
                 return 2
             },
         }

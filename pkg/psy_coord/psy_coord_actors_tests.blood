@@ -1,0 +1,33 @@
+namespace psy_coord
+
+test "fleet_manage durable actor checkpoint, approval gate, resume, and list" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_actors_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let res = try {
+                let saved = tool_fleet_manage(mut c, r#"{"action":"actor_checkpoint","actor_id":"a1","room_id":"r1","step_index":2,"pending_tool":"deploy","state_json":"{\"ok\":true}","lease_ids":["c1"]}"#)?
+                assert saved.contains("\"paused_for_approval\"")
+
+                let blocked = try {
+                    let _ = tool_fleet_manage(mut c, r#"{"action":"actor_resume","actor_id":"a1"}"#)?
+                    false
+                } catch {
+                    psy_types.PsyError { kind, .. } => kind == .PolicyBlocked,
+                }
+                assert blocked
+
+                let approved = tool_fleet_manage(mut c, r#"{"action":"actor_approve","actor_id":"a1","decision":"approve","reviewer":"daniel"}"#)?
+                assert approved.contains("\"approved\"")
+
+                let resumed = tool_fleet_manage(mut c, r#"{"action":"actor_resume","actor_id":"a1"}"#)?
+                assert resumed.contains("\"resume_count\":1") && resumed.contains("\"blade-compatible\"")
+
+                let listed = tool_fleet_manage(mut c, r#"{"action":"actor_list"}"#)?
+                assert listed.contains("\"count\":1") && listed.contains("\"a1\"")
+                listed
+            }
+            c.close()
+            let _ = res?
+        }?
+    }
+}

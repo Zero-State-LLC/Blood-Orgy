@@ -1,6 +1,6 @@
-# Blood-Orgy (v10.0.0-alpha.2)
+# Blood-Orgy (v10.0.0-beta.1)
 
-In-place evolution of **Psycursis-blood** into the flagship capability-isolated multi-agent showcase for the **Blood** language ecosystem — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single self-contained native binary (`< 8 MiB` release budget), compile-time capability isolation, **`75+` MCP tools** (exact core subset parity: `core: 15`, `browser: 35`, `qa: 47`, `full: 75+`; lean projections `cua: 12`, `reflex: 5`), **14 live resources**, and **5 workflow prompts**. See [`ECOSYSTEM.md`](./ECOSYSTEM.md) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
+In-place evolution of **Psycursis-blood** into the flagship capability-isolated multi-agent showcase for the **Blood** language ecosystem — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single self-contained native binary (`< 8 MiB` release budget), compile-time capability isolation, **`75+` MCP tools** (exact core subset parity: `core: 15`, `browser: 35`, `qa: 47`, `full: 75+`; lean projections `cua: 12`, `reflex: 5`), **14 live resources**, and **5 workflow prompts**. See [`ECOSYSTEM.md`](./ECOSYSTEM.md), [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md), and the Swiss-Optical [`docs/design/VISUAL_BIBLE.md`](./docs/design/VISUAL_BIBLE.md).
 
 Replaces the Python `3.10+` runtime and both Rust crates (`psycursis-core` + `psycursis-overlay`) from v8.6.0 with a single 9-member Blood workspace.
 
@@ -42,7 +42,7 @@ blood bench pkg/psy_vision -k psy_
 
 - **Stdio MCP (default):** `./blood-orgy --backend auto --tool-profile full` (clean NDJSON JSON-RPC 2.0 on stdout; diagnostics strictly on stderr; supports `--tool-profile core|browser|qa|cua|reflex|full`, `--mode fast|governed`, and `--grounder auto|llamacpp|onnx_gui_actor|jev`, where `cua` exposes the 12-tool 2027 surface and `reflex` exposes the 5-tool ADR-0007 projection via `McpServerConfig.reflex_profile`).
 - **Browser engines & auto-launch:** Supports `--engine auto|blood-browser|bloodwright|bloodwright:chromium|bloodwright:firefox|bloodwright:webkit|chromium|lightpanda|remote`, `--launch-browser`, and `--cdp-port <PORT>` (default `9222`). Discovery honors `BLOOD_BROWSER_PATH`, `BLOODWRIGHT_PATH`, `BLOODWRIGHT_DIR`, `CHROME_PATH`, and `LIGHTPANDA_PATH`; `auto` prefers `blood-browser` when installed, falling back to Chromium, Bloodwright, then Lightpanda. `blood-browser` runs natively over CDP (`serve --cdp --shared --enable-features=WebMCP`), while `bloodwright` runs over POSIX stdio NDJSON pipes (`agent <chromium|firefox|webkit>`).
-- **Xade Code & ACP multi-model teams:** Clean-room protocol/CLI/file integration (no MITNC-1.0 source copied): `--print-config acp|xade|xade-team`, `--doctor` (`xade_and_acp` discovery), `--xade-memory <file.md>` (idempotent markdown memory bridge), `do team --provider <agy|opencode|grok|copilot>` (native NDJSON ACP client with `SecurityPolicy` permission gating and injected `psycursis` MCP), optional `do xade-check --root <dir> <paths...>`, and Swarmsight `/watch` **Pin spot** (`pin:x,y` spatial thread refs) + compact proof summary.
+- **Xade Code, ACP 6-provider teams & Phase 3 adapters:** Clean-room protocol/CLI/file integration (no MITNC-1.0 source copied): `--print-config acp|xade|xade-team|blood-mcp`, `--doctor` (`ecosystem.phase3` probing `argos`, `blood-computer-use`, `blade`, `dracula`, `blood-mcp`, all 6 `agent_providers`, `acp_schema_rev: "507bb6e"`), `--xade-memory <file.md>`, `do team --provider <agy|opencode|grok|copilot|claude|codex>` (native NDJSON ACP client with `session/load` & `session/set_mode`), `do blood-check [--tool ...] [--root ...] [--bin ...]` (compiler-in-the-loop MCP client), optional `do xade-check --root <dir> <paths...>`, durable actor checkpoints (`fleet_manage` `actor_checkpoint|actor_approve|actor_resume|actor_list` persisted in `actors.json`), and Swarmsight `/watch` **Pin spot** (`pin:x,y`).
 - **Streamable HTTP/SSE MCP:** `./blood-orgy --transport http --host 127.0.0.1 --port 8790 --auth-token <secret>`
   - Public liveness: `GET /health`
   - Bearer-authenticated routes (`Authorization: Bearer <token>` header only — query-string `?token=` is rejected with `401`): `POST /mcp` (`Mcp-Session-Id`, `404` on forged/unknown session), `DELETE /mcp`, `GET /`, `GET /metrics`, `GET /watch` (**Swarmsight** dual-polarity 2035 UI with `Aperture × Finish × Polarity`, `0` unsafe DOM sinks, `0` CDNs), `GET /events` (`?format=ag-ui`), `GET /events/recent`, `POST /ag-ui`, `GET /stream`, `GET /stream/<cursor_id>` (`?after=<seq>` pushed `Page.startScreencast` JPEGs + `X-Frame`), `GET /stream/<cursor_id>/mjpeg`, `GET/POST /control/*` (incl. `POST /control/view`, profile-enforced `403` for disabled tools), and optional static decks at `/decks/*` (`--serve-decks`).
@@ -79,7 +79,7 @@ blood bench pkg/psy_vision -k psy_
 ## Workspace Architecture
 
 ```text
-pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (10.0.0-alpha.2)
+pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (10.0.0-beta.1)
 pkg/psy_vision/     caps: []  Pure PNG codec, BFS diff, SSIM+dHash, SAD, optical flow, 64c Boids + Kerr/Beltrami/ReachabilityCone, coherence/nematic/bootstrap/Nystrom, min-jerk, sweep-line, 5x7 annotator, RGBA compositor, reflex_vision (8x8 dHash, loop ring, noise mask, Sobel Stage-1, adaptive path)
 pkg/psy_domain/     caps: []  Pure policy/SSRF/redaction, ActionChecks, AXTree, Kahn DAG, Wormhole, SmartAct, WebMCP, AG-UI 1.0 (incl. reflex.*), Pawl, Parcel/Sightlines, Conformal/Observability, desktop_ops, 2027 platform, ADR-0007 (reflex_core, starlark_vm, wasm_vm), JS compactor, /watch UI + Reflex Observatory
 pkg/psy_storage/    caps: [.Fs, .Env, .Random, .Clock, .Scheduler]  Atomic stores (incl. RAMP ActionCache.get_qualified), hybrid BM25+SIMD HNSW search (`hnsw`), redacted JSONL traces, encrypted auth profiles, Pawl watcher
@@ -107,7 +107,7 @@ app/blood_orgy/     Entry binary (`blood-orgy` / `borg`): CLI flags, bench, refl
 | `POST /mcp` (per-req / keep-alive) | **3,529 req/s** / **3,813 req/s** | Up from `2,901 req/s` (`std.sys.Poll` keep-alive) |
 | Live Chromium 159 E2E (`G7`) | **3.4 s** | Build + launch + 13 CDP tool calls |
 
-See [docs/ATLAS.md](./docs/ATLAS.md), [docs/BENCHMARKS.md](./docs/BENCHMARKS.md), [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), [docs/MCP_TOOLS.md](./docs/MCP_TOOLS.md), [GLOSSARY.md](./GLOSSARY.md), [CODING_STANDARDS.md](./CODING_STANDARDS.md), [docs/adr/](./docs/adr/), and [docs/specs/](./docs/specs/).
+See [docs/ATLAS.md](./docs/ATLAS.md), [docs/design/VISUAL_BIBLE.md](./docs/design/VISUAL_BIBLE.md), [docs/BENCHMARKS.md](./docs/BENCHMARKS.md), [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), [docs/MCP_TOOLS.md](./docs/MCP_TOOLS.md), [GLOSSARY.md](./GLOSSARY.md), [CODING_STANDARDS.md](./CODING_STANDARDS.md), [docs/adr/](./docs/adr/), and [docs/specs/](./docs/specs/).
 
 ## Observability with Devour (OTLP + Prometheus)
 

@@ -83,8 +83,8 @@ test "JSON-RPC framing: initialize, notifications, ping, tools/list, tools/call,
     }
 }
 
-test "all 12 harness client configs render non-empty and reject unknown client" {
-    let clients = ["hermes", "hermes-noca", "openclaw", "codex", "claude", "cursor", "antigravity", "windsurf", "acp", "xade", "xade-team", "http"]
+test "all 13 harness client configs render non-empty and reject unknown client" {
+    let clients = ["hermes", "hermes-noca", "openclaw", "codex", "claude", "cursor", "antigravity", "windsurf", "acp", "xade", "xade-team", "blood-mcp", "http"]
     for i in 0..clients.len() {
         let cfg = render_client_config(clients[i], "/usr/local/bin/psycursis", "mock", "full", "stdio", "127.0.0.1", 8790, .None) catch {
             _ => { assert false; return }
@@ -100,6 +100,8 @@ test "all 12 harness client configs render non-empty and reject unknown client" 
     assert team_cfg.contains("cursor_lease") && team_cfg.contains("pin:x,y")
     let default_exe_cfg = render_client_config("claude", "", "mock", "full", "stdio", "127.0.0.1", 8790, .None)?
     assert default_exe_cfg.contains("\"command\":\"blood-orgy\"")
+    let bmcp_cfg = render_client_config("blood-mcp", "/usr/local/bin/blood-orgy", "mock", "full", "stdio", "127.0.0.1", 8790, .None)?
+    assert bmcp_cfg.contains("\"blood-mcp\"") && bmcp_cfg.contains("\"psycursis\"")
     let bad = try {
         let _ = render_client_config("unknown_client", "psycursis", "mock", "full", "stdio", "127.0.0.1", 8790, .None)?
         false
@@ -114,7 +116,7 @@ test "run_doctor reports 15/35/47/75 and self_test ok" {
         std.test.with_temp_dir("psy_mcp_doc_") { root =>
             let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
             let doc = run_doctor(mut c, .Full)
-            assert doc.contains("\"version\":\"10.0.0-alpha.2\"")
+            assert doc.contains("\"version\":\"10.0.0-beta.1\"")
             assert filter_tools(.Full).len() >= 75u64
             assert doc.contains("\"core\":15")
             assert doc.contains("\"browser\":35")

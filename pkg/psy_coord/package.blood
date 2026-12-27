@@ -1,6 +1,6 @@
 Package {
     name: "psy_coord"
-    version: "10.0.0-alpha.2"
+    version: "10.0.0-beta.1"
     caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "psy_types", caps: [] }
