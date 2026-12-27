@@ -36,24 +36,21 @@ pub fn discover_ecosystem_json() -> str needs { std.sys.Env, std.sys.Fs } {
     let pawl = json_opt_str(discover_tool_bin("PAWL_BLOOD_BIN", "pawl-blood"))
     let wave0 = "{\"blood_browser\":$bb,\"bloodwright\":$bw,\"devour\":$devour,\"pawl_blood\":$pawl}"
 
-    let argos = json_opt_str(discover_tool_bin("ARGOS_BIN", "argos"))
-    let bcu = json_opt_str(discover_tool_bin("BLOOD_COMPUTER_USE_BIN", "blood-computer-use"))
-    let bmcp = json_opt_str(discover_tool_bin("BLOOD_MCP_BIN", "blood-mcp"))
-    let bmot = json_opt_str(discover_tool_bin("BLOODMOTION_BIN", "bloodmotion"))
-    let bshot = json_opt_str(discover_tool_bin("BLOODSHOT_BIN", "bloodshot"))
-    let bat = json_opt_str(discover_tool_bin("BATATUI_BIN", "batatui"))
-    let btr = json_opt_str(discover_tool_bin("BLOOD_TRANSFUSION_BIN", "blood-transfusion"))
-    let bleak = json_opt_str(discover_tool_bin("BLOODLEAKS_BIN", "bloodleaks"))
-    let adapters = "{\"argos\":$argos,\"blood_computer_use\":$bcu,\"blood_mcp\":$bmcp,\"bloodmotion\":$bmot,\"bloodshot\":$bshot,\"batatui\":$bat,\"blood_transfusion\":$btr,\"bloodleaks\":$bleak}"
-
-    let bdb = json_opt_str(discover_blooddb())
-    let phase2 = "{\"inet\":{\"rev\":\"90bcd21b\",\"caps\":\"[]\",\"license\":\"Apache-2.0\"},\"bm25\":{\"rev\":\"48d41c2d\",\"caps\":\"[]\",\"license\":\"Apache-2.0\"},\"hnsw\":{\"rev\":\"7bd304ba\",\"caps\":\"[.Scheduler]\",\"license\":\"Apache-2.0\"},\"blooddb\":$bdb}"
-
     let p3_argos = json_opt_str(discover_argos())
     let p3_bcu = json_opt_str(discover_blood_computer_use())
     let p3_blade = json_opt_str(discover_blade())
     let p3_dracula = json_opt_str(discover_dracula())
     let p3_bmcp = json_opt_str(discover_blood_mcp())
+    let bmot = json_opt_str(discover_tool_bin("BLOODMOTION_BIN", "bloodmotion"))
+    let bshot = json_opt_str(discover_tool_bin("BLOODSHOT_BIN", "bloodshot"))
+    let bat = json_opt_str(discover_tool_bin("BATATUI_BIN", "batatui"))
+    let btr = json_opt_str(discover_tool_bin("BLOOD_TRANSFUSION_BIN", "blood-transfusion"))
+    let bleak = json_opt_str(discover_tool_bin("BLOODLEAKS_BIN", "bloodleaks"))
+    let adapters = "{\"argos\":$p3_argos,\"blood_computer_use\":$p3_bcu,\"blood_mcp\":$p3_bmcp,\"bloodmotion\":$bmot,\"bloodshot\":$bshot,\"batatui\":$bat,\"blood_transfusion\":$btr,\"bloodleaks\":$bleak}"
+
+    let bdb = json_opt_str(discover_blooddb())
+    let phase2 = "{\"inet\":{\"rev\":\"90bcd21b\",\"caps\":\"[]\",\"license\":\"Apache-2.0\"},\"bm25\":{\"rev\":\"48d41c2d\",\"caps\":\"[]\",\"license\":\"Apache-2.0\"},\"hnsw\":{\"rev\":\"7bd304ba\",\"caps\":\"[.Scheduler]\",\"license\":\"Apache-2.0\"},\"blooddb\":$bdb}"
+
     let agent_provs = "[\"agy\",\"opencode\",\"grok\",\"copilot\",\"claude\",\"codex\"]"
     let phase3 = "{\"argos\":$p3_argos,\"blood_computer_use\":$p3_bcu,\"blade\":$p3_blade,\"dracula\":$p3_dracula,\"blood_mcp\":$p3_bmcp,\"agent_providers\":$agent_provs,\"acp_schema_rev\":\"507bb6e\"}"
 

@@ -21,19 +21,19 @@ Originating plan: `blood_orgy_plan.md` (Phase 3) and ADR-0010.
 
 2. **All-6 agent providers & `acp-blood` (`507bb6e`) schema alignment:**
    - Extend `resolve_acp_provider_spec` in `pkg/psy_net/acp.blood` with `"claude"`/`"claude-code"` (`--output-format`, `stream-json`) and `"codex"`/`"openai-codex"` (`app-server`).
-   - Add `build_acp_session_load_rpc(id, session_id, cwd)` and `build_acp_session_set_mode_rpc(id, session_id, mode)`.
+   - Add `build_acp_session_load_rpc(id, session_id, cwd)` and `build_acp_session_set_mode_rpc(id, session_id, mode_id)`.
    - Update `discover_acp_providers()` in `pkg/psy_net/launcher.blood` to probe all 6 (`agy`, `opencode`, `grok`, `copilot`, `claude`, `codex`) via `find_in_path_filtered(..., true)`.
    - Update `do team` usage string in `app/blood_orgy/main.blood`.
 
 3. **Phase 3 external adapters, surface discovery & `do blood-check`:**
    - Add `pkg/psy_net/phase3_adapters.blood` with `discover_argos`, `discover_blood_computer_use`, `discover_blade`, `discover_dracula`, `discover_blood_mcp` (honoring `*_BIN` overrides with offline-mode `.None` when set to a missing path, otherwise `find_in_path_filtered(..., true)`), `validate_blood_mcp_tool`, `run_blood_mcp_call`, and `probe_surface_adapters_json`.
    - Extend `discover_ecosystem_json()` in `pkg/psy_net/ecosystem.blood` with `"phase3"` (`argos`, `blood_computer_use`, `blade`, `dracula`, `blood_mcp`, `agent_providers`, `acp_schema_rev`).
-   - Expose `argos_headless_wayland` and `blood_computer_use_macos` availability inside `run_desktop_replay_conformance` in `pkg/psy_backends/universal_surface.blood`.
+   - Expose `argos_headless_wayland` and `blood_computer_use_macos` availability inside `run_surface_conformance_json` in `pkg/psy_backends/universal_surface.blood`.
    - Add `"blood-mcp"` client target to `render_client_config` in `pkg/psy_mcp/harness.blood`.
    - Add `do blood-check [--tool ...] [--root ...] [--bin ...]` in `app/blood_orgy/main.blood`.
 
 4. **Durable actor coordinator, Visual/Motion Bible, `10.0.0-beta.1` bump & E2E smoke:**
-   - Add `pkg/psy_coord/coord_actors.blood` persisting `<state_dir>/actors.json` atomically and handling additive `fleet_manage` actions (`actor_checkpoint`, `actor_approve`, `actor_resume`, `actor_list`), delegated from `pkg/psy_coord/coord_platform.blood`.
+   - Add `pkg/psy_coord/coord_actors.blood` persisting `<state_dir>/actors.json` atomically and handling additive `fleet_manage` actions (`actor_checkpoint`, `actor_approve`, `actor_resume`, `actor_list`), delegated from `tool_fleet_manage` in `pkg/psy_coord/coord_swarm.blood`.
    - Generate 4 Swiss-Optical anti-slop concept art plates in `docs/design/concept-art/01..04.png` and author `docs/design/VISUAL_BIBLE.md` covering North Star, dual-polarity color/contrast tokens, typography/proximity rules, **Motion & Animation Decision Matrix**, and automated visual benchmark rubric.
    - Bump `VERSION`, all 9 `package.blood`, `pkg/psy_types/version.blood`, `pkg/psy_types/psy_types_tests.blood`, and `pkg/psy_mcp/psy_mcp_tests.blood` to **`10.0.0-beta.1`**.
    - Update `ECOSYSTEM.md`, `THIRD_PARTY_NOTICES.md`, `PAWL_DEBT.md`, `README.md`, `CHANGELOG.md`, `docs/ATLAS.md`, `CODING_STANDARDS.md`, `docs/MCP_TOOLS.md`.

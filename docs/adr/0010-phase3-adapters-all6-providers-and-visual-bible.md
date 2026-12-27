@@ -13,5 +13,5 @@ Phase 3 (`v10.0.0-beta.1`) integrates eight permissive (`MIT` / `Apache-2.0`) Bl
 ## Consequences
 
 - Core `-O3` release binary stays well under `< 8 MiB` (`8,388,608` bytes) with zero new unaudited TLS or OS-specific FFI links.
-- `overlay_watch.blood` drops from `4,067` to `~3,842` LOC while preserving exact `pawl.toml` metric compatibility.
+- `overlay_watch.blood` drops from `4,067` to `3,853` LOC while preserving exact `pawl.toml` metric compatibility.
 - Every UI change moving forward has an explicit Motion & Animation Decision Matrix (`prefers-reduced-motion: reduce`, single `rAF` loop, `<= 4 ms` budget) and four visual benchmark plates.

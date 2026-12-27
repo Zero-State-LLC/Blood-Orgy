@@ -83,8 +83,8 @@ test "JSON-RPC framing: initialize, notifications, ping, tools/list, tools/call,
     }
 }
 
-test "all 12 harness client configs render non-empty and reject unknown client" {
-    let clients = ["hermes", "hermes-noca", "openclaw", "codex", "claude", "cursor", "antigravity", "windsurf", "acp", "xade", "xade-team", "http"]
+test "all 13 harness client configs render non-empty and reject unknown client" {
+    let clients = ["hermes", "hermes-noca", "openclaw", "codex", "claude", "cursor", "antigravity", "windsurf", "acp", "xade", "xade-team", "blood-mcp", "http"]
     for i in 0..clients.len() {
         let cfg = render_client_config(clients[i], "/usr/local/bin/psycursis", "mock", "full", "stdio", "127.0.0.1", 8790, .None) catch {
             _ => { assert false; return }

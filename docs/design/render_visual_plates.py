@@ -561,7 +561,7 @@ table.inv tr.hl td {{
 
             <div class="field" style="margin-top:16px">
               <label>Promo code</label>
-              <div class="input mono" data-anchor="promo" style="color:{c['ink_muted']}">Enter code</div>
+              <div class="input" data-anchor="promo" style="color:{c['ink_muted']}">Enter code</div>
             </div>
 
             <div class="app-actions">
@@ -709,7 +709,7 @@ table.inv tr.hl td {{
 
       <div class="canvas-footer mono">
         <span>Active frame 2.8 ms</span>
-        <span>Kerr yield active</span>
+        <span style="font-family:Liberation Sans,Arial,sans-serif">Kerr yield active</span>
         <span>Viewport origin 0,0</span>
       </div>
     </section>
@@ -1431,7 +1431,7 @@ body {{
   <section class="quad night bl">
     <div class="q-head">
       <div class="q-title">Mitosis split</div>
-      <div class="q-meta mono" style="color:{n['ink_muted']}">single lease cell to isolated sibling branches</div>
+      <div class="q-meta" style="color:{n['ink_muted']}">single lease cell to isolated sibling branches</div>
     </div>
     <svg width="892" height="442" viewBox="0 0 892 442" xmlns="http://www.w3.org/2000/svg">
       <rect x="0" y="0" width="892" height="442" fill="{n['surface']}" stroke="{n['hairline']}" stroke-width="1"/>
@@ -1496,7 +1496,7 @@ body {{
   <section class="quad day">
     <div class="q-head">
       <div class="q-title">Parcel sightlines</div>
-      <div class="q-meta mono" style="color:{d['ink_muted']}">deterministic occlusion weights</div>
+      <div class="q-meta" style="color:{d['ink_muted']}">deterministic occlusion weights</div>
     </div>
     <svg width="892" height="442" viewBox="0 0 892 442" xmlns="http://www.w3.org/2000/svg">
       <rect x="0" y="0" width="892" height="442" fill="{d['surface']}" stroke="{d['hairline']}" stroke-width="1"/>
