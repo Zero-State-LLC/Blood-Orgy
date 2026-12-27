@@ -1,8 +1,10 @@
 Package {
     name: "psy_domain"
-    version: "10.0.0-alpha.1"
+    version: "10.0.0-alpha.2"
     caps: []
     deps: [
         Dep { name: "psy_types", caps: [] }
+        Dep { name: "inet", caps: [], source: .Git { url: "https://github.com/adonm/blood-inet.git", rev: "90bcd21bba2a2b78d6f15814ec408ef609c370a9" } }
+        Dep { name: "bm25", caps: [], source: .Git { url: "https://github.com/adonm/blood-bm25.git", rev: "48d41c2d009e4bb7f59224abda11af0fd1e08025" } }
     ]
 }

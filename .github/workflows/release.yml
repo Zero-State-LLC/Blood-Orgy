@@ -1,5 +1,5 @@
 # Cross-OS release workflow for Blood-Orgy (formerly Psycursis-blood).
-# Builds SHA256-pinned anomalyco/blood v0.0.23 native release binaries across
+# Builds SHA256-pinned anomalyco/blood v0.0.25 native release binaries across
 # linux-x86_64, linux-arm64, macos-arm64, and windows-x86_64, smoke-checks
 # --version on every binary, generates SHA256SUMS.txt, and publishes the
 # GitHub Release on v* tags.
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  ANOMALY_BLOOD_VERSION: "0.0.23"
+  ANOMALY_BLOOD_VERSION: "0.0.25"
 
 jobs:
   build-blood:
@@ -29,22 +29,22 @@ jobs:
           - os: ubuntu-latest
             target: linux-x86_64
             archive_ext: tar.gz
-            sha256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+            sha256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
             output_name: blood-orgy-linux-x86_64
           - os: ubuntu-24.04-arm
             target: linux-arm64
             archive_ext: tar.gz
-            sha256: "d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e"
+            sha256: "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"
             output_name: blood-orgy-linux-arm64
           - os: macos-latest
             target: macos-arm64
             archive_ext: tar.gz
-            sha256: "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"
+            sha256: "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"
             output_name: blood-orgy-macos-arm64
           - os: windows-latest
             target: windows-x86_64
             archive_ext: zip
-            sha256: "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
+            sha256: "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
             output_name: blood-orgy-windows-x86_64.exe
 
     steps:
@@ -170,6 +170,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
+          blood pkg fetch
           blood build blood_orgy.main --opt 3 -o "release-assets/${OUTPUT_NAME}"
           chmod +x "release-assets/${OUTPUT_NAME}"
           bin_bytes="$(wc -c < "release-assets/${OUTPUT_NAME}" | tr -d ' ')"
@@ -187,6 +188,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           $outPath = Join-Path 'release-assets' $env:OUTPUT_NAME
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) {
+            throw "blood pkg fetch exited with code $LASTEXITCODE"
+          }
           blood build blood_orgy.main --opt 3 -o $outPath
           if ($LASTEXITCODE -ne 0) {
             throw "blood build exited with code $LASTEXITCODE"

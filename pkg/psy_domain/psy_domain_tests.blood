@@ -21,6 +21,13 @@ test "policy url allowlist and ssrf fleet guard" {
     assert is_url_allowed("https://api.trusted.org", hosts)
     assert !is_url_allowed("https://evil.com/a", hosts)
     assert is_url_allowed("about:blank", hosts)
+    assert ip_in_cidr("10.20.33.44", "10.20.0.0/16")
+    assert !ip_in_cidr("10.21.0.1", "10.20.0.0/16")
+    assert canonicalize_ip("2001:0db8:0000:0000:0000:0000:0000:0001") == .Some("2001:db8::1")
+    assert is_tailscale_host("fd7a:115c:a1e0:0000::1")
+    assert is_metadata_or_link_local_host("::ffff:169.254.169.254")
+    assert is_url_allowed("http://10.20.33.44:8080/api", ["10.20.0.0/16"])
+    assert !is_url_allowed("http://10.21.0.1/api", ["10.20.0.0/16"])
 
     let single = ["example.com"]
     assert is_url_allowed("https://example.com/ok", single)

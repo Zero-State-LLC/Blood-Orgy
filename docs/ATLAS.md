@@ -1,19 +1,19 @@
 # BLOOD-ORGY ATLAS (formerly PSYCURSIS-BLOOD)
 
-Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Blood-Orgy** (`v10.0.0-alpha.1`, shipping `ADR-0007` / Spec 07, `ADR-0008` / Spec 08 + Tailscale parity). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/main/docs/ATLAS.md).
+Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Blood-Orgy** (`v10.0.0-alpha.2`, shipping `ADR-0007..0009` / Spec 07..09 + Tailscale parity). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/main/docs/ATLAS.md).
 
 ## Identity
 
-- **What it is:** Single-binary native **Blood `0.0.23`** multi-agent coordination engine & ecosystem showcase (**9-member capability-isolated workspace**, `< 8 MiB` `-O3` core binary budget) shipping `75+` MCP tools (exact `core: 15` / `browser: 35` / `qa: 47` subset parity), pure `caps: []` perceptual freshness & `Starlark-Core`/`WASM` MVP cartridges, universal cross-OS surface adapters, `--doctor` `"ecosystem"` discovery, and Swarmsight `/watch` + Reflex Observatory.
+- **What it is:** Single-binary native **Blood `0.0.25`** multi-agent coordination engine & ecosystem showcase (**9-member capability-isolated workspace**, `< 8 MiB` `-O3` core binary budget) shipping `75+` MCP tools (exact `core: 15` / `browser: 35` / `qa: 47` subset parity), pinned `Apache-2.0` packages (`inet`, `bm25`, `hnsw`), optional `MIT` `BloodDB` CLI adapter, pure `caps: []` perceptual freshness & `Starlark-Core`/`WASM` MVP cartridges, universal cross-OS surface adapters, `--doctor` `"ecosystem"` discovery, and Swarmsight `/watch` + Reflex Observatory.
 - **What it is not:** A Python/Rust wrapper, a JS/TS runtime host, a wlroots-only Wayland stack, a vendorer of non-permissive (`NONE`, `NOASSERTION`, GPL, `MITNC-1.0`) code, or an unaudited TLS/crypto provider (see **Security Caveats** below).
-- **Evidence paths:** `VERSION` (`10.0.0-alpha.1`), `ECOSYSTEM.md`, `THIRD_PARTY_NOTICES.md`, `pawl.toml`, `pawl.baseline.json`, `scripts/gates/g1..g10`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
+- **Evidence paths:** `VERSION` (`10.0.0-alpha.2`), `package.lock`, `ECOSYSTEM.md`, `THIRD_PARTY_NOTICES.md`, `pawl.toml`, `pawl.baseline.json`, `scripts/gates/g1..g10`, `docs/adr/`, `docs/specs/`, `docs/BENCHMARKS.md`.
 - **Governance posture:** Compile-time `caps: []` purity on `psy_types`, `psy_vision`, and `psy_domain`; linear resource ownership on OS/VM/CDP handles; `pkg/psy_mcp/catalog.blood` protected at 75 tools; header-only Bearer auth; fail-closed `TaintFirewall` (`TAINT_UNTRUSTED_VISUAL`).
 
 ## Capability-Isolated 9-Package DAG
 
 ```mermaid
 flowchart TB
-  TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (10.0.0-alpha.1)"]
+  TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (10.0.0-alpha.2)"]
   VISION["pkg/psy_vision\ncaps: []\nPNG, diff, SSIM/dHash, Boids/Kerr/Beltrami,\ncoherence, reflex_vision"]
   DOMAIN["pkg/psy_domain\ncaps: []\npolicy, taint_firewall, shadow_cascade, reflex_core,\nstarlark_vm, wasm_vm, ag_ui_pawl, overlay_watch"]
   STORAGE["pkg/psy_storage\ncaps: [Fs, Env, Random, Clock]\natomic I/O, ActionCache, AuthProfileStore, Trace"]

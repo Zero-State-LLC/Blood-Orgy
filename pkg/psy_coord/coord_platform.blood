@@ -1260,7 +1260,7 @@ pub fn handle_trace_platform_action(
                     agent_candidates: ["wait"],
                     human_action: "${se.action_kind}:${se.value}",
                     post_state_verified: !se.expect_hint.is_empty(),
-                    note: se.expect_hint,
+                    note: se.expect_hint.clone(),
                 }
                 lines.push(psy_domain.format_dagger_jsonl(synth, fmt))
             }

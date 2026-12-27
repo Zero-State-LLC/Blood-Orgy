@@ -21,8 +21,8 @@ env:
   BLOOD_COMMIT: "3ceccbd2d0a57d43bf6d45a197fdc90d553eddf2"
   BLOOD_SEED_SHA256: "ad7067b6cb3024abcdb5f7c6b1dd121839690b82f2645e1a1051a260145ca822"
   BLOOD_RUNTIME_SHA256: "b46bfbc68f268cec4dd4fd26ea4fe9772cf435adc4cfe4d52c75d0a9ffe91ae0"
-  ANOMALY_BLOOD_VERSION: "0.0.23"
-  ANOMALY_BLOOD_SHA256: "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+  ANOMALY_BLOOD_VERSION: "0.0.25"
+  ANOMALY_BLOOD_SHA256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
   BLOOD_ROOT: /tmp/pawl-blood-deps/blood
   BLOOD_RUST_RUNTIME: /tmp/pawl-blood-deps/blood/bootstrap/libblood_runtime_blood.a
   PAWL_BLOOD_DIR: /tmp/pawl-blood-deps/pawl-blood
@@ -76,6 +76,7 @@ jobs:
 
       - name: Run Blood verification gates (G1-G6, G8, G9)
         run: |
+          blood pkg fetch
           sh scripts/gates/g1_workspace.sh
           sh scripts/gates/g2_vision.sh
           sh scripts/gates/g3_domain.sh
@@ -187,6 +188,7 @@ jobs:
       - name: Run G10 pawl-blood ratchet and tamper guard
         run: |
           export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+          blood pkg fetch
           PAWL_BLOOD_BIN="$PAWL_BLOOD_DIR/build/pawl-blood" sh scripts/gates/g10_pawl_blood.sh
 
       - name: Upload pawl-blood report artifact
@@ -203,7 +205,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      ANOMALY_BLOOD_WINDOWS_SHA256: "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
+      ANOMALY_BLOOD_WINDOWS_SHA256: "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -258,6 +260,10 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) {
+            throw "blood pkg fetch exited with code $LASTEXITCODE"
+          }
           blood check
           if ($LASTEXITCODE -ne 0) {
             throw "blood check exited with code $LASTEXITCODE"

@@ -68,6 +68,27 @@ test "discover_ecosystem_json reports wave0, optional_adapters, planned pure pkg
         assert eco.contains("\"pure_caps_planned\":")
         assert eco.contains("\"adonm/blood-inet\"")
         assert eco.contains("\"0xkernveil/BloodDB\"")
+        assert eco.contains("\"phase2\":")
+        assert eco.contains("\"inet\":")
+        assert eco.contains("\"bm25\":")
+        assert eco.contains("\"hnsw\":")
+        assert eco.contains("\"blooddb\":")
         assert eco.contains("\"license_policy\":\"MIT/Apache-2.0 only; zero MITNC-1.0/GPL/unlicensed vendoring\"")
+    }
+}
+
+test "validate_blooddb_name accepts safe names and rejects injection/traversal" {
+    assert validate_blooddb_name("agent-1")
+    assert validate_blooddb_name("release_a.v2")
+    assert !validate_blooddb_name("")
+    assert !validate_blooddb_name("-flag")
+    assert !validate_blooddb_name("a:b")
+    assert !validate_blooddb_name("a\nb")
+    assert !validate_blooddb_name("../x")
+    assert !validate_blooddb_name("a/b")
+    assert !validate_blooddb_name("a\\b")
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let d = discover_blooddb()
+        assert d.is_none() || (d ?? "").len() > 0u64
     }
 }

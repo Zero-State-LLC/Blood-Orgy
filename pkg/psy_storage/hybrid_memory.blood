@@ -1,0 +1,111 @@
+namespace psy_storage
+
+/// Ranked result from hybrid BM25 + SIMD HNSW + RRF search over `SwarmMemory`.
+@derive(std.Json)
+pub struct HybridMemoryHit {
+    pub domain: str,
+    pub key: str,
+    pub rrf_score: f64,
+    pub bm25_rank: u64 = 0u64,
+    pub vec_rank: u64 = 0u64,
+    pub best_selector: Option<str> = .None,
+    pub success_rate: f64 = 0.0,
+}
+
+priv fn memory_entry_text(e: MemoryEntry) -> str {
+    let sel = match e.best_selector {
+        .Some(s) => s,
+        .None => "",
+    }
+    let notes_str = std.text.join(e.notes, " ")
+    "${e.domain} ${e.key} $sel $notes_str"
+}
+
+priv fn vec_is_nonzero(v: [f32]) -> bool {
+    for i in 0..v.len() {
+        if v[i] != 0.0f32 {
+            return true
+        }
+    }
+    false
+}
+
+/// Hybrid retrieval over `MemoryEntry` records combining pure `bm25` lexical scoring,
+/// SIMD `hnsw` cosine nearest neighbors (32-dim deterministic embeddings by default,
+/// or a caller-supplied `query_vec`), and Reciprocal Rank Fusion (`k = 60.0`).
+pub fn hybrid_search_memory(
+    entries: [MemoryEntry],
+    query: str,
+    query_vec: Option<Vec<f32>>,
+    top_k: u64,
+) -> Vec<HybridMemoryHit> {
+    let out: Vec<HybridMemoryHit> = []
+    if entries.len() == 0u64 || top_k == 0u64 {
+        return out
+    }
+    let docs: Vec<psy_domain.HybridDoc> = Vec.with_capacity(entries.len())
+    for i in 0..entries.len() {
+        docs.push(psy_domain.HybridDoc {
+            id: "$i",
+            text: memory_entry_text(entries[i]),
+        })
+    }
+
+    let k_cand = if top_k < 10u64 { 10u64 } else { top_k * 2u64 }
+    let bm_hits = psy_domain.search_bm25(docs, query, k_cand)
+
+    let q_vec = match query_vec {
+        .Some(v) if v.len() == 32u64 => v,
+        _ => psy_domain.embed_text_32d(query),
+    }
+
+    let vec_hits: Vec<psy_domain.ScoredId> = []
+    if vec_is_nonzero(q_vec) {
+        let cfg = hnsw.Config {
+            dim: 32u64,
+            metric: .Cosine,
+            m: 16u64,
+            ef_construction: 64u64,
+            ef_search: 32u64,
+        }
+        let idx = hnsw.Index.new(cfg)
+        for i in 0..entries.len() {
+            let ev = psy_domain.embed_text_32d(docs[i].text)
+            if vec_is_nonzero(ev) {
+                let _ = try idx.insert(i, ev)
+            }
+        }
+        if !idx.is_empty() {
+            let raw_hits = idx.search(q_vec, k_cand)
+            for i in 0..raw_hits.len() {
+                let rh = raw_hits[i]
+                vec_hits.push(psy_domain.ScoredId {
+                    id: "${rh.doc_id}",
+                    score: 1.0 - rh.distance,
+                })
+            }
+        }
+    }
+
+    let fused = psy_domain.fuse_rrf(bm_hits, vec_hits, 60.0, top_k)
+    for i in 0..fused.len() {
+        let fh = fused[i]
+        let parsed_idx = std.text.parse_u64(fh.id) catch {
+            std.Malformed { .. } => continue,
+            std.Overflow { .. } => continue,
+        }
+        if parsed_idx < entries.len() {
+            let e = entries[parsed_idx]
+            out.push(HybridMemoryHit {
+                domain: e.domain.clone(),
+                key: e.key.clone(),
+                rrf_score: fh.rrf_score,
+                bm25_rank: fh.bm25_rank,
+                vec_rank: fh.vec_rank,
+                best_selector: e.best_selector.clone(),
+                success_rate: e.success_rate,
+            })
+        }
+    }
+    out
+}

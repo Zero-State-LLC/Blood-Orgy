@@ -1,0 +1,190 @@
+namespace psy_net
+
+/// Validate a BloodDB branch name or document key component.
+/// Rejects empty strings, leading `-`, `..`, `/`, `\`, `:`, NUL, CR, LF, and >96 bytes.
+pub fn validate_blooddb_name(name: str) -> bool {
+    let n = name.len()
+    if n == 0u64 || n > 96u64 {
+        return false
+    }
+    if name.byte(0) == 45u8 {
+        return false
+    }
+    if name.contains("..") {
+        return false
+    }
+    for i in 0..n {
+        let b = name.byte(i)
+        if b == 0u8 || b == 10u8 || b == 13u8 || b == 58u8 || b == 47u8 || b == 92u8 {
+            return false
+        }
+        if b < 33u8 || b == 127u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Discover the `blooddb` CLI binary. If `BLOODDB_BIN` is explicitly set,
+/// honors only that path (returning `.None` when missing so callers can force offline mode).
+pub fn discover_blooddb() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("BLOODDB_BIN") is .Some(p) {
+        let pt = p.trim()
+        if !pt.is_empty() {
+            if file_exists_quiet(pt) {
+                return .Some(pt.clone())
+            }
+            return .None
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        let local_cand = "$h/.local/bin/blooddb"
+        if file_exists_quiet(local_cand) {
+            return .Some(local_cand)
+        }
+    }
+    if find_in_path("blooddb") is .Some(found) {
+        return .Some(found)
+    }
+    find_in_path("blooddb.exe")
+}
+
+/// Result of invoking a `blooddb` CLI subprocess via explicit arg array.
+pub struct BloodDbOutput {
+    pub exit_code: i32,
+    pub stdout: str,
+    pub stderr: str,
+    pub timed_out: bool,
+}
+
+pub fn blooddb_exec(
+    bin: str,
+    argv: [str],
+    timeout_ms: u64,
+) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
+    let cmd = std.sys.command(bin)
+    for i in 0..argv.len() {
+        std.sys.arg(mut cmd, argv[i])
+    }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let tmo = if timeout_ms == 0u64 { 15000u64 } else { timeout_ms }
+    std.sys.timeout(mut cmd, tmo * 1000000u64)
+    let out = std.sys.Process.run_status(cmd) catch {
+        err => fail psy_types.PsyError.io("failed to execute blooddb: ${err.kind.message()}")
+    }
+    let exit_code: i32 = match out.status {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => 0i32 - number.to_i32(),
+        .Unknown => -1i32,
+    }
+    BloodDbOutput {
+        exit_code,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        timed_out: out.timed_out,
+    }
+}
+
+pub fn blooddb_init(bin: str, db_path: str) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
+    blooddb_exec(bin, ["init", db_path.clone(), "--format", "v2"], 15000u64)?
+}
+
+pub fn blooddb_branch_create(
+    bin: str,
+    db_path: str,
+    branch: str,
+    from_ref: Option<str>,
+) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
+    if !validate_blooddb_name(branch) {
+        fail psy_types.PsyError.invalid("invalid BloodDB branch name '$branch'")
+    }
+    let argv: Vec<str> = ["branch", db_path.clone(), "create", branch.clone()]
+    if from_ref is .Some(fr) {
+        let f = fr.trim()
+        if !f.is_empty() {
+            if !validate_blooddb_name(f) {
+                fail psy_types.PsyError.invalid("invalid BloodDB source branch '$f'")
+            }
+            argv.push("--from")
+            argv.push(f)
+        }
+    }
+    blooddb_exec(bin, argv, 15000u64)?
+}
+
+pub fn blooddb_branch_list(bin: str, db_path: str) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
+    blooddb_exec(bin, ["branch", db_path.clone(), "list"], 15000u64)?
+}
+
+pub fn blooddb_put(
+    bin: str,
+    db_path: str,
+    key: str,
+    doc_json: str,
+    branch_opt: Option<str>,
+) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
+    if key.is_empty() || key.len() > 256u64 || key.byte(0) == 45u8 {
+        fail psy_types.PsyError.invalid("invalid BloodDB key '$key'")
+    }
+    let argv: Vec<str> = ["put", db_path.clone(), key.clone(), doc_json.clone()]
+    if branch_opt is .Some(br) {
+        let b = br.trim()
+        if !b.is_empty() {
+            if !validate_blooddb_name(b) {
+                fail psy_types.PsyError.invalid("invalid BloodDB branch name '$b'")
+            }
+            argv.push("--branch")
+            argv.push(b)
+        }
+    }
+    blooddb_exec(bin, argv, 15000u64)?
+}
+
+pub fn blooddb_diff(
+    bin: str,
+    db_path: str,
+    from_ref: str,
+    to_ref: str,
+    values: bool,
+) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
+    if !validate_blooddb_name(from_ref) || !validate_blooddb_name(to_ref) {
+        fail psy_types.PsyError.invalid("invalid BloodDB branch ref for diff")
+    }
+    let argv: Vec<str> = ["diff", db_path.clone(), from_ref.clone(), to_ref.clone()]
+    if values {
+        argv.push("--values")
+    }
+    blooddb_exec(bin, argv, 15000u64)?
+}
+
+pub fn blooddb_merge(
+    bin: str,
+    db_path: str,
+    source: str,
+    target_opt: Option<str>,
+    dry_run: bool,
+    json_fields: bool,
+) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
+    if !validate_blooddb_name(source) {
+        fail psy_types.PsyError.invalid("invalid BloodDB source branch '$source'")
+    }
+    let argv: Vec<str> = ["merge", db_path.clone(), source.clone()]
+    if target_opt is .Some(tgt) {
+        let t = tgt.trim()
+        if !t.is_empty() {
+            if !validate_blooddb_name(t) {
+                fail psy_types.PsyError.invalid("invalid BloodDB target branch '$t'")
+            }
+            argv.push("--branch")
+            argv.push(t)
+        }
+    }
+    if dry_run {
+        argv.push("--dry-run")
+    }
+    if json_fields {
+        argv.push("--json-fields")
+    }
+    blooddb_exec(bin, argv, 15000u64)?
+}

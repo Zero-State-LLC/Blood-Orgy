@@ -145,3 +145,11 @@ _Avoid_: plugin blob, vendored fork
 **Capability Boundary**:
 The compile-time separation between pure zero-effect packages and effectful packages or external adapters holding explicit host permissions.
 _Avoid_: sandbox flag, trust tier
+
+**Hybrid Memory Retrieval**:
+Ranked episodic memory search that fuses lexical term scoring and vector similarity into one deterministic ordering.
+_Avoid_: keyword search, vector dump
+
+**Versioned Memory Branch**:
+An isolated, diffable, and mergeable history line for agent memory and evidence stored independently from the main memory state.
+_Avoid_: memory copy, temp folder

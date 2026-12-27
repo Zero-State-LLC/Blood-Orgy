@@ -17,6 +17,7 @@ Rules and commands for AI agents working in `Blood-Orgy`. `VERSION` is the singl
 
 ```bash
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+blood pkg fetch
 blood check
 blood test --release
 blood lint

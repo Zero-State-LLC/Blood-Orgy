@@ -1,6 +1,6 @@
 # Blood-Orgy Ecosystem Showcase
 
-**Blood-Orgy** (`v10.0.0-alpha.1`, evolved in-place from `Psycursis-blood`) composes permissively licensed (`MIT` / `Apache-2.0`) open-source Blood community projects behind compile-time `caps: []` boundaries and optional **Ecosystem Adapters**.
+**Blood-Orgy** (`v10.0.0-alpha.2`, evolved in-place from `Psycursis-blood`) composes permissively licensed (`MIT` / `Apache-2.0`) open-source Blood community projects behind compile-time `caps: []` boundaries and optional **Ecosystem Adapters**.
 
 Run `./blood-orgy --doctor` to inspect locally detected Wave 0 tools and optional adapters under the `"ecosystem"` JSON key.
 
@@ -15,11 +15,11 @@ Run `./blood-orgy --doctor` to inspect locally detected Wave 0 tools and optiona
 
 ## Roadmap — Verified MIT / Apache-2.0 Community Projects (Phases 2–4)
 
-### Phase 2 (`v10.0.0-alpha.2`) — Pure `caps: []` & Versioned Memory
-- `adonm/blood-inet` (Apache-2.0) — IPv4/IPv6 CIDR parsing & SSRF allowlists (`caps: []`)
-- `adonm/blood-hnsw` (Apache-2.0) — SIMD `f32x4` vector similarity & HNSW index (`caps: []`)
-- `adonm/blood-bm25` (Apache-2.0) — BM25 full-text search index (`caps: []`)
-- `0xkernveil/BloodDB` (MIT) — Single-file versioned DB with branches, 3-way merge, SIMD vector search
+### Phase 2 (`v10.0.0-alpha.2`) — Pure `caps: []`, SIMD `hnsw` & Versioned Memory (**Integrated**)
+- `adonm/blood-inet` (Apache-2.0, `caps: []`, `90bcd21b`) — IPv4/IPv6 CIDR parsing, RFC 5952 formatting & SSRF allowlists (`pkg/psy_domain/policy.blood`)
+- `adonm/blood-bm25` (Apache-2.0, `caps: []`, `48d41c2d`, transitive `bitmap`) — BM25 full-text search & tokenization (`pkg/psy_domain/hybrid_retrieval.blood`)
+- `adonm/blood-hnsw` (Apache-2.0, `caps: [.Scheduler]`, `7bd304ba`) — SIMD `f32x8` cosine vector index fused via RRF (`pkg/psy_storage/hybrid_memory.blood`)
+- `0xkernveil/BloodDB` (MIT, `v0.7.0`, `809feab2`) — External CLI **Ecosystem Adapter** for branchable, 3-way mergeable memory (`pkg/psy_net/blooddb.blood`, `memory_manage branch_*`)
 
 ### Phase 3 (`v10.0.0-beta.1`) — Surfaces, Durable Actors, Agent SDKs & Compiler Loop
 - `ribelo/argos` (MIT) — Headless virtual Wayland WM & MCP server (`bwl`)
