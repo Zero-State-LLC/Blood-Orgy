@@ -322,6 +322,7 @@ priv fn handle_platform_http_route(
     mut coord: psy_coord.Coordinator,
     cfg: McpServerConfig,
     req: psy_net.HttpRequest,
+    principal: psy_domain.VerifiedPrincipal,
 ) -> Option<psy_net.HttpResponse> needs { std.sys.Clock } {
     if req.method == "GET" && req.path == "/rooms" {
         if require_tool_profile(cfg, "coop_set_human_bubble") is .Some(deny) {
@@ -354,12 +355,13 @@ priv fn handle_platform_http_route(
             }
         }
         if sub == "presence" {
-            let human_id = psy_coord.json_str(body, "human_id", "").trim()
-            if human_id.is_empty() {
-                return .Some(psy_net.HttpResponse.bad_request("missing human_id"))
+            let raw_hid = psy_coord.json_str(body, "human_id", "")
+            let raw_role = psy_coord.json_str(body, "role", "observer")
+            let (human_id, role) = match resolve_room_presence_actor(principal, raw_hid, raw_role) {
+                .Ok(pair) => pair,
+                .Err(deny) => return .Some(deny),
             }
             let display_name = psy_coord.json_str(body, "display_name", human_id)
-            let role = psy_coord.json_str(body, "role", "observer")
             let color = psy_coord.json_str(body, "color", "#1d4ed8")
             let x = psy_coord.json_f64(body, "cursor_x", psy_coord.json_f64(body, "x", 0.0))
             let y = psy_coord.json_f64(body, "cursor_y", psy_coord.json_f64(body, "y", 0.0))
@@ -381,8 +383,12 @@ priv fn handle_platform_http_route(
         }
         if sub == "takeover" {
             let cursor_id = psy_coord.json_str(body, "cursor_id", "c1")
-            let human_id = psy_coord.json_str(body, "human_id", "")
-            let role = psy_coord.json_str(body, "role", "observer")
+            let raw_hid = psy_coord.json_str(body, "human_id", "")
+            let raw_role = psy_coord.json_str(body, "role", "observer")
+            let (human_id, role) = match resolve_room_action_actor(principal, raw_hid, raw_role, 1u64, false) {
+                .Ok(pair) => pair,
+                .Err(deny) => return .Some(deny),
+            }
             let op = if psy_coord.json_bool(body, "release", false) {
                 "release"
             } else {
@@ -411,11 +417,24 @@ priv fn handle_platform_http_route(
         if sub == "approve" {
             let action = psy_domain.ascii_lower(psy_coord.json_str(body, "action", "").trim())
             let esc_id = psy_coord.json_str(body, "esc_id", "").trim()
-            let human_id = psy_coord.json_str(body, "human_id", "")
-            let role = psy_coord.json_str(body, "role", "observer")
+            let raw_hid = psy_coord.json_str(body, "human_id", "")
+            let raw_role = psy_coord.json_str(body, "role", "observer")
             let summary = psy_coord.json_str(body, "summary", "")
             let req_k = psy_coord.json_u64(body, "required_k", 2u64)
-            if action == "create" {
+            let is_create = action == "create"
+            let eff_k = if is_create {
+                req_k
+            } else {
+                match psy_coord.room_escalation_required_k(coord, room_id, esc_id) {
+                    .Some(k) => k,
+                    .None => req_k,
+                }
+            }
+            let (human_id, role) = match resolve_room_action_actor(principal, raw_hid, raw_role, eff_k, !is_create) {
+                .Ok(pair) => pair,
+                .Err(deny) => return .Some(deny),
+            }
+            if is_create {
                 return .Some(match psy_coord.platform_room_create_escalation(mut coord, room_id, esc_id, human_id, summary, req_k) {
                     .Ok(j) => psy_net.HttpResponse.ok_json(j),
                     .Err(e) => {
@@ -603,7 +622,7 @@ priv fn handle_single_http_request(
     }
 
     // 2. Bearer auth guard strictly via Authorization header (NEVER ?token=).
-    if !psy_net.check_bearer_auth(req, cfg.auth_token) {
+    let .Some(principal) = resolve_http_principal(req, cfg) else {
         let resp = psy_net.HttpResponse.unauthorized("unauthorized: missing or invalid Bearer token")
         return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
@@ -972,7 +991,7 @@ priv fn handle_single_http_request(
         return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
     }
 
-    if handle_platform_http_route(mut coord, cfg, req) is .Some(presp) {
+    if handle_platform_http_route(mut coord, cfg, req, principal) is .Some(presp) {
         return write_resp_conn(fd, mut presp, keep_alive) && keep_alive
     }
 
@@ -999,12 +1018,8 @@ pub fn run_http_server(
 ) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     std.sys.Process.ignore_sigpipe()
 
-    let has_token = match cfg.auth_token {
-        .Some(t) => !t.trim().is_empty(),
-        .None => false,
-    }
-    if !cfg.allow_insecure_remote && !is_loopback_host(cfg.host) && !has_token {
-        std.sys.Stdio.eprintln("psycursis: refusing to bind non-loopback host '${cfg.host}' without --auth-token (or --allow-insecure-remote)")
+    if !cfg.allow_insecure_remote && !is_loopback_host(cfg.host) && !cfg_has_any_auth(cfg) {
+        std.sys.Stdio.eprintln("psycursis: refusing to bind non-loopback host '${cfg.host}' without --auth-token/--admin-token/--principals (or --allow-insecure-remote)")
         return 2
     }
 

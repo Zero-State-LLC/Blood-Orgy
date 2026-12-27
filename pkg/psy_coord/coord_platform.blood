@@ -1499,6 +1499,20 @@ pub fn platform_room_create_escalation(
     .Ok("{\"ok\":true,\"room_id\":\"${psy_domain.escape_json_str(c.platform.rooms[ridx].room_id)}\",\"escalation\":$esc_json,\"receipt_hash\":\"${rec.receipt_hash}\"}")
 }
 
+pub fn room_escalation_required_k(c: Coordinator, room_id: str, esc_id: str) -> Option<u64> {
+    let ridx = match find_room_idx(c, room_id) {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    let eid = esc_id.trim()
+    for i in 0..c.platform.rooms[ridx].escalations.len() {
+        if c.platform.rooms[ridx].escalations[i].esc_id == eid {
+            return .Some(c.platform.rooms[ridx].escalations[i].required_k)
+        }
+    }
+    .None
+}
+
 pub fn platform_room_approve(
     mut c: Coordinator,
     room_id: str,

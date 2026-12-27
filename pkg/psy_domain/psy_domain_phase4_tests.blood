@@ -169,3 +169,45 @@ test "enforce_url_policy blocks metadata, non-canonical numeric, scoped IPv6, an
     enforce_url_policy("http://127.0.0.1:8080", pol)?
     enforce_url_policy("https://example.com", pol)?
 }
+
+test "authenticate_principal enforces admin, hashed principals, legacy observer fallback, and validation" {
+    assert validate_principal_id("ada.ops-1")
+    assert !validate_principal_id("")
+    assert !validate_principal_id("-flag")
+    assert !validate_principal_id("ada/evil")
+    assert constant_time_str_eq("abc123", "abc123")
+    assert !constant_time_str_eq("abc123", "abc124")
+    assert !constant_time_str_eq("abc", "abcd")
+
+    // Zero auth configured -> local-dev loopback bypass
+    let local = authenticate_principal(.None, [], .None, .None)
+    assert local is .Some(vp) && vp.is_unauthenticated_local && vp.id == "local-dev"
+
+    let op_tok = "op-secret-token"
+    let obs_tok = "obs-secret-token"
+    let recs: Vec<AuthPrincipalRecord> = [
+        AuthPrincipalRecord { id: "ada", role: "operator", token_sha256: hash_auth_token_sha256(op_tok) },
+        AuthPrincipalRecord { id: "eve", role: "observer", token_sha256: hash_auth_token_sha256(obs_tok) },
+    ]
+    assert authenticate_principal(.None, recs.view_of(), .Some("adm"), .Some("leg")).is_none()
+    assert authenticate_principal(.Some("bad"), recs.view_of(), .Some("adm"), .Some("leg")).is_none()
+
+    let adm = authenticate_principal(.Some("adm"), recs.view_of(), .Some("adm"), .Some("leg"))
+    assert adm is .Some(vp) && vp.is_admin_token && vp.role == .Admin
+
+    let ada = authenticate_principal(.Some(op_tok), recs.view_of(), .Some("adm"), .Some("leg"))
+    assert ada is .Some(vp) && !vp.is_admin_token && !vp.is_legacy_single_token && vp.id == "ada" && vp.role == .Operator
+
+    let eve = authenticate_principal(.Some(obs_tok.clone()), recs.view_of(), .Some("adm"), .Some("leg"))
+    assert eve is .Some(vp) && vp.id == "eve" && vp.role == .Observer && principal_role_to_human_role(vp.role) == .Observer
+
+    let leg = authenticate_principal(.Some("leg"), recs.view_of(), .Some("adm"), .Some("leg"))
+    assert leg is .Some(vp) && vp.is_legacy_single_token && vp.role == .Observer
+
+    // Duplicate token hash across records must fail closed (never silently pick last entry)
+    let dup_recs: Vec<AuthPrincipalRecord> = [
+        AuthPrincipalRecord { id: "eve", role: "observer", token_sha256: hash_auth_token_sha256(obs_tok) },
+        AuthPrincipalRecord { id: "evil-adm", role: "admin", token_sha256: hash_auth_token_sha256(obs_tok) },
+    ]
+    assert authenticate_principal(.Some(obs_tok), dup_recs.view_of(), .None, .None).is_none()
+}

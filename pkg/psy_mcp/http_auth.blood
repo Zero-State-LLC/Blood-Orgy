@@ -1,0 +1,92 @@
+namespace psy_mcp
+
+/// Return true if any HTTP bearer authentication mechanism is configured.
+pub fn cfg_has_any_auth(cfg: McpServerConfig) -> bool {
+    let has_tok = match cfg.auth_token {
+        .Some(t) => !t.trim().is_empty(),
+        .None => false,
+    }
+    let has_admin = match cfg.admin_token {
+        .Some(t) => !t.trim().is_empty(),
+        .None => false,
+    }
+    has_tok || has_admin || cfg.principals.len() > 0u64
+}
+
+/// Resolve the verified caller identity from the `Authorization: Bearer` header.
+pub fn resolve_http_principal(
+    req: psy_net.HttpRequest,
+    cfg: McpServerConfig,
+) -> Option<psy_domain.VerifiedPrincipal> {
+    psy_domain.authenticate_principal(
+        req.bearer_token(),
+        cfg.principals.view_of(),
+        cfg.admin_token,
+        cfg.auth_token,
+    )
+}
+
+/// Bind `POST /rooms/<id>/presence` identity and role strictly to the verified principal.
+///
+/// - Admin token or unauthenticated loopback dev: accepts requested `human_id` and `role`.
+/// - Verified per-principal token: binds `human_id == vp.id` and refuses claiming `operator`/`reviewer`
+///   when the principal's bound role is `observer`/`agent`.
+/// - Legacy single shared token: defaults to `observer` and refuses assigning `operator`/`reviewer`.
+pub fn resolve_room_presence_actor(
+    vp: psy_domain.VerifiedPrincipal,
+    body_human_id: str,
+    body_role: str,
+) -> Result<(str, str), psy_net.HttpResponse> {
+    let req_id = body_human_id.trim()
+    if vp.is_admin_token || vp.is_unauthenticated_local {
+        if req_id.is_empty() {
+            return .Err(psy_net.HttpResponse.bad_request("missing human_id"))
+        }
+        return .Ok((req_id.clone(), body_role.clone()))
+    }
+    if !vp.is_legacy_single_token {
+        if !req_id.is_empty() && req_id != vp.id {
+            return .Err(psy_net.HttpResponse.error_json(403, "forbidden: principal mismatch (token belongs to '${vp.id}', cannot register as '$req_id')"))
+        }
+        let bound_role = psy_domain.human_role_tag(psy_domain.principal_role_to_human_role(vp.role))
+        if !body_role.trim().is_empty()
+            && psy_domain.parse_human_role(body_role) != .Observer
+            && bound_role == "observer"
+        {
+            return .Err(psy_net.HttpResponse.error_json(403, "forbidden: principal '${vp.id}' with role '${psy_domain.principal_role_tag(vp.role)}' cannot claim privileged room role"))
+        }
+        return .Ok((vp.id.clone(), bound_role))
+    }
+    if req_id.is_empty() {
+        return .Err(psy_net.HttpResponse.bad_request("missing human_id"))
+    }
+    if !body_role.trim().is_empty() && psy_domain.parse_human_role(body_role) != .Observer {
+        return .Err(psy_net.HttpResponse.error_json(403, "forbidden: privileged room role assignment requires --admin-token or --principals"))
+    }
+    .Ok((req_id.clone(), "observer"))
+}
+
+/// Bind `POST /rooms/<id>/takeover` and `/approve` caller identity and enforce real `k`-of-`n` separation.
+pub fn resolve_room_action_actor(
+    vp: psy_domain.VerifiedPrincipal,
+    body_human_id: str,
+    body_role: str,
+    required_k: u64,
+    is_approve: bool,
+) -> Result<(str, str), psy_net.HttpResponse> {
+    let req_id = body_human_id.trim()
+    if !vp.is_legacy_single_token && !vp.is_unauthenticated_local && !vp.is_admin_token {
+        if !req_id.is_empty() && req_id != vp.id {
+            return .Err(psy_net.HttpResponse.error_json(403, "forbidden: principal mismatch (token belongs to '${vp.id}', cannot act as '$req_id')"))
+        }
+        let bound_role = psy_domain.human_role_tag(psy_domain.principal_role_to_human_role(vp.role))
+        return .Ok((vp.id.clone(), bound_role))
+    }
+    if vp.is_legacy_single_token {
+        if is_approve && required_k >= 2u64 {
+            return .Err(psy_net.HttpResponse.error_json(403, "forbidden: multi-sig approval (required_k >= 2) requires per-principal tokens (--principals)"))
+        }
+        return .Err(psy_net.HttpResponse.error_json(403, "forbidden: room takeover and approval actions require per-principal tokens (--principals) or --admin-token"))
+    }
+    .Ok((req_id.clone(), body_role.clone()))
+}

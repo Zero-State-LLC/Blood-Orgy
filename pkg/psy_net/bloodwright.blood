@@ -430,7 +430,7 @@ pub linear struct BloodwrightSession {
     pub next_id: u64,
     pub closed: bool,
     pub last_obs: BloodwrightObservation,
-    priv rx_buf: str,
+    priv rx_buf: std.bytes.Bytes,
 }
 
 /// Spawn `<bin> agent <sub_engine>` over POSIX stdio pipes.
@@ -475,7 +475,7 @@ pub fn BloodwrightSession.spawn(
         next_id: 1u64,
         closed: false,
         last_obs: BloodwrightObservation.empty(),
-        rx_buf: "",
+        rx_buf: std.bytes.Bytes.new(),
     }
 }
 
@@ -491,12 +491,10 @@ priv fn bw_read_line(
     let deadline_ns = start_ns + timeout_ms * 1_000_000u64
     let scratch = std.bytes.Bytes.with_capacity(4096)
     while true {
-        if (try s.rx_buf.find("\n")) is .Ok(nl_idx) {
-            let line = s.rx_buf[0..nl_idx].clone()
-            s.rx_buf = s.rx_buf[(nl_idx + 1)..s.rx_buf.len()].clone()
+        if pop_ndjson_line_bytes(mut s.rx_buf) is .Some(line) {
             return line
         }
-        if s.rx_buf.len() > BLOODWRIGHT_MAX_LINE_BYTES {
+        if s.rx_buf.view_of().len() > BLOODWRIGHT_MAX_LINE_BYTES {
             s.closed = true
             fail psy_types.PsyError.malformed("bloodwright reply exceeded 1 MiB line limit")
         }
@@ -516,7 +514,7 @@ priv fn bw_read_line(
             s.closed = true
             fail psy_types.PsyError.net("bloodwright agent closed stdout unexpectedly")
         }
-        s.rx_buf.push(bytes_to_str_lossy(scratch.view_of()))
+        s.rx_buf.push_bytes(scratch.view_of())
     }
     ""
 }

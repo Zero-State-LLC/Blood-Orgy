@@ -428,3 +428,105 @@ pub fn AuthProfileStore.delete_profile(store: AuthProfileStore, name: str) -> bo
     let path = auth_profile_path(store, name)?
     remove_file_if_exists(path)?
 }
+
+pub const MAX_AUTH_PRINCIPALS: u64 = 256u64
+
+/// On-disk store holding per-principal SHA-256 token hashes (never plaintext bearer tokens).
+@derive(Eq, Show, std.Json)
+pub struct PrincipalsStoreFile {
+    pub version: u64 = 1u64,
+    pub principals: Vec<psy_domain.AuthPrincipalRecord> = [],
+}
+
+/// Load and strictly validate a `principals.json` file of hashed bearer principals.
+/// Fails loudly with `PsyError.integrity` if JSON is malformed or any record is invalid.
+pub fn load_principals_file(
+    path: str,
+) -> Vec<psy_domain.AuthPrincipalRecord> needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail psy_types.PsyError.io("failed to read principals file '$path': ${kind.message()}"),
+        _ => fail psy_types.PsyError.integrity("principals file '$path' is not valid UTF-8"),
+    }
+    let doc = std.json.decode<PrincipalsStoreFile>(raw) catch {
+        _ => fail psy_types.PsyError.integrity("corrupted or invalid principals file '$path'"),
+    }
+    if doc.version != 1u64 {
+        fail psy_types.PsyError.integrity("unsupported principals file version ${doc.version} in '$path' (expected 1)")
+    }
+    if doc.principals.len() > MAX_AUTH_PRINCIPALS {
+        fail psy_types.PsyError.integrity("principals file '$path' exceeds maximum of $MAX_AUTH_PRINCIPALS entries")
+    }
+    for i in 0..doc.principals.len() {
+        let rec = doc.principals[i]
+        if !psy_domain.validate_principal_id(rec.id) {
+            fail psy_types.PsyError.integrity("invalid principal id '${rec.id}' in '$path'")
+        }
+        if psy_domain.parse_principal_role(rec.role).is_none() {
+            fail psy_types.PsyError.integrity("invalid principal role '${rec.role}' for '${rec.id}' in '$path'")
+        }
+        if !psy_domain.is_valid_sha256_hex(rec.token_sha256) {
+            fail psy_types.PsyError.integrity("invalid token_sha256 digest for '${rec.id}' in '$path'")
+        }
+        let hash_low = psy_domain.ascii_lower(rec.token_sha256.trim())
+        for j in 0..i {
+            if doc.principals[j].id == rec.id {
+                fail psy_types.PsyError.integrity("duplicate principal id '${rec.id}' in '$path'")
+            }
+            if psy_domain.ascii_lower(doc.principals[j].token_sha256.trim()) == hash_low {
+                fail psy_types.PsyError.integrity("duplicate token_sha256 hash in '$path'")
+            }
+        }
+    }
+    doc.principals
+}
+
+/// Atomically upsert a hashed principal record into `path` with mode `0600`.
+pub fn upsert_principal_hash(
+    path: str,
+    id: str,
+    role: str,
+    token_sha256: str,
+) -> Vec<psy_domain.AuthPrincipalRecord> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    if !psy_domain.validate_principal_id(id) {
+        fail psy_types.PsyError.invalid("invalid principal id '$id' (1-64 ASCII [a-zA-Z0-9._-], no leading '-')")
+    }
+    let parsed_role = match psy_domain.parse_principal_role(role) {
+        .Some(r) => r,
+        .None => fail psy_types.PsyError.invalid("invalid principal role '$role' (expected admin, operator, reviewer, observer, or agent)"),
+    }
+    let digest = psy_domain.ascii_lower(token_sha256.trim())
+    if !psy_domain.is_valid_sha256_hex(digest) {
+        fail psy_types.PsyError.invalid("invalid token_sha256 digest (expected 64 hex characters)")
+    }
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    let list: Vec<psy_domain.AuthPrincipalRecord> = if exists {
+        load_principals_file(path)?
+    } else {
+        []
+    }
+    let rec = psy_domain.AuthPrincipalRecord {
+        id: id.clone(),
+        role: psy_domain.principal_role_tag(parsed_role),
+        token_sha256: digest,
+    }
+    let replaced = false
+    for i in 0..list.len() {
+        if list[i].id == id {
+            let _ = std.mem.replace(mut list[i], rec.clone())
+            replaced = true
+            break
+        }
+    }
+    if !replaced {
+        if list.len() >= MAX_AUTH_PRINCIPALS {
+            fail psy_types.PsyError.policy("principals store limit reached (max $MAX_AUTH_PRINCIPALS)")
+        }
+        list.push(rec)
+    }
+    let out_doc = PrincipalsStoreFile {
+        version: 1u64,
+        principals: list.clone(),
+    }
+    atomic_write_json_0600(path, out_doc)?
+    list
+}
