@@ -521,3 +521,34 @@ test "pawl report watcher detects new ignores unchanged emits updated" {
         }?
     }
 }
+
+test "markdown memory parse, format, and idempotent import/export round-trip" {
+    let md = "# Team Memory\n\n## Architecture\n- **ipc-mode**: Use NDJSON over stdio pipes\n- Keep pure packages free of IO\n\n```\n- ignored inside code fence\n```\n"
+    let notes = parse_markdown_memory(md)
+    assert notes.len() == 2u64
+    assert notes[0].section == "architecture"
+    assert notes[0].key == "ipc-mode"
+    assert notes[0].text == "Use NDJSON over stdio pipes"
+    assert notes[1].section == "architecture"
+    assert notes[1].text == "Keep pure packages free of IO"
+
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_storage_xade_mem_") { root =>
+            let md_in = join_path(root, "team_memory.md")
+            let md_out = join_path(root, "exported.md")
+            atomic_write_text(md_in, md)?
+            let mem = SwarmMemory.open_in_dir(root)
+            let c1 = import_markdown_memory(mut mem, md_in)?
+            assert c1 == 2u64
+            let c2 = import_markdown_memory(mut mem, md_in)?
+            assert c2 == 0u64
+            assert mem.query("xade:architecture", "ipc-mode").is_some()
+
+            let exp_n = export_markdown_memory(mem, md_out)?
+            assert exp_n == 2u64
+            let exported = read_text_safe(md_out) ?? ""
+            assert exported.contains("## xade:architecture")
+            assert exported.contains("**ipc-mode**: Use NDJSON over stdio pipes")
+        }?
+    }
+}

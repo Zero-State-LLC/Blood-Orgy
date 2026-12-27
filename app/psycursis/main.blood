@@ -41,6 +41,7 @@ priv struct CliOpts {
     pub otlp_bearer_token: Option<str> = .None,
     pub otlp_service_name: Option<str> = .None,
     pub otlp_env: Option<str> = .None,
+    pub xade_memory: Option<str> = .None,
     pub subcmd: str = "",
     pub sub_args: Vec<str> = [],
     pub unknown_flag: Option<str> = .None,
@@ -287,6 +288,11 @@ priv fn parse_args(args: Vec<str>) -> CliOpts {
             i = i + 2
             continue
         }
+        if a == "--xade-memory" && i + 1 < args.len() {
+            o.xade_memory = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
 
         if a.starts_with("-") {
             o.unknown_flag = .Some(a.clone())
@@ -463,7 +469,7 @@ priv fn call_daemon_tool(
 
 priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     if opts.sub_args.is_empty() {
-        std.sys.Stdio.eprintln("usage: psycursis do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|run|eval|goal|conformance|stop>")
+        std.sys.Stdio.eprintln("usage: psycursis do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|run|eval|goal|conformance|team|xade-check|stop>")
         return 2
     }
     let action = psy_domain.ascii_lower(opts.sub_args[0].trim())
@@ -476,6 +482,13 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     let tok = match opts.auth_token { .Some(t) => t.clone(), .None => "" }
     let cdp_opt = opts.cdp_url.clone()
     let verify_visual = false
+    let acp_provider = ""
+    let acp_provider_bin: Option<str> = .None
+    let acp_cwd = "."
+    let acp_auto_approve = false
+    let acp_prompt = ""
+    let xade_root = "."
+    let xade_bin: Option<str> = .None
     let pos: Vec<str> = []
     let i: u64 = 1
     while i < opts.sub_args.len() {
@@ -483,6 +496,27 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         let nv = if i + 1 < opts.sub_args.len() { opts.sub_args[i + 1] } else { "" }
         if a == "--backend" && i + 1 < opts.sub_args.len() {
             be = nv.clone()
+            i = i + 2
+        } else if a == "--provider" && i + 1 < opts.sub_args.len() {
+            acp_provider = nv.clone()
+            i = i + 2
+        } else if a == "--provider-bin" && i + 1 < opts.sub_args.len() {
+            acp_provider_bin = .Some(nv.clone())
+            i = i + 2
+        } else if a == "--cwd" && i + 1 < opts.sub_args.len() {
+            acp_cwd = nv.clone()
+            i = i + 2
+        } else if a == "--auto-approve" {
+            acp_auto_approve = true
+            i = i + 1
+        } else if a == "--prompt" && i + 1 < opts.sub_args.len() {
+            acp_prompt = nv.clone()
+            i = i + 2
+        } else if a == "--root" && i + 1 < opts.sub_args.len() {
+            xade_root = nv.clone()
+            i = i + 2
+        } else if a == "--xade-bin" && i + 1 < opts.sub_args.len() {
+            xade_bin = .Some(nv.clone())
             i = i + 2
         } else if a == "--host" && i + 1 < opts.sub_args.len() {
             host = nv.clone()
@@ -503,6 +537,71 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             pos.push(a.clone())
             i = i + 1
         }
+    }
+
+    if action == "team" {
+        let prov = if acp_provider.trim().is_empty() { "opencode" } else { acp_provider.trim() }
+        let prompt_text = if !acp_prompt.trim().is_empty() { acp_prompt } else { std.text.join(pos, " ") }
+        if prompt_text.trim().is_empty() {
+            std.sys.Stdio.eprintln("usage: psycursis do team --provider <agy|opencode|grok|copilot> [--provider-bin PATH] [--cwd DIR] [--auto-approve] --prompt TEXT")
+            return 2
+        }
+        let spec = psy_net.resolve_acp_provider_spec(prov, acp_provider_bin) catch {
+            e => {
+                std.sys.Stdio.eprintln("psycursis do team: ${e.message}")
+                return 2
+            },
+        }
+        let self_exe = std.sys.Process.self_path() catch {
+            err => {
+                std.sys.Stdio.eprintln("psycursis do team: self_path warning: ${err.kind.message()}")
+                "psycursis"
+            },
+        }
+        let servers: [psy_net.AcpMcpServerSpec; 1] = [
+            psy_net.AcpMcpServerSpec {
+                name: "psycursis",
+                command: self_exe,
+                args: ["--backend", be, "--engine", opts.engine.clone()],
+                env: [],
+            },
+        ]
+        let acp_sess = psy_net.AcpSession.spawn(spec, acp_cwd) catch {
+            e => {
+                std.sys.Stdio.eprintln("psycursis do team: ${e.message}")
+                return 2
+            },
+        }
+        let hs_res = try acp_sess.handshake(acp_cwd, servers, 15000u64)
+        if hs_res is .Err(e) {
+            acp_sess.close()
+            std.sys.Stdio.eprintln("psycursis do team: handshake failed: ${e.message}")
+            return 1
+        }
+        let pol = psy_domain.SecurityPolicy { block_destructive: true, redact_secrets: true }
+        let turn_res = try acp_sess.prompt(prompt_text, pol, acp_auto_approve, 60000u64)
+        acp_sess.close()
+        match turn_res {
+            .Ok(tr) => {
+                stdout_println(std.json.encode(tr))
+                return if tr.ok { 0 } else { 1 }
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("psycursis do team: prompt failed: ${e.message}")
+                return 1
+            },
+        }
+    }
+
+    if action == "xade-check" {
+        let out_res = psy_net.run_xade_mcp_check(xade_root, pos.view_of(), xade_bin, 30000u64) catch {
+            e => {
+                std.sys.Stdio.eprintln("psycursis do xade-check: ${e.message}")
+                return 2
+            },
+        }
+        stdout_println(out_res)
+        return 0
     }
 
     if action == "serve" {
@@ -1050,6 +1149,17 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
                 .Ok(_) => {},
                 .Err(err) => std.sys.Stdio.eprintln("psycursis: warning: auto-connect bloodwright failed: ${err.message}"),
             }
+        }
+    }
+
+    let xade_mem_opt: Option<str> = match opts.xade_memory {
+        .Some(p) => .Some(p),
+        .None => std.sys.Env.var_non_empty("PSYCURSIS_XADE_MEMORY"),
+    }
+    if xade_mem_opt is .Some(mp) {
+        match try psy_storage.import_markdown_memory(mut coord.memory, mp) {
+            .Ok(n) => std.sys.Stdio.eprintln("psycursis: imported $n markdown memory note(s) from $mp"),
+            .Err(e) => std.sys.Stdio.eprintln("psycursis: warning: markdown memory import failed ($mp): ${e.message}"),
         }
     }
 

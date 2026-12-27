@@ -1,0 +1,523 @@
+namespace psy_net
+
+/// Name/value environment entry for ACP `session/new.mcpServers`.
+@derive(Eq, Show, std.Json)
+pub struct AcpEnvVar {
+    pub name: str,
+    pub value: str,
+}
+
+/// Stdio MCP server entry passed to ACP providers during `session/new`.
+@derive(Eq, Show, std.Json)
+pub struct AcpMcpServerSpec {
+    pub name: str,
+    pub command: str,
+    pub args: Vec<str>,
+    pub env: Vec<AcpEnvVar>,
+}
+
+/// Launch specification for an ACP-capable agent CLI subprocess.
+@derive(Eq, Show, std.Json)
+pub struct AcpProviderSpec {
+    pub name: str,
+    pub command: str,
+    pub args: Vec<str>,
+}
+
+/// Policy decision returned for a provider-initiated `session/request_permission`.
+@derive(Eq, Show, std.Json)
+pub struct AcpPermissionDecision {
+    pub allow: bool,
+    pub reason: str,
+}
+
+/// Result of one ACP `session/prompt` turn.
+@derive(Eq, Show, std.Json)
+pub struct AcpTurnResult {
+    pub session_id: str,
+    pub ok: bool,
+    pub text: str,
+    pub updates: Vec<str>,
+    pub permissions_allowed: u64,
+    pub permissions_denied: u64,
+    pub error: str,
+}
+
+pub const ACP_MAX_LINE_BYTES: u64 = 2_097_152u64
+
+/// Map a known ACP provider name (`agy`, `opencode`, `grok`, `copilot`) to its CLI launch spec.
+pub fn resolve_acp_provider_spec(
+    provider: str,
+    explicit_bin: Option<str>,
+) -> AcpProviderSpec fails { psy_types.PsyError } {
+    let key = psy_domain.ascii_lower(provider.trim())
+    let custom_bin = match explicit_bin {
+        .Some(b) if !b.trim().is_empty() => b.trim(),
+        _ => "",
+    }
+    if key == "agy" || key == "antigravity" {
+        let cmd = if custom_bin.is_empty() { "agy" } else { custom_bin }
+        return AcpProviderSpec { name: "agy", command: cmd, args: ["acp"] }
+    }
+    if key == "opencode" {
+        let cmd = if custom_bin.is_empty() { "opencode" } else { custom_bin }
+        return AcpProviderSpec { name: "opencode", command: cmd, args: ["acp"] }
+    }
+    if key == "grok" {
+        let cmd = if custom_bin.is_empty() { "grok" } else { custom_bin }
+        return AcpProviderSpec { name: "grok", command: cmd, args: ["agent", "--no-leader", "stdio"] }
+    }
+    if key == "copilot" {
+        let cmd = if custom_bin.is_empty() { "copilot" } else { custom_bin }
+        return AcpProviderSpec { name: "copilot", command: cmd, args: ["--acp"] }
+    }
+    if !custom_bin.is_empty() {
+        return AcpProviderSpec { name: key, command: custom_bin, args: ["acp"] }
+    }
+    fail psy_types.PsyError.invalid("unknown ACP provider '$provider' (expected agy, opencode, grok, or copilot)")
+}
+
+/// Encode ACP `mcpServers` array matching the open ACP JSON-RPC stdio shape.
+pub fn encode_acp_mcp_servers(servers: [AcpMcpServerSpec]) -> str {
+    let parts: Vec<str> = []
+    for i in 0..servers.len() {
+        let s = servers[i]
+        let arg_parts: Vec<str> = []
+        for ai in 0..s.args.len() {
+            arg_parts.push(std.json.encode(s.args[ai]))
+        }
+        let env_parts: Vec<str> = []
+        for ei in 0..s.env.len() {
+            let ev = s.env[ei]
+            env_parts.push("{\"name\":${std.json.encode(ev.name)},\"value\":${std.json.encode(ev.value)}}")
+        }
+        parts.push("{\"name\":${std.json.encode(s.name)},\"command\":${std.json.encode(s.command)},\"args\":[${std.text.join(arg_parts, ",")}],\"env\":[${std.text.join(env_parts, ",")}]}")
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+pub fn build_acp_initialize_rpc(id: u64) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{},\"clientInfo\":{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\"}}}"
+}
+
+pub fn build_acp_session_new_rpc(
+    id: u64,
+    cwd: str,
+    servers: [AcpMcpServerSpec],
+) -> str {
+    let mcp_json = encode_acp_mcp_servers(servers)
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/new\",\"params\":{\"cwd\":${std.json.encode(cwd)},\"mcpServers\":$mcp_json}}"
+}
+
+pub fn build_acp_session_prompt_rpc(
+    id: u64,
+    session_id: str,
+    prompt: str,
+) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/prompt\",\"params\":{\"sessionId\":${std.json.encode(session_id)},\"prompt\":[{\"type\":\"text\",\"text\":${std.json.encode(prompt)}}]}}"
+}
+
+pub fn build_acp_session_cancel_rpc(id: u64, session_id: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/cancel\",\"params\":{\"sessionId\":${std.json.encode(session_id)}}}"
+}
+
+pub fn build_acp_permission_response(req_id_raw: str, allow: bool) -> str {
+    let id_tok = if req_id_raw.trim().is_empty() { "null" } else { req_id_raw.trim() }
+    if allow {
+        "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow_once\"}}}"
+    } else {
+        "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}"
+    }
+}
+
+priv fn acp_cursor_str(c: std.json.Cursor, key: str) -> str {
+    match try c.str_or(key, "") {
+        .Ok(v) => v,
+        .Err(_) => "",
+    }
+}
+
+/// Evaluate a provider's `session/request_permission` payload against `SecurityPolicy`.
+/// Destructive actions are always denied when `policy.block_destructive` is enabled, even under `auto_approve`.
+pub fn evaluate_acp_permission(
+    params_json: str,
+    policy: psy_domain.SecurityPolicy,
+    auto_approve: bool,
+) -> AcpPermissionDecision {
+    let summary = params_json.trim()
+    let check_text = summary.clone()
+    let bytes = std.bytes.of_str(summary)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    if (try cur.opt_field("toolCall")) is .Ok(.Some(tc)) {
+        let title = acp_cursor_str(tc, "title")
+        let kind = acp_cursor_str(tc, "kind")
+        if !title.is_empty() || !kind.is_empty() {
+            check_text = "$kind $title $summary"
+        }
+    }
+    let lowered = psy_domain.ascii_lower(check_text)
+    if policy.block_destructive {
+        let is_shell_destroy = lowered.contains("rm -rf") || lowered.contains("rm -fr") || lowered.contains("mkfs") || lowered.contains("git push --force") || lowered.contains("drop table") || lowered.contains("format c:")
+        if is_shell_destroy {
+            return AcpPermissionDecision { allow: false, reason: "blocked destructive command by SecurityPolicy" }
+        }
+        if (try psy_domain.enforce_destructive_policy(check_text, policy, false)) is .Err(_) {
+            return AcpPermissionDecision { allow: false, reason: "blocked destructive action by SecurityPolicy" }
+        }
+    }
+    if auto_approve {
+        return AcpPermissionDecision { allow: true, reason: "auto_approve enabled and policy passed" }
+    }
+    AcpPermissionDecision { allow: false, reason: "auto_approve disabled" }
+}
+
+/// Linear handle to a live ACP agent CLI process over NDJSON stdio pipes.
+pub linear struct AcpSession {
+    child: std.sys.IoChild,
+    pub provider: str,
+    pub session_id: str,
+    pub next_id: u64,
+    pub closed: bool,
+    priv rx_buf: str,
+}
+
+/// Spawn an ACP provider subprocess with piped stdin and captured stdout.
+pub fn AcpSession.spawn(
+    spec: AcpProviderSpec,
+    cwd: str,
+) -> AcpSession needs { std.sys.Process } fails { psy_types.PsyError } {
+    let cmd = std.sys.command(spec.command)
+    for i in 0..spec.args.len() {
+        std.sys.arg(mut cmd, spec.args[i])
+    }
+    if !cwd.trim().is_empty() {
+        std.sys.in_dir(mut cmd, cwd.trim())
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch {
+        err => fail psy_types.PsyError.io("failed to spawn ACP provider '${spec.name}': ${err.kind.message()}")
+    }
+    AcpSession {
+        child,
+        provider: spec.name.clone(),
+        session_id: "",
+        next_id: 1u64,
+        closed: false,
+        rx_buf: "",
+    }
+}
+
+priv fn acp_write_line(
+    mut s: AcpSession,
+    json_line: str,
+) needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let wire = std.bytes.Bytes.with_capacity(json_line.len() + 1)
+    wire.push_str(json_line)
+    wire.push_byte(10u8)
+    s.child.write_all(wire.view_of()) catch {
+        err => {
+            s.closed = true
+            fail psy_types.PsyError.io("ACP stdin write failed: ${err.kind.message()}")
+        },
+    }
+}
+
+priv fn acp_read_line(
+    mut s: AcpSession,
+    timeout_ms: u64,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+    let scratch = std.bytes.Bytes.with_capacity(4096)
+    while true {
+        if (try s.rx_buf.find("\n")) is .Ok(nl_idx) {
+            let line = s.rx_buf[0..nl_idx].clone()
+            s.rx_buf = s.rx_buf[(nl_idx + 1)..s.rx_buf.len()].clone()
+            return line
+        }
+        if s.rx_buf.len() > ACP_MAX_LINE_BYTES {
+            s.closed = true
+            fail psy_types.PsyError.malformed("ACP line exceeded 2 MiB limit")
+        }
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns {
+            fail psy_types.PsyError.net("timed out waiting for ACP response")
+        }
+        scratch.clear()
+        let n = s.child.read_stdout_within(mut scratch, deadline_ns - now) catch {
+            err => {
+                s.closed = true
+                fail psy_types.PsyError.io("ACP stdout read failed: ${err.kind.message()}")
+            },
+        }
+        if n == 0u64 {
+            s.closed = true
+            fail psy_types.PsyError.net("ACP provider closed stdout unexpectedly")
+        }
+        s.rx_buf.push(bytes_to_str_lossy(scratch.view_of()))
+    }
+    ""
+}
+
+priv fn acp_wait_response(
+    mut s: AcpSession,
+    target_id: u64,
+    timeout_ms: u64,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let deadline_ns = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns {
+            fail psy_types.PsyError.net("timed out waiting for ACP response id=$target_id")
+        }
+        let rem_ms = (deadline_ns - now) / 1_000_000u64
+        let line = acp_read_line(mut s, if rem_ms == 0u64 { 1u64 } else { rem_ms })?
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let bytes = std.bytes.of_str(t)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let got_id = match try cur.u64_or("id", 0u64) {
+            .Ok(v) => v,
+            .Err(_) => 0u64,
+        }
+        if got_id == target_id {
+            return t
+        }
+    }
+    ""
+}
+
+/// Perform `initialize` -> `session/new` handshake with optional injected `mcpServers`.
+pub fn AcpSession.handshake(
+    mut s: AcpSession,
+    cwd: str,
+    servers: [AcpMcpServerSpec],
+    timeout_ms: u64,
+) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
+    let wait_ms = if timeout_ms == 0u64 { 15000u64 } else { timeout_ms }
+    let init_id = s.next_id
+    s.next_id = s.next_id + 1u64
+    acp_write_line(mut s, build_acp_initialize_rpc(init_id))?
+    let _ = acp_wait_response(mut s, init_id, wait_ms)?
+
+    let sess_id_req = s.next_id
+    s.next_id = s.next_id + 1u64
+    acp_write_line(mut s, build_acp_session_new_rpc(sess_id_req, cwd, servers))?
+    let resp = acp_wait_response(mut s, sess_id_req, wait_ms)?
+    let rb = std.bytes.of_str(resp)
+    let rc = std.json.Cursor.new(rb.view_of())
+    if (try rc.opt_field("error")) is .Ok(.Some(ec)) {
+        let msg = acp_cursor_str(ec, "message")
+        fail psy_types.PsyError.net("ACP session/new error: $msg")
+    }
+    let sid = ""
+    if (try rc.opt_field("result")) is .Ok(.Some(res)) {
+        sid = acp_cursor_str(res, "sessionId")
+    }
+    if sid.is_empty() {
+        fail psy_types.PsyError.malformed("ACP session/new response missing result.sessionId")
+    }
+    s.session_id = sid.clone()
+    sid
+}
+
+priv fn acp_extract_update_text(cur: std.json.Cursor) -> str {
+    if (try cur.opt_field("params")) is .Ok(.Some(pc)) {
+        if (try pc.opt_field("update")) is .Ok(.Some(uc)) {
+            if (try uc.opt_field("content")) is .Ok(.Some(cc)) {
+                let txt = acp_cursor_str(cc, "text")
+                if !txt.is_empty() { return txt }
+            }
+            let delta = acp_cursor_str(uc, "text")
+            if !delta.is_empty() { return delta }
+            let kind = acp_cursor_str(uc, "sessionUpdate")
+            if !kind.is_empty() { return kind }
+        }
+    }
+    ""
+}
+
+/// Run one ACP `session/prompt` turn, streaming `session/update` notifications and
+/// enforcing `SecurityPolicy` on any `session/request_permission` requests.
+pub fn AcpSession.prompt(
+    mut s: AcpSession,
+    text: str,
+    policy: psy_domain.SecurityPolicy,
+    auto_approve: bool,
+    timeout_ms: u64,
+) -> AcpTurnResult needs { std.sys.Clock } fails { psy_types.PsyError } {
+    if s.session_id.is_empty() {
+        fail psy_types.PsyError.invalid("ACP session not initialized (call handshake first)")
+    }
+    let wait_ms = if timeout_ms == 0u64 { 60000u64 } else { timeout_ms }
+    let deadline_ns = std.sys.Clock.now() + wait_ms * 1_000_000u64
+    let req_id = s.next_id
+    s.next_id = s.next_id + 1u64
+    acp_write_line(mut s, build_acp_session_prompt_rpc(req_id, s.session_id, text))?
+
+    let acc = ""
+    let updates: Vec<str> = []
+    let allowed: u64 = 0u64
+    let denied: u64 = 0u64
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= deadline_ns {
+            fail psy_types.PsyError.net("timed out waiting for ACP session/prompt completion")
+        }
+        let rem_ms = (deadline_ns - now) / 1_000_000u64
+        let line = acp_read_line(mut s, if rem_ms == 0u64 { 1u64 } else { rem_ms })?
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let bytes = std.bytes.of_str(t)
+        let cur = std.json.Cursor.new(bytes.view_of())
+        let method = acp_cursor_str(cur, "method")
+        if method == "session/update" {
+            let chunk = acp_extract_update_text(cur)
+            if !chunk.is_empty() {
+                updates.push(chunk.clone())
+                acc.push(chunk)
+            }
+            continue
+        }
+        if method == "session/request_permission" {
+            let req_id_tok = match try cur.opt_field("id") {
+                .Ok(.Some(idc)) => match try idc.raw() {
+                    .Ok(rb) => bytes_to_str_lossy(rb),
+                    .Err(_) => "null",
+                },
+                _ => "null",
+            }
+            let params_raw = match try cur.opt_field("params") {
+                .Ok(.Some(pc)) => match try pc.raw() {
+                    .Ok(rb) => bytes_to_str_lossy(rb),
+                    .Err(_) => "{}",
+                },
+                _ => "{}",
+            }
+            let dec = evaluate_acp_permission(params_raw, policy, auto_approve)
+            if dec.allow { allowed = allowed + 1u64 } else { denied = denied + 1u64 }
+            acp_write_line(mut s, build_acp_permission_response(req_id_tok, dec.allow))?
+            continue
+        }
+        let got_id = match try cur.u64_or("id", 0u64) {
+            .Ok(v) => v,
+            .Err(_) => 0u64,
+        }
+        if got_id == req_id {
+            if (try cur.opt_field("error")) is .Ok(.Some(ec)) {
+                let msg = acp_cursor_str(ec, "message")
+                return AcpTurnResult {
+                    session_id: s.session_id.clone(),
+                    ok: false,
+                    text: acc,
+                    updates,
+                    permissions_allowed: allowed,
+                    permissions_denied: denied,
+                    error: msg,
+                }
+            }
+            if acc.is_empty() {
+                if (try cur.opt_field("result")) is .Ok(.Some(res)) {
+                    let rt = acp_cursor_str(res, "text")
+                    if !rt.is_empty() { acc = rt }
+                }
+            }
+            return AcpTurnResult {
+                session_id: s.session_id.clone(),
+                ok: true,
+                text: acc,
+                updates,
+                permissions_allowed: allowed,
+                permissions_denied: denied,
+                error: "",
+            }
+        }
+    }
+    AcpTurnResult {
+        session_id: s.session_id.clone(),
+        ok: false,
+        text: acc,
+        updates,
+        permissions_allowed: allowed,
+        permissions_denied: denied,
+        error: "unexpected loop exit",
+    }
+}
+
+pub fn AcpSession.cancel(mut s: AcpSession) needs { std.sys.Clock } {
+    if !s.closed && !s.session_id.is_empty() {
+        let cid = s.next_id
+        s.next_id = s.next_id + 1u64
+        let _ = try acp_write_line(mut s, build_acp_session_cancel_rpc(cid, s.session_id))
+    }
+}
+
+pub fn AcpSession.close(move s: AcpSession) needs { std.sys.Process } {
+    let AcpSession { child, .. } = move s
+    child.close_stdin()
+    let _ = try child.wait_within(500_000_000u64)
+    child.abort()
+}
+
+/// Optional read-only verifier invoking `xade --mcp-tools <root>` (`xade_check`).
+pub fn run_xade_mcp_check(
+    root: str,
+    paths: [str],
+    bin_path: Option<str>,
+    timeout_ms: u64,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { psy_types.PsyError } {
+    let resolved = match bin_path {
+        .Some(p) if !p.trim().is_empty() => p.trim(),
+        _ => match discover_xade() {
+            .Some(p) => p,
+            .None => fail psy_types.PsyError.not_found("xade binary not found (set XADE_PATH or install xade on PATH)"),
+        },
+    }
+    let clean_root = if root.trim().is_empty() { "." } else { root.trim() }
+    let cmd = std.sys.command(resolved)
+    std.sys.arg(mut cmd, "--mcp-tools")
+    std.sys.arg(mut cmd, clean_root)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch {
+        err => fail psy_types.PsyError.io("failed to spawn xade --mcp-tools: ${err.kind.message()}")
+    }
+    let sess = AcpSession {
+        child,
+        provider: "xade-mcp-tools",
+        session_id: "",
+        next_id: 1u64,
+        closed: false,
+        rx_buf: "",
+    }
+    let wait_ms = if timeout_ms == 0u64 { 30000u64 } else { timeout_ms }
+    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\"}}}"
+    let res = try {
+        acp_write_line(mut sess, init_req)?
+        let _ = acp_wait_response(mut sess, 1u64, wait_ms)?
+        let path_parts: Vec<str> = []
+        for i in 0..paths.len() {
+            path_parts.push(std.json.encode(paths[i]))
+        }
+        let call_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"xade_check\",\"arguments\":{\"paths\":[${std.text.join(path_parts, ",")}]}}}"
+        acp_write_line(mut sess, call_req)?
+        acp_wait_response(mut sess, 2u64, wait_ms)?
+    }
+    sess.close()
+    match res {
+        .Ok(line) => line,
+        .Err(e) => fail e,
+    }
+}
