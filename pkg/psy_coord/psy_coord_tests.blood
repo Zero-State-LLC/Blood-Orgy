@@ -398,17 +398,22 @@ test "cursor_batch desktop_sort scan/plan/apply/undo/clear and desktop_windows b
             assert clear_j.contains("\"ok\":true") && clear_j.contains("\"mode\":\"clear\"")
 
             let win_j = tool_cursor_batch(mut c, r#"{"actions":[{"action":"desktop_windows","lanes":[{"window":"Calc","steps":[{"read":"Display","as":"total"}]},{"window":"Sheet","steps":[{"write":"{{total}}","into":"A1"}]}]}]}"#)
-            assert win_j.contains("background_unavailable")
-            assert win_j.contains("Windows UI Automation is unavailable on this host")
             assert win_j.contains("\"backend\":\"windows_desktop_uia\"")
+            if !std.os.windows() {
+                assert win_j.contains("background_unavailable")
+                assert win_j.contains("Windows UI Automation is unavailable on this host")
+            }
 
             let modes: Vec<str> = ["watch", "read", "wall", "arrange", "restore"]
             for mi in 0..modes.len() {
                 let md = modes[mi]
                 let mj = tool_cursor_batch(mut c, "{\"actions\":[{\"action\":\"desktop_windows\",\"mode\":\"$md\",\"windows\":[\"Calc\"],\"controls\":[\"Display\"],\"tiles\":[{\"window\":\"Calc\",\"x\":0,\"y\":0,\"width\":640,\"height\":480}]}]}")
-                assert mj.contains("background_unavailable")
                 assert mj.contains("\"mode\":\"$md\"")
-                assert mj.contains("\"ok\":false")
+                assert mj.contains("\"backend\":\"windows_desktop_uia\"")
+                if !std.os.windows() {
+                    assert mj.contains("background_unavailable")
+                    assert mj.contains("\"ok\":false")
+                }
             }
 
             let guard_j = tool_cursor_batch(mut c, r#"{"actions":[{"action":"desktop_windows","mode":"run","lanes":[{"window":"Admin","steps":[{"press":"Delete Account"}]}]}]}"#)
