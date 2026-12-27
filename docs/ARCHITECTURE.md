@@ -1,4 +1,4 @@
-# Architecture — Psycursis Blood Edition (v9.3.0)
+# Architecture — Psycursis Blood Edition (v9.3.1)
 
 Psycursis-blood is a complete rewrite of Psycursis v8.6.0 (previously ~34.3K LOC Python + ~4.6K LOC Rust) into a single **9-member capability-isolated Blood workspace** compiling to one **`3.81 MiB` (`3,998,832 B`)** native executable (`-O3`, `< 5 MiB` budget) with zero external runtime dependencies. See [`docs/ATLAS.md`](./ATLAS.md) for the capability DAG and cross-repo parity matrix.
 
