@@ -41,8 +41,8 @@ Core surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-Stat
 
 - `cursor_batch` supports a pipelined single-roundtrip fast path for move-only batches (`move_batch_xy`) plus `desktop_sort` (`scan`/`plan`/`apply`/`undo`/`clear` on local folders via `std.sys.Fs` with crash-safe journals) and `desktop_windows` (16-window lane DAG validator/planner returning honest `background_unavailable` for Windows UI Automation on Linux).
 - HTTP `POST /control/view` synchronizes `ViewLayerConfig` (`aperture` `0..3`, `finish`, `polarity`), and `GET /stream/<cursor_id>?after=<seq>` serves pushed `Page.startScreencast` JPEGs with `X-Frame: <seq>` (returning `503` on closed tabs).
-- **Persistent CLI daemon (`psycursis do`):** `serve`, `status`, `snap`, `click`, `fill`, `annotate`, `extract`, `diff`, `webmcp`, `act`, `stop`.
-- **Harness config generator (`--print-config`):** Generates ready-to-paste MCP client configs for 9 harnesses (`claude`, `codex`, `cursor`, `hermes`, etc.).
+- **Persistent CLI daemon (`blood-orgy do`):** `serve`, `status`, `snap`, `click`, `fill`, `annotate`, `extract`, `diff`, `webmcp`, `act`, `stop`, `auth-mint`, `team`, `blood-check`, `xade-check`, `scan-secrets`, `sandbox-exec`, `reel`, `tui`, `run`, `eval`, `goal`, `conformance`.
+- **Harness config generator (`--print-config`):** Generates ready-to-paste MCP client configs for 9 harnesses (`claude`, `codex`, `cursor`, `hermes`, `acp`, `xade`, `xade-team`, `blood-mcp`, etc.).
 - **Built-in overlay vs. WebGL2 decks:** Live CDP tabs receive the lightweight `#__psycursis_overlay` DOM layer; the full WebGL2 optical effects live in the 7 showcase deck assets served via `--serve-decks`.
 
 ## 5 Workflow Prompts
@@ -67,7 +67,14 @@ All four `v9.2.0` math kernels are wired opt-in through existing tool parameters
 - **`swarm_physics_plan(mode="nematic", target_spread=..., gamma_n=..., steps=...)` & `swarm_step(coherence_dispersion=true)`:** Runs convex nematic dispersion to break collinear collapse (`PR < 1.25`), returning `dispersion_applied` and `energy`.
 - **`swarm_matrix`:** Emits additive `topology_embeddings` (`coords` computed via regularized `diag=0` `nystrom_diag0_embed`).
 - **`cursor_trajectory_plan(style="beltrami")`:** Perturbs interior minimum-jerk waypoints with divergence-free 3D ABC flow (`beltrami_abc_3d`) while preserving exact endpoints.
-- **Diagnostics & HTTP Parity:** `--doctor` emits `ecosystem` and `tls_crypto_readiness` (tracking upstream `std.sys.Net` TLS & audited `std.crypto` issue [#8](https://github.com/Zero-State-LLC/Blood-Orgy/issues/8)); `GET /stream/<cursor_id>?after=N&unchanged=204` returns `204 No Content` with `X-Psycursis-Viewport` and `X-Psycursis-Frame-Seq`.
+- **Diagnostics & HTTP Parity:** `--doctor` emits `ecosystem` (`wave0`, `optional_adapters`, `phase2`, `phase3`, `phase4`) and `tls_crypto_readiness` (tracking upstream `std.sys.Net` TLS & audited `std.crypto` issue [#8](https://github.com/Zero-State-LLC/Blood-Orgy/issues/8)); `GET /stream/<cursor_id>?after=N&unchanged=204` returns `204 No Content` with `X-Psycursis-Viewport` and `X-Psycursis-Frame-Seq`.
+
+## v10.0.0 Additive Tool Actions (Same 75 Tools)
+
+- **`memory_manage`:** `search` (hybrid `bm25` + SIMD `hnsw` fused via RRF) and `branch_create`/`branch_list`/`branch_sync`/`branch_diff`/`branch_merge` via optional `0xkernveil/BloodDB`.
+- **`fleet_manage`:** Durable actor lifecycle `actor_checkpoint`, `actor_approve` (distinct reviewer + receipt), `actor_resume`, `actor_list` persisted atomically in `actors.json`.
+- **`mesh_dispatch`:** Pure `raft_elect` (`AnonJon/blood-raft`) and `yamux_loopback` (`AnonJon/blood-yamux`).
+- **`trace_control`:** `scan_secrets` (built-in pure scanner + optional `bloodleaks`) and `export_reel_html` (pure Swiss-Optical storyboard HTML with CSP + escaping; blocked while `pawl_caged`).
 
 ## `v9.2.2` CDP & Docs Fixes
 
