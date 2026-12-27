@@ -5,7 +5,7 @@ Authoritative engineering standards for `Blood-Orgy`. Read `GLOSSARY.md` for dom
 ## Core Design Discipline
 
 - **Deep modules at clean seams:** Keep a small **interface** hiding substantial **implementation**. Introduce a **seam** only when at least two **adapters** exist (production + deterministic in-memory test adapter).
-- **Ecosystem & license boundary:** Core runtime uses Blood `std`, `cli`, and `bind` plus explicitly pinned `MIT`/`Apache-2.0` packages (`--rev`, `--hash`, `--caps`); never vendor `NONE`, `NOASSERTION`, GPL, or `MITNC-1.0` code.
+- **Ecosystem & license boundary:** Core runtime uses Blood `std`, `cli`, and `bind` plus explicitly pinned `MIT`/`Apache-2.0` packages (`rev` + `caps` in `package.blood`, `blake3` hashes pinned in `package.lock`); never vendor `NONE`, `NOASSERTION`, GPL, or `MITNC-1.0` code.
 - **Compile-time capability isolation:** Keep `caps: []` on `pkg/psy_types`, `pkg/psy_vision`, and `pkg/psy_domain`. Put filesystem, network, clock, random, and process effects strictly inside `pkg/psy_storage`, `pkg/psy_net`, `pkg/psy_backends`, `pkg/psy_coord`, and `pkg/psy_mcp`.
 - **Linear resource hygiene:** Consume or close every `linear struct` (`WsClient`, `CdpSession`, `Coordinator`, `ParcelSeal`, `MitosisShard`) explicitly on exit, error, and overwrite paths.
 - **MCP surface & protected files:** Preserve `pkg/psy_mcp/catalog.blood` (`core: 15`, `browser: 35`, `qa: 47`, `full: 75+`, 14 resources, 5 prompts), `pkg/psy_domain/parcel_sightlines.blood`, `pawl.toml`, `.github/workflows/ci.yml`, and `scripts/gates/*.sh` (edits require an owner-approved `pawl-approved` PR). Add new behavior via additive `action=`/`mode=` dispatch and HTTP routes.

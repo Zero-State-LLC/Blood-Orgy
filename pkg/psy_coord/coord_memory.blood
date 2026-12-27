@@ -111,7 +111,7 @@ pub fn handle_memory_branch(
             let key = "${sanitize_bdb_key_part(e.domain)}/${sanitize_bdb_key_part(e.key)}"
             let doc = std.json.encode(e)
             let out = psy_net.blooddb_put(bin, db_path, key, doc, br_opt)?
-            if out.exit_code != 0 {
+            if out.exit_code != 0 || out.timed_out {
                 return "{\"ok\":false,\"action\":\"branch_sync\",\"error\":\"blooddb_put_failed\",\"key\":\"${psy_domain.escape_json_str(key)}\",\"stderr\":\"${psy_domain.escape_json_str(out.stderr.trim())}\"}"
             }
             synced = synced + 1u64

@@ -43,10 +43,10 @@ pub fn discover_blooddb() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
             return .Some(local_cand)
         }
     }
-    if find_in_path("blooddb") is .Some(found) {
+    if find_in_path_filtered("blooddb", true) is .Some(found) {
         return .Some(found)
     }
-    find_in_path("blooddb.exe")
+    find_in_path_filtered("blooddb.exe", true)
 }
 
 /// Result of invoking a `blooddb` CLI subprocess via explicit arg array.
@@ -124,8 +124,14 @@ pub fn blooddb_put(
     doc_json: str,
     branch_opt: Option<str>,
 ) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
-    if key.is_empty() || key.len() > 256u64 || key.byte(0) == 45u8 {
+    if key.is_empty() || key.len() > 256u64 || key.byte(0) == 45u8 || key.contains("..") {
         fail psy_types.PsyError.invalid("invalid BloodDB key '$key'")
+    }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if b < 33u8 || b == 127u8 || b == 92u8 {
+            fail psy_types.PsyError.invalid("invalid BloodDB key '$key'")
+        }
     }
     let argv: Vec<str> = ["put", db_path.clone(), key.clone(), doc_json.clone()]
     if branch_opt is .Some(br) {

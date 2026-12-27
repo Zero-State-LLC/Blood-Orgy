@@ -4,7 +4,7 @@ Rules and commands for AI agents working in `Blood-Orgy`. `VERSION` is the singl
 
 ## Hard Invariants
 
-1. **Ecosystem & license boundary:** Core runtime uses Blood `std` + `cli` + `bind` plus explicitly pinned `MIT` / `Apache-2.0` packages (`--rev`, `--hash`, `--caps`); never vendor `NONE`, `NOASSERTION`, GPL, or `MITNC-1.0` code. Keep core `-O3` binary `< 8 MiB`.
+1. **Ecosystem & license boundary:** Core runtime uses Blood `std` + `cli` + `bind` plus explicitly pinned `MIT` / `Apache-2.0` packages (`rev` + `caps` in `package.blood`, `blake3` hashes in `package.lock`); never vendor `NONE`, `NOASSERTION`, GPL, or `MITNC-1.0` code. Keep core `-O3` binary `< 8 MiB`.
 2. **Capability isolation:** Keep `caps: []` on `pkg/psy_types`, `pkg/psy_vision`, and `pkg/psy_domain`. Never add I/O or `std.os.Libc` to pure packages.
 3. **MCP surface parity:** Keep exact subset parity for `core: 15`, `browser: 35`, `qa: 47`, `full: 75+`, **14 resources**, and **5 prompts** matching `pkg/psy_mcp/catalog.blood`.
 4. **Zero unsafe DOM sinks, Swarmsight `/watch`, & Bearer-only auth:** Keep `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(`, and `new Function` at `0` in `assets/overlay/*.js`, `assets/decks/*`, `WEBMCP_BOOTSTRAP_JS`, and `render_watch_html()` (dual-polarity **Swarmsight**, zero `"Mission Control"` or `"Blood"` in rendered UI HTML/JS/CSS, zero external CDNs). Never accept auth tokens in URL query strings.

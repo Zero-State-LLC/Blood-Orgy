@@ -16,7 +16,7 @@ flowchart TB
   TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (10.0.0-alpha.2)"]
   VISION["pkg/psy_vision\ncaps: []\nPNG, diff, SSIM/dHash, Boids/Kerr/Beltrami,\ncoherence, reflex_vision"]
   DOMAIN["pkg/psy_domain\ncaps: []\npolicy, taint_firewall, shadow_cascade, reflex_core,\nstarlark_vm, wasm_vm, ag_ui_pawl, overlay_watch"]
-  STORAGE["pkg/psy_storage\ncaps: [Fs, Env, Random, Clock]\natomic I/O, ActionCache, AuthProfileStore, Trace"]
+  STORAGE["pkg/psy_storage\ncaps: [Fs, Env, Random, Clock, Scheduler]\natomic I/O, ActionCache, AuthProfileStore, Trace, hybrid_memory (hnsw)"]
   NET["pkg/psy_net\ncaps: [Net, Clock, Random, Fs, Env, Process, Scheduler]\nHTTP/1.1 Poll, WS, CDP, FleetMesh, visual_grounder"]
   BACKENDS["pkg/psy_backends\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nMock, MPX, MultiTouch, CUA, NOCA, WindowsUIA, universal_surface"]
   COORD["pkg/psy_coord\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nCoordinator, coord_cdp/swarm/platform/reflex"]

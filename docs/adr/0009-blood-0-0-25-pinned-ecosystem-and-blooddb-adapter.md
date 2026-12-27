@@ -17,6 +17,6 @@ We split Phase 2 dependencies strictly along Blood's compile-time capability bou
 
 ## Consequences
 
-- `package.lock` pins exact Git commits and SHA256 hashes for `inet`, `bm25`, and `hnsw`, and CI runs `blood pkg fetch` prior to `blood check` / `blood test --release` / `blood build`.
+- `package.lock` pins exact Git commits and BLAKE3 hashes for `inet`, `bm25`, `bitmap`, and `hnsw`, and CI runs `blood pkg fetch` prior to `blood check` / `blood test --release` / `blood build`.
 - `psy_storage` holds `.Scheduler` alongside `[.Fs, .Env, .Random, .Clock]` (still zero `.Net` / `.Process`).
 - `memory_manage` exposes additive `search` and `branch_*` actions without altering `pkg/psy_mcp/catalog.blood` or breaking the 75-tool core surface.

@@ -1,21 +1,5 @@
 namespace psy_net
 
-fn find_in_native_path(bin_name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let .Some(path_env) = std.sys.Env.var("PATH") else { return .None }
-    let parts = path_env.split(":")
-    for i in 0..parts.len() {
-        let dir = parts[i].trim()
-        if dir.is_empty() || dir.starts_with("/mnt/") {
-            continue
-        }
-        let cand = std.path.join(dir, bin_name)
-        if file_exists_quiet(cand) {
-            return .Some(cand)
-        }
-    }
-    .None
-}
-
 fn discover_tool_bin(env_var: str, bin_name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if !env_var.is_empty() {
         if std.sys.Env.var(env_var) is .Some(p) {
@@ -31,10 +15,10 @@ fn discover_tool_bin(env_var: str, bin_name: str) -> Option<str> needs { std.sys
             return .Some(local_cand)
         }
     }
-    if find_in_native_path(bin_name) is .Some(found) {
+    if find_in_path_filtered(bin_name, true) is .Some(found) {
         return .Some(found)
     }
-    find_in_native_path("${bin_name}.exe")
+    find_in_path_filtered("${bin_name}.exe", true)
 }
 
 fn json_opt_str(val: Option<str>) -> str {
