@@ -136,9 +136,6 @@ pub fn WaylandPortalPipeWireAdapter.discover(probe: WaylandProbeState) -> Result
     if !probe.eis_connected {
         return .Err(.EisDisconnected)
     }
-    if !probe.has_ext_image_copy_capture && !probe.has_libei && !probe.has_dmabuf && !probe.has_pipewire {
-        return .Err(.CompositorUnsupported)
-    }
     .Ok(WaylandDiscovery {
         capture_protocol: "xdg_portal_screencast_pipewire",
         buffer_kind: if probe.has_dmabuf { "dmabuf" } else { "wl_shm" },
@@ -497,17 +494,29 @@ pub fn run_surface_conformance_json(fixture_path: str) -> str needs { std.sys.Fs
     } else {
         std.sys.Fs.exists(fp) catch { std.sys.IoError { .. } => false }
     }
+    let parse_err = ""
     if fp_exists {
         let raw_opt: Option<str> = try std.sys.Fs.read_text(fp)
         if raw_opt is .Some(raw) {
-            let parsed_opt: Option<Vec<ReplayFixtureRecord>> = try parse_replay_jsonl(raw)
-            if parsed_opt is .Some(prs) {
-                if !prs.is_empty() {
-                    records = prs
-                    source = fp
-                }
+            match try parse_replay_jsonl(raw) {
+                .Ok(prs) => {
+                    if !prs.is_empty() {
+                        records = prs
+                        source = fp
+                    } else {
+                        parse_err = "fixture file produced 0 records"
+                    }
+                },
+                .Err(e) => {
+                    parse_err = "failed to parse fixture '$fp': ${e.message}"
+                },
             }
+        } else {
+            parse_err = "failed to read fixture '$fp'"
         }
+    }
+    if !parse_err.is_empty() {
+        return "{\"ok\":false,\"source\":\"${psy_domain.escape_json_str(fp)}\",\"error\":\"${psy_domain.escape_json_str(parse_err)}\",\"passed\":0,\"total\":0,\"results\":[]}"
     }
     let replay = DesktopReplayAdapter { records }
     let r = replay.run()

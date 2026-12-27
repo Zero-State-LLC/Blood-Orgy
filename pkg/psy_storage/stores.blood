@@ -876,7 +876,7 @@ pub fn save_daemon_state(
 ) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
     let path = daemon_state_path(dir, name)?
     ensure_dir(dir)?
-    atomic_write_json(path, state)?
+    atomic_write_json_0600(path, state)?
     path
 }
 

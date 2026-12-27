@@ -52,9 +52,120 @@ test "render_proof_reel_html emits flat safe UI with zero forbidden labels" {
     let html = render_proof_reel_html("Checkout audit", "[{\"step\":1,\"action\":\"click\"}]")
     assert html.contains("Checkout audit")
     assert html.contains("#ECEFF3")
+    assert html.contains("Content-Security-Policy")
     assert !html.contains("<script")
     let lower = ascii_lower(html)
     assert !lower.contains("mission control")
     assert !lower.contains("blood")
     assert verify_no_unsafe_dom_sinks(html).len() == 0u64
+}
+
+test "policy hardening blocks WHATWG scheme bypasses, internal schemes, non-canonical IPs, and scoped IPv6" {
+    let empty: Vec<str> = []
+    assert !is_url_allowed("java\tscript:alert(1)", empty)
+    assert !is_url_allowed("fi\nle:///etc/passwd", empty)
+    assert !is_url_allowed("chrome://settings", empty)
+    assert !is_url_allowed("devtools://devtools/bundled/inspector.html", empty)
+    assert !is_url_allowed("blob:https://example.com/uuid", empty)
+    assert !is_url_allowed("https://[2001:db8::1]evil.com/", empty)
+    assert is_url_allowed("https://example.com.", ["example.com"])
+
+    assert is_non_canonical_numeric_host("2852039166")
+    assert is_non_canonical_numeric_host("0xa9fea9fe")
+    assert is_non_canonical_numeric_host("0251.0376.0251.0376")
+    assert is_non_canonical_numeric_host("169.254.43518")
+    assert !is_non_canonical_numeric_host("127.0.0.1")
+    assert !is_non_canonical_numeric_host("api.example.com")
+
+    assert is_metadata_or_link_local_host("fe80::1%eth0")
+    assert is_metadata_or_link_local_host("metadata.goog")
+    assert is_metadata_or_link_local_host("100.100.100.200")
+    assert is_metadata_or_link_local_host("0.0.0.0")
+    assert is_metadata_or_link_local_host("::")
+
+    // Even when allowed_fleet_hosts is non-empty, metadata remains blocked unless explicitly listed.
+    let pol = SecurityPolicy { allowed_fleet_hosts: ["worker.example.com"] }
+    let meta_blocked = try {
+        let _ = validate_fleet_url("http://169.254.169.254/latest/meta-data/", pol, false)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked,
+    }
+    assert meta_blocked
+
+    let dec_blocked = try {
+        let _ = validate_fleet_url("http://2852039166/", pol, false)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked,
+    }
+    assert dec_blocked
+
+    assert is_resolved_ip_blocked("169.254.169.254", pol)
+    assert !is_resolved_ip_blocked("127.0.0.1", SecurityPolicy.default())
+}
+
+test "yamux_loopback_roundtrip handles >256 KiB payload with window flow control and caps streams" {
+    let buf = std.bytes.Bytes.with_capacity(310000u64)
+    let chunk = std.bytes.of_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    let cv = chunk.view_of()
+    // 64 * 4800 = 307,200 bytes (> 262,144 INITIAL_WINDOW)
+    for _ in 0..4800u64 {
+        buf.push_bytes(cv)
+    }
+    let big = std.bytes.to_str(buf)?
+    let raw = yamux_loopback_roundtrip([big])?
+    assert raw.contains("\"ok\":true") && raw.contains("\"stream_count\":1")
+
+    let too_many: Vec<str> = []
+    for _ in 0..33u64 {
+        too_many.push("x")
+    }
+    let rejected = try {
+        let _ = yamux_loopback_roundtrip(too_many)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+    }
+    assert rejected
+}
+
+test "scan_text_for_secrets enforces boundaries and covers expanded provider rules" {
+    assert scan_text_for_secrets("MYAKIAIOSFODNN7EXAMPLE").len() == 0u64
+    assert scan_text_for_secrets("PRIVATE KEY----- before -----BEGIN ").len() == 0u64
+    assert scan_text_for_secrets("a=sk-ant-api03-1234567890abcdefghij").len() >= 1u64
+    assert scan_text_for_secrets("g=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz0123456").len() >= 1u64
+    assert scan_text_for_secrets("s=xoxb-1234567890-1234567890-abcdefghij").len() >= 1u64
+    assert scan_text_for_secrets("-----BEGIN PGP PRIVATE KEY BLOCK-----").len() >= 1u64
+}
+
+test "enforce_url_policy blocks metadata, non-canonical numeric, scoped IPv6, and non-http schemes" {
+    let pol = SecurityPolicy.default()
+    let blocked = [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://2852039166/",
+        "http://0xa9fea9fe/",
+        "http://metadata.goog/",
+        "http://100.100.100.200/",
+        "http://[::ffff:100.100.100.200]/",
+        "http://[64:ff9b::100.100.100.200]/",
+        "http://[fe80::1%25eth0]/",
+        "file:///etc/passwd",
+    ]
+    for i in 0..blocked.len() {
+        let u = blocked[i]
+        assert !is_url_allowed(u, [])
+        let rejected = try {
+            enforce_url_policy(u, pol)?
+            false
+        } catch {
+            psy_types.PsyError { kind, .. } => kind == .PolicyBlocked,
+        }
+        assert rejected
+    }
+    assert is_url_allowed("about:blank", [])
+    assert is_url_allowed("http://127.0.0.1:8080", [])
+    enforce_url_policy("about:blank", pol)?
+    enforce_url_policy("http://127.0.0.1:8080", pol)?
+    enforce_url_policy("https://example.com", pol)?
 }

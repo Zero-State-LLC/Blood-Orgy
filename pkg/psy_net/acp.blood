@@ -140,7 +140,18 @@ pub fn build_acp_session_set_mode_rpc(id: u64, session_id: str, mode_id: str) ->
 }
 
 pub fn build_acp_permission_response(req_id_raw: str, allow: bool) -> str {
-    let id_tok = if req_id_raw.trim().is_empty() { "null" } else { req_id_raw.trim() }
+    let raw = req_id_raw.trim()
+    let id_tok = "null"
+    if !raw.is_empty() && !raw.contains("\n") && !raw.contains("\r") && !raw.contains("\0") {
+        let rb = std.bytes.of_str(raw)
+        let rc = std.json.Cursor.new(rb.view_of())
+        let k_res = try { rc.kind()? }
+        if k_res is .Ok(k) {
+            if k == .Number || k == .Str || k == .Null {
+                id_tok = raw.clone()
+            }
+        }
+    }
     if allow {
         "{\"jsonrpc\":\"2.0\",\"id\":$id_tok,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow_once\"}}}"
     } else {
@@ -175,7 +186,22 @@ pub fn evaluate_acp_permission(
     }
     let lowered = psy_domain.ascii_lower(check_text)
     if policy.block_destructive {
-        let is_shell_destroy = lowered.contains("rm -rf") || lowered.contains("rm -fr") || lowered.contains("mkfs") || lowered.contains("git push --force") || lowered.contains("drop table") || lowered.contains("format c:")
+        let is_shell_destroy = lowered.contains("rm -rf")
+            || lowered.contains("rm -fr")
+            || lowered.contains("rm -r")
+            || lowered.contains("rm --recursive")
+            || lowered.contains("mkfs")
+            || lowered.contains("git push --force")
+            || lowered.contains("git push -f")
+            || lowered.contains("git reset --hard")
+            || lowered.contains("drop table")
+            || lowered.contains("format c:")
+            || lowered.contains("dd if=")
+            || lowered.contains("shred ")
+            || lowered.contains("chmod -r 777")
+            || lowered.contains("| sh")
+            || lowered.contains("| bash")
+            || lowered.contains("> /etc/")
         if is_shell_destroy {
             return AcpPermissionDecision { allow: false, reason: "blocked destructive command by SecurityPolicy" }
         }
@@ -235,7 +261,10 @@ pub fn AcpSession.spawn(
 priv fn acp_write_line(
     mut s: AcpSession,
     json_line: str,
-) needs { std.sys.Clock } fails { psy_types.PsyError } {
+) fails { psy_types.PsyError } {
+    if json_line.contains("\n") || json_line.contains("\r") || json_line.contains("\0") {
+        fail psy_types.PsyError.invalid("ACP NDJSON frame must not contain newlines or NUL bytes")
+    }
     let wire = std.bytes.Bytes.with_capacity(json_line.len() + 1)
     wire.push_str(json_line)
     wire.push_byte(10u8)
@@ -354,8 +383,6 @@ priv fn acp_extract_update_text(cur: std.json.Cursor) -> str {
             }
             let delta = acp_cursor_str(uc, "text")
             if !delta.is_empty() { return delta }
-            let kind = acp_cursor_str(uc, "sessionUpdate")
-            if !kind.is_empty() { return kind }
         }
     }
     ""
@@ -497,8 +524,9 @@ pub fn run_xade_mcp_check(
             .None => fail psy_types.PsyError.not_found("xade binary not found (set XADE_PATH or install xade on PATH)"),
         },
     }
-    let clean_root = if root.trim().is_empty() { "." } else { root.trim() }
+    let clean_root = validate_safe_cli_path(if root.trim().is_empty() { "." } else { root.trim() })?
     let cmd = std.sys.command(resolved)
+    cmd.env = .Some(scrubbed_adapter_env())
     std.sys.arg(mut cmd, "--mcp-tools")
     std.sys.arg(mut cmd, clean_root)
     let opts = std.sys.SpawnOptions {
@@ -520,11 +548,15 @@ pub fn run_xade_mcp_check(
         closed: false,
         rx_buf: "",
     }
-    let wait_ms = if timeout_ms == 0u64 { 30000u64 } else { timeout_ms }
-    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\"}}}"
+    let wait_ms = if timeout_ms == 0u64 { 30000u64 } else if timeout_ms > 600_000u64 { 600_000u64 } else { timeout_ms }
+    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"blood-orgy\",\"version\":\"${psy_types.VERSION}\"}}}"
     let res = try {
         acp_write_line(mut sess, init_req)?
-        let _ = acp_wait_response(mut sess, 1u64, wait_ms)?
+        let init_resp = acp_wait_response(mut sess, 1u64, wait_ms)?
+        if init_resp.contains("\"error\"") {
+            fail psy_types.PsyError.protocol("xade --mcp-tools initialize returned error: $init_resp")
+        }
+        acp_write_line(mut sess, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}")?
         let path_parts: Vec<str> = []
         for i in 0..paths.len() {
             path_parts.push(std.json.encode(paths[i]))

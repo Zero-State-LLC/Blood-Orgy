@@ -491,9 +491,11 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     let xade_bin: Option<str> = .None
     let bmcp_tool = "check"
     let adapter_bin: Option<str> = .None
-    let scan_path = "."
+    let scan_path = ""
     let sandbox_cmd = ""
-    let reel_engine = "bloodmotion"
+    let engine_arg = ""
+    let do_launch_browser = opts.launch_browser
+    let do_cdp_port = opts.cdp_port
     let reel_title = "Swarmsight Proof Reel"
     let reel_out = "reel.mp4"
     let reel_events_path = ""
@@ -539,7 +541,13 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             sandbox_cmd = nv.clone()
             i = i + 2
         } else if a == "--engine" && i + 1 < opts.sub_args.len() {
-            reel_engine = nv.clone()
+            engine_arg = nv.clone()
+            i = i + 2
+        } else if a == "--launch-browser" {
+            do_launch_browser = true
+            i = i + 1
+        } else if a == "--cdp-port" && i + 1 < opts.sub_args.len() {
+            do_cdp_port = parse_u16_or(nv, do_cdp_port)
             i = i + 2
         } else if a == "--title" && i + 1 < opts.sub_args.len() {
             reel_title = nv.clone()
@@ -633,6 +641,9 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             },
         }
         stdout_println(out_res)
+        if out_res.contains("\"error\"") || out_res.contains("\"isError\":true") {
+            return 1
+        }
         return 0
     }
 
@@ -645,33 +656,84 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             },
         }
         stdout_println(out_res)
+        if out_res.contains("\"error\"") || out_res.contains("\"isError\":true") {
+            return 1
+        }
         return 0
     }
 
     if action == "scan-secrets" {
+        let eff_path = if !scan_path.trim().is_empty() {
+            scan_path.trim()
+        } else if pos.len() > 0 {
+            pos[0].trim()
+        } else {
+            "."
+        }
         let has_explicit_bin = match adapter_bin { .Some(p) => !p.trim().is_empty(), .None => false }
         let use_external = has_explicit_bin || psy_net.discover_bloodleaks().is_some()
         if use_external {
-            let out_res = psy_net.run_bloodleaks_scan(scan_path, adapter_bin, 30000u64) catch {
+            let out_res = psy_net.run_bloodleaks_scan(eff_path, adapter_bin, 30000u64) catch {
                 e => {
                     std.sys.Stdio.eprintln("blood-orgy do scan-secrets: ${e.message}")
                     return 2
                 },
             }
             stdout_println(out_res)
-            return if out_res.contains("\"ok\":true") { 0 } else { 1 }
+            return if out_res.starts_with("{\"ok\":true,") { 0 } else { 1 }
         }
-        let content = std.sys.Fs.read_text(scan_path) catch {
-            std.sys.IoError { kind, .. } => {
-                std.sys.Stdio.eprintln("blood-orgy do scan-secrets: failed to read '$scan_path': ${kind.message()}")
-                return 2
-            },
-            _ => {
-                std.sys.Stdio.eprintln("blood-orgy do scan-secrets: failed to decode '$scan_path' as UTF-8")
-                return 2
-            },
+        let findings: Vec<psy_domain.SecretFinding> = []
+        let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(eff_path)?) } catch { std.sys.IoError { .. } => .None }
+        let is_dir = match st_opt {
+            .Some(fi) => fi.kind == .Dir,
+            .None => false,
         }
-        let findings = psy_domain.scan_text_for_secrets(content)
+        if is_dir {
+            let stack: Vec<str> = [eff_path.clone()]
+            let scanned: u64 = 0u64
+            while stack.len() > 0u64 && scanned < 200u64 {
+                let cur_dir = stack.pop() catch { std.NotFound { .. } => break }
+                let entries = std.sys.Fs.list(cur_dir) catch {
+                    std.sys.IoError { .. } => continue,
+                }
+                for ei in 0..entries.len() {
+                    let ename = entries[ei].name
+                    if ename == ".git" || ename == "target" || ename == "node_modules" {
+                        continue
+                    }
+                    let full = std.path.join(cur_dir, ename)
+                    let fi_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(full)?) } catch { std.sys.IoError { .. } => .None }
+                    let .Some(fi) = fi_opt else { continue }
+                    if fi.kind == .Dir {
+                        stack.push(full)
+                    } else if fi.kind == .File && fi.len <= 4_194_304u64 && scanned < 200u64 {
+                        scanned += 1u64
+                        let content_opt: Option<str> = try std.sys.Fs.read_text(full)
+                        if content_opt is .Some(content) {
+                            let f = psy_domain.scan_text_for_secrets(content)
+                            for fi2 in 0..f.len() {
+                                findings.push(f[fi2].clone())
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let content = std.sys.Fs.read_text(eff_path) catch {
+                std.sys.IoError { kind, .. } => {
+                    std.sys.Stdio.eprintln("blood-orgy do scan-secrets: failed to read '$eff_path': ${kind.message()}")
+                    return 2
+                },
+                _ => {
+                    std.sys.Stdio.eprintln("blood-orgy do scan-secrets: failed to decode '$eff_path' as UTF-8")
+                    return 2
+                },
+            }
+            let f = psy_domain.scan_text_for_secrets(content)
+            for fi2 in 0..f.len() {
+                findings.push(f[fi2].clone())
+            }
+        }
         let clean = findings.len() == 0u64
         let enc_parts: Vec<str> = []
         for fi in 0..findings.len() {
@@ -682,25 +744,49 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     }
 
     if action == "sandbox-exec" {
-        let out_res = psy_net.run_bashkit_exec(sandbox_cmd, adapter_bin, 30000u64) catch {
+        let eff_cmd = if !sandbox_cmd.trim().is_empty() {
+            sandbox_cmd.clone()
+        } else if pos.len() > 0 {
+            std.text.join(pos, " ")
+        } else {
+            ""
+        }
+        let out_res = psy_net.run_bashkit_exec(eff_cmd, adapter_bin, 30000u64) catch {
             e => {
                 std.sys.Stdio.eprintln("blood-orgy do sandbox-exec: ${e.message}")
                 return 2
             },
         }
         stdout_println(out_res)
-        return if out_res.contains("\"ok\":true") { 0 } else { 1 }
+        return if out_res.starts_with("{\"ok\":true,") { 0 } else { 1 }
     }
 
     if action == "reel" {
+        let reel_engine = if engine_arg.trim().is_empty() { "bloodmotion" } else { engine_arg.trim() }
         if !psy_net.validate_reel_engine(reel_engine) {
             std.sys.Stdio.eprintln("blood-orgy do reel: invalid --engine '$reel_engine' (expected bloodmotion or bloodshot)")
             return 2
         }
-        let html_path = if reel_out.ends_with(".html") { reel_out.clone() } else { "${reel_out}.html" }
+        if reel_out.trim().is_empty() {
+            std.sys.Stdio.eprintln("blood-orgy do reel: --out must not be empty")
+            return 2
+        }
+        let has_explicit_bin = match adapter_bin { .Some(p) => !p.trim().is_empty(), .None => false }
+        let discovered = if reel_engine == "bloodmotion" { psy_net.discover_bloodmotion() } else { psy_net.discover_bloodshot() }
+        let will_render = has_explicit_bin || discovered.is_some()
+        let html_path = if reel_out.ends_with(".html") {
+            if will_render { "${reel_out}.storyboard.html" } else { reel_out.clone() }
+        } else {
+            "${reel_out}.html"
+        }
         let reel_events = if reel_events_path.trim().is_empty() {
             "[]"
         } else {
+            let ev_fi_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(reel_events_path.trim())?) } catch { std.sys.IoError { .. } => .None }
+            if ev_fi_opt is .Some(efi) && efi.len > 16_777_216u64 {
+                std.sys.Stdio.eprintln("blood-orgy do reel: --events file exceeds 16 MiB limit")
+                return 2
+            }
             std.sys.Fs.read_text(reel_events_path.trim()) catch {
                 std.sys.IoError { kind, .. } => {
                     std.sys.Stdio.eprintln("blood-orgy do reel: failed to read --events '$reel_events_path': ${kind.message()}")
@@ -717,9 +803,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             std.sys.Stdio.eprintln("blood-orgy do reel: failed to write storyboard: ${e.message}")
             return 2
         }
-        let has_explicit_bin = match adapter_bin { .Some(p) => !p.trim().is_empty(), .None => false }
-        let discovered = if reel_engine == "bloodmotion" { psy_net.discover_bloodmotion() } else { psy_net.discover_bloodshot() }
-        if has_explicit_bin || discovered.is_some() {
+        if will_render {
             let out_res = psy_net.run_proof_reel_render(reel_engine, html_path, reel_out, adapter_bin, 60000u64) catch {
                 e => {
                     std.sys.Stdio.eprintln("blood-orgy do reel: ${e.message}")
@@ -727,7 +811,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
                 },
             }
             stdout_println(out_res)
-            return if out_res.contains("\"ok\":true") { 0 } else { 1 }
+            return if out_res.starts_with("{\"ok\":true,") { 0 } else { 1 }
         }
         stdout_println("{\"ok\":true,\"adapter_available\":false,\"engine\":\"${psy_domain.escape_json_str(reel_engine)}\",\"storyboard_html\":\"${psy_domain.escape_json_str(html_path)}\"}")
         return 0
@@ -770,18 +854,40 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         std.sys.arg(mut cmd, "$port")
         std.sys.arg(mut cmd, "--backend")
         std.sys.arg(mut cmd, be)
-        if !opts.engine.trim().is_empty() {
+        let eff_engine = if !engine_arg.trim().is_empty() { engine_arg.trim() } else { opts.engine.trim() }
+        if !eff_engine.is_empty() {
             std.sys.arg(mut cmd, "--engine")
-            std.sys.arg(mut cmd, opts.engine.trim())
+            std.sys.arg(mut cmd, eff_engine)
         }
-        if opts.launch_browser {
+        if do_launch_browser {
             std.sys.arg(mut cmd, "--launch-browser")
             std.sys.arg(mut cmd, "--cdp-port")
-            std.sys.arg(mut cmd, "${opts.cdp_port}")
+            std.sys.arg(mut cmd, "$do_cdp_port")
         }
-        if !tok.is_empty() {
-            std.sys.arg(mut cmd, "--auth-token")
-            std.sys.arg(mut cmd, tok)
+        let eff_tok = if !tok.is_empty() {
+            tok.clone()
+        } else {
+            match psy_storage.env_with_legacy("BLOOD_ORGY_AUTH_TOKEN", "PSYCURSIS_AUTH_TOKEN") {
+                .Some(t) => t,
+                .None => "",
+            }
+        }
+        if !eff_tok.is_empty() {
+            // Pass Bearer token via environment instead of argv (hides secret from /proc/<pid>/cmdline).
+            let child_env: Vec<str> = []
+            let cur_vars = std.sys.Env.vars_bytes()
+            for vi in 0..cur_vars.len() {
+                let k_opt: Option<str> = try std.bytes.to_str(cur_vars[vi].key.clone())
+                let v_opt: Option<str> = try std.bytes.to_str(cur_vars[vi].value.clone())
+                let .Some(k) = k_opt else { continue }
+                let .Some(v) = v_opt else { continue }
+                if k.is_empty() || k == "BLOOD_ORGY_AUTH_TOKEN" || k == "PSYCURSIS_AUTH_TOKEN" || v.contains("\0") {
+                    continue
+                }
+                child_env.push("$k=$v")
+            }
+            child_env.push("BLOOD_ORGY_AUTH_TOKEN=$eff_tok")
+            cmd.env = .Some(child_env)
         }
         if cdp_opt is .Some(cu) {
             if !cu.trim().is_empty() {
@@ -837,12 +943,17 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             session: "default",
             host: host.clone(),
             port: port.to_u64(),
-            token: tok.clone(),
+            token: eff_tok.clone(),
             pid: pid_u32.to_u64(),
             started_at_ms: psy_storage.wall_timestamp_ms(),
         }
         let _ = psy_storage.save_daemon_state(ddir, "default", st) catch {
             e => {
+                std.sys.Process.kill(pid_u32.to_u64(), 15) catch {
+                    kerr => {
+                        std.sys.Stdio.eprintln("blood-orgy do serve: failed stopping daemon pid=$pid_u32: errno ${kerr.code}")
+                    },
+                }
                 std.sys.Stdio.eprintln("blood-orgy do serve: failed saving daemon state: ${e.message}")
                 return 1
             },
@@ -855,7 +966,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         let fpath = if pos.len() > 0 { pos[0] } else { "tests/fixtures/desktop_replay_fixtures.jsonl" }
         let report = psy_backends.run_surface_conformance_json(fpath)
         stdout_println(report)
-        return if report.contains("\"ok\":true") { 0 } else { 1 }
+        return if report.starts_with("{\"ok\":true,") { 0 } else { 1 }
     }
 
     if action == "run" || action == "eval" || action == "goal" {
@@ -1369,12 +1480,16 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         return 0
     }
 
+    let effective_auth_token: Option<str> = match opts.auth_token {
+        .Some(t) => .Some(t),
+        .None => psy_storage.env_with_legacy("BLOOD_ORGY_AUTH_TOKEN", "PSYCURSIS_AUTH_TOKEN"),
+    }
     let cfg = psy_mcp.McpServerConfig {
         tool_profile: profile,
         reflex_profile: reflex_prof,
         host: opts.host,
         port: opts.port,
-        auth_token: opts.auth_token,
+        auth_token: effective_auth_token,
         allowed_origins: opts.allowed_origins,
         serve_decks: opts.serve_decks,
         decks_dir: opts.decks_dir,

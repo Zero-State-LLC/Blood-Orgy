@@ -720,6 +720,12 @@ pub fn tool_reflex_manage(
         let errors: u64 = 0
         for i in 0..steps_copy.len() {
             let (step_tool, step_args) = reflex_step_to_call(steps_copy[i])
+            if step_tool == "reflex_manage" || step_tool == "playbook_manage" || step_tool == "policy_set" {
+                executed = executed + 1
+                errors = errors + 1
+                results.push("{\"step\":$i,\"tool\":\"${psy_domain.escape_json_str(step_tool)}\",\"ok\":false,\"error\":\"recursive or privileged step blocked\"}")
+                continue
+            }
             let sr = try dispatch_tool(mut c, step_tool, step_args)
             executed = executed + 1
             match sr {
@@ -881,7 +887,7 @@ pub fn tool_fleet_manage(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
-    if handle_fleet_actor_action(c, act, args) is .Some(ares) {
+    if handle_fleet_actor_action(mut c, act, args) is .Some(ares) {
         return ares?
     }
     if handle_fleet_platform_action(mut c, act, args) is .Some(res) {
@@ -1127,6 +1133,12 @@ pub fn tool_playbook_manage(
                 },
             }
             let step_args = substitute_playbook_params(raw_step_args, args)
+            if step_tool == "playbook_manage" || step_tool == "reflex_manage" || step_tool == "policy_set" {
+                executed = executed + 1
+                errors = errors + 1
+                results.push("{\"step\":$i,\"tool\":\"${psy_domain.escape_json_str(step_tool)}\",\"ok\":false,\"error\":\"recursive or privileged step blocked\"}")
+                continue
+            }
             let sr = try dispatch_tool(mut c, step_tool, step_args)
             executed = executed + 1
             match sr {

@@ -24,11 +24,7 @@ priv fn u8_slice_to_str(bytes: [u8]) -> str fails { psy_types.PsyError } {
     std.bytes.to_str(b) catch { _ => fail psy_types.PsyError.protocol("invalid UTF-8 payload bytes") }
 }
 
-priv fn is_ascii_upper_or_digit(ch: u8) -> bool {
-    (ch >= 48u8 && ch <= 57u8) || (ch >= 65u8 && ch <= 90u8)
-}
-
-priv fn has_token_run(s: str, prefix: str, min_tail: u64, upper_digits_only: bool) -> bool {
+priv fn has_token_run(s: str, prefix: str, min_tail: u64, upper_digits_only: bool, exact_len: bool) -> bool {
     let sb = std.bytes.of_str(s)
     let sv = sb.view_of()
     let pb = std.bytes.of_str(prefix)
@@ -38,6 +34,9 @@ priv fn has_token_run(s: str, prefix: str, min_tail: u64, upper_digits_only: boo
     }
     let limit = sv.len() - pv.len() - min_tail + 1u64
     for i in 0..limit {
+        if i > 0u64 && (is_ascii_alnum(sv[i - 1u64]) || sv[i - 1u64] == 95u8) {
+            continue
+        }
         let matched = for j in 0..pv.len() {
             if sv[i + j] != pv[j] {
                 break false
@@ -48,14 +47,29 @@ priv fn has_token_run(s: str, prefix: str, min_tail: u64, upper_digits_only: boo
         }
         let tail_ok = for k in 0..min_tail {
             let ch = sv[i + pv.len() + k]
-            let ok = if upper_digits_only { is_ascii_upper_or_digit(ch) } else { is_ascii_alnum(ch) || ch == 95u8 }
+            let ok = if upper_digits_only {
+                is_ascii_upper(ch) || is_ascii_digit(ch)
+            } else {
+                is_ascii_alnum(ch) || ch == 95u8 || ch == 45u8
+            }
             if !ok {
                 break false
             }
         } else { true }
-        if tail_ok {
-            return true
+        if !tail_ok {
+            continue
         }
+        if exact_len {
+            let end = i + pv.len() + min_tail
+            if end < sv.len() {
+                let nb = sv[end]
+                let cont = if upper_digits_only { is_ascii_upper(nb) || is_ascii_digit(nb) } else { is_ascii_alnum(nb) }
+                if cont {
+                    continue
+                }
+            }
+        }
+        return true
     }
     false
 }
@@ -73,6 +87,9 @@ pub fn simulate_raft_lease_election(
     let cmd = lease_cmd.trim()
     if cmd.is_empty() {
         fail psy_types.PsyError.invalid("lease_cmd must not be empty")
+    }
+    if cmd.len() > 4096u64 {
+        fail psy_types.PsyError.invalid("lease_cmd exceeds maximum length of 4096 bytes")
     }
 
     let ids: Vec<u64> = []
@@ -103,12 +120,23 @@ pub fn simulate_raft_lease_election(
 
     for round in 0..160u64 {
         // Persist any pending unsaved state on each node (simulated durable disk ack).
+        let active_leader: Option<u64> = .None
         for i in 0..nodes.len() {
-            if nodes[i].to_save() is .Some(u) {
+            while nodes[i].to_save() is .Some(u) {
                 nodes[i].saved(u)
             }
-            if leader_idx.is_none() && nodes[i].role() == .Leader {
-                leader_idx = .Some(i)
+            if nodes[i].role() == .Leader {
+                active_leader = .Some(i)
+            }
+        }
+        if active_leader is .Some(li) {
+            let leader_changed = match leader_idx {
+                .Some(prev) => prev != li,
+                .None => true,
+            }
+            if leader_changed {
+                leader_idx = .Some(li)
+                proposed = false
             }
         }
         if !proposed {
@@ -125,10 +153,10 @@ pub fn simulate_raft_lease_election(
                 }
             }
         }
-        // Advance ticks so node 1 wins promptly without stalls.
+        // Advance ticks and drain durable unsaved batches.
         for i in 0..nodes.len() {
             nodes[i].tick()
-            if nodes[i].to_save() is .Some(u) {
+            while nodes[i].to_save() is .Some(u) {
                 nodes[i].saved(u)
             }
         }
@@ -150,6 +178,9 @@ pub fn simulate_raft_lease_election(
             let to = pending[k].to
             if to >= 1u64 && to <= cluster_size {
                 nodes[to - 1u64].receive(pending[k])
+                while nodes[to - 1u64].to_save() is .Some(u) {
+                    nodes[to - 1u64].saved(u)
+                }
             }
         }
         // Check commits on all nodes.
@@ -205,61 +236,88 @@ priv fn drain_yamux(mut src: yamux.Session, mut dst: yamux.Session) -> u64 fails
 }
 
 /// Multiplex multiple payloads across independent logical streams using pinned `AnonJon/blood-yamux` (`caps: []`).
+/// Performs interleaved send/drain/read/window-grant flow control so payloads > 256 KiB roundtrip cleanly.
 pub fn yamux_loopback_roundtrip(
     payloads: [str],
 ) -> str fails { psy_types.PsyError } {
     if payloads.len() == 0u64 {
         fail psy_types.PsyError.invalid("payloads must not be empty")
     }
+    if payloads.len() > 32u64 {
+        fail psy_types.PsyError.invalid("payloads exceeds maximum of 32 multiplexed streams")
+    }
+    let total_in: u64 = 0u64
+    for i in 0..payloads.len() {
+        let b = std.bytes.of_str(payloads[i])
+        total_in += b.view_of().len()
+    }
+    if total_in > 524288u64 {
+        fail psy_types.PsyError.invalid("total yamux payload bytes exceed 524288 byte limit")
+    }
+
     let client = yamux.Session.client()
     let server = yamux.Session.server()
     let frame_bytes: u64 = 0u64
-    let stream_ids: Vec<u32> = []
+    let received: Vec<str> = []
+    let read_buf = std.bytes.Bytes.new()
 
     for i in 0..payloads.len() {
         let sid = client.open() catch {
             _ => fail psy_types.PsyError.internal("yamux client open failed"),
         }
-        stream_ids.push(sid)
         let pb = std.bytes.of_str(payloads[i])
-        let wrote = client.write(sid, pb.view_of()) catch {
-            _ => fail psy_types.PsyError.internal("yamux client write failed"),
-        }
-        if wrote != pb.view_of().len() {
-            fail psy_types.PsyError.internal("yamux stream window rejected payload")
-        }
-        client.finish(sid) catch {
-            _ => fail psy_types.PsyError.internal("yamux client finish failed"),
-        }
-    }
-
-    frame_bytes += drain_yamux(mut client, mut server)?
-
-    let received: Vec<str> = []
-    let read_buf = std.bytes.Bytes.new()
-    for i in 0..stream_ids.len() {
-        let sid = stream_ids[i]
+        let pv = pb.view_of()
+        let offset: u64 = 0u64
+        let finished = false
         read_buf.clear()
-        for _ in 0..256u64 {
-            let got = server.read(sid, mut read_buf, 65536u64) catch {
+
+        for _ in 0..1024u64 {
+            if offset < pv.len() {
+                let wrote = client.write(sid, pv[offset..pv.len()]) catch {
+                    _ => fail psy_types.PsyError.internal("yamux client write failed"),
+                }
+                offset += wrote
+            }
+            if offset == pv.len() && !finished {
+                client.finish(sid) catch {
+                    _ => fail psy_types.PsyError.internal("yamux client finish failed"),
+                }
+                finished = true
+            }
+            frame_bytes += drain_yamux(mut client, mut server)?
+            while server.next_event() is .Some(_) {}
+            let _ = server.read(sid, mut read_buf, 65536u64) catch {
                 _ => fail psy_types.PsyError.internal("yamux server read failed"),
             }
-            if got == 0u64 {
+            frame_bytes += drain_yamux(mut server, mut client)?
+            while client.next_event() is .Some(_) {}
+            let done = server.at_end(sid) catch {
+                _ => fail psy_types.PsyError.internal("yamux server at_end failed"),
+            }
+            if finished && done {
                 break
             }
         }
+        let done_final = server.at_end(sid) catch {
+            _ => fail psy_types.PsyError.internal("yamux server at_end failed"),
+        }
+        if !finished || !done_final {
+            fail psy_types.PsyError.timeout("yamux stream did not finish within flow-control loop")
+        }
         received.push(std.bytes.to_str(read_buf.clone()) catch { _ => fail psy_types.PsyError.protocol("invalid UTF-8 yamux stream payload") })
     }
-    // Pump any window/ack events back to client.
-    while server.next_event() is .Some(_) {}
-    frame_bytes += drain_yamux(mut server, mut client)?
-    while client.next_event() is .Some(_) {}
 
     let enc_parts: Vec<str> = []
     for i in 0..received.len() {
         enc_parts.push("\"${escape_json_str(received[i])}\"")
     }
     "{\"ok\":true,\"stream_count\":${received.len()},\"received_payloads\":[${std.text.join(enc_parts, ",")}],\"frame_bytes\":$frame_bytes}"
+}
+
+priv fn has_ordered_markers(line: str, first: str, second: str) -> bool {
+    let a = line.find(first) catch { NotFound => return false }
+    let tail = line[(a + first.len())..line.len()].clone()
+    tail.contains(second)
 }
 
 /// Pure line-by-line deterministic secret pre-flight scanner.
@@ -270,36 +328,53 @@ pub fn scan_text_for_secrets(text: str) -> Vec<SecretFinding> {
     for i in 0..lines.len() {
         let line = lines[i]
         let lineno = i + 1u64
-        if has_token_run(line, "AKIA", 16u64, true) {
+        if has_token_run(line, "AKIA", 16u64, true, true) {
             findings.push(SecretFinding { rule: "aws_access_key_id", line: lineno, snippet: "[REDACTED aws_access_key_id]" })
         }
-        if has_token_run(line, "ghp_", 20u64, false) {
+        if has_token_run(line, "ASIA", 16u64, true, true) {
+            findings.push(SecretFinding { rule: "aws_sts_key_id", line: lineno, snippet: "[REDACTED aws_sts_key_id]" })
+        }
+        if has_token_run(line, "ghp_", 20u64, false, false) {
             findings.push(SecretFinding { rule: "github_pat_classic", line: lineno, snippet: "[REDACTED github_pat_classic]" })
         }
-        if has_token_run(line, "github_pat_", 20u64, false) {
+        if has_token_run(line, "gho_", 20u64, false, false)
+            || has_token_run(line, "ghu_", 20u64, false, false)
+            || has_token_run(line, "ghs_", 20u64, false, false)
+            || has_token_run(line, "ghr_", 20u64, false, false)
+        {
+            findings.push(SecretFinding { rule: "github_oauth_token", line: lineno, snippet: "[REDACTED github_oauth_token]" })
+        }
+        if has_token_run(line, "github_pat_", 20u64, false, false) {
             findings.push(SecretFinding { rule: "github_pat_fine", line: lineno, snippet: "[REDACTED github_pat_fine]" })
         }
-        if has_token_run(line, "sk_live_", 16u64, false) {
+        if has_token_run(line, "sk_live_", 16u64, false, false) {
             findings.push(SecretFinding { rule: "stripe_live_key", line: lineno, snippet: "[REDACTED stripe_live_key]" })
         }
-        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+        if has_token_run(line, "sk-ant-", 20u64, false, false) {
+            findings.push(SecretFinding { rule: "anthropic_api_key", line: lineno, snippet: "[REDACTED anthropic_api_key]" })
+        }
+        if has_token_run(line, "sk-proj-", 20u64, false, false) {
+            findings.push(SecretFinding { rule: "openai_project_key", line: lineno, snippet: "[REDACTED openai_project_key]" })
+        }
+        if has_token_run(line, "AIza", 35u64, false, false) {
+            findings.push(SecretFinding { rule: "google_api_key", line: lineno, snippet: "[REDACTED google_api_key]" })
+        }
+        if has_token_run(line, "xoxb-", 20u64, false, false) || has_token_run(line, "xoxp-", 20u64, false, false) {
+            findings.push(SecretFinding { rule: "slack_token", line: lineno, snippet: "[REDACTED slack_token]" })
+        }
+        if has_ordered_markers(line, "-----BEGIN ", "PRIVATE KEY-----")
+            || has_ordered_markers(line, "-----BEGIN PGP ", "PRIVATE KEY BLOCK-----")
+        {
             findings.push(SecretFinding { rule: "pem_private_key", line: lineno, snippet: "[REDACTED pem_private_key]" })
         }
     }
     findings
 }
 
-priv fn escape_html_text(s: str) -> str {
-    let a = s.replace("&", "&amp;")
-    let b = a.replace("<", "&lt;")
-    let c = b.replace(">", "&gt;")
-    c.replace("\"", "&quot;")
-}
-
 /// Render a flat Swiss-Optical static HTML storyboard for a Proof Reel.
-/// Zero `<script>`, zero unsafe DOM sinks, and zero forbidden UI labels.
+/// Zero `<script>`, zero unsafe DOM sinks, strict CSP meta tag, and zero forbidden UI labels.
 pub fn render_proof_reel_html(title: str, events_json: str) -> str {
-    let safe_title = escape_html_text(title)
-    let safe_events = escape_html_text(events_json)
-    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>$safe_title</title><style>body{margin:0;padding:32px;background:#ECEFF3;color:#0D1520;font-family:Liberation Sans,Arial,sans-serif}.sheet{max-width:1120px;margin:0 auto;background:#FFFFFF;border:1px solid #D2D8E2;padding:28px}h1{margin:0 0 8px 0;font-size:22px;font-weight:600}.meta{font-size:12px;color:#4A5568;margin-bottom:20px}.bar{height:2px;background:#1B5CFF;margin-bottom:20px}pre{margin:0;padding:16px;background:#F4F6F9;border:1px solid #D2D8E2;font-family:Liberation Mono,monospace;font-size:12px;white-space:pre-wrap;word-break:break-word}</style></head><body><main class=\"sheet\"><h1>$safe_title</h1><div class=\"meta\">Static proof reel storyboard</div><div class=\"bar\"></div><pre>$safe_events</pre></main></body></html>"
+    let safe_title = escape_html(title)
+    let safe_events = escape_html(events_json)
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><title>$safe_title</title><style>body{margin:0;padding:32px;background:#ECEFF3;color:#0D1520;font-family:Liberation Sans,Arial,sans-serif}.sheet{max-width:1120px;margin:0 auto;background:#FFFFFF;border:1px solid #D2D8E2;padding:28px}h1{margin:0 0 8px 0;font-size:22px;font-weight:600}.meta{font-size:12px;color:#4A5568;margin-bottom:20px}.bar{height:2px;background:#1B5CFF;margin-bottom:20px}pre{margin:0;padding:16px;background:#F4F6F9;border:1px solid #D2D8E2;font-family:Liberation Mono,monospace;font-size:12px;white-space:pre-wrap;word-break:break-word}</style></head><body><main class=\"sheet\"><h1>$safe_title</h1><div class=\"meta\">Static proof reel storyboard</div><div class=\"bar\"></div><pre>$safe_events</pre></main></body></html>"
 }

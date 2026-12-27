@@ -1022,6 +1022,32 @@ priv fn is_mutating_tool(name: str) -> bool {
         || name == "swarm_relay"
         || name == "qa_race_test"
         || name == "qa_chaos_swarm"
+        || name == "policy_set"
+        || name == "fleet_manage"
+        || name == "memory_manage"
+        || name == "playbook_manage"
+        || name == "reflex_manage"
+}
+
+priv fn is_mutating_tool_call(name: str, args: str) -> bool {
+    if name == "trace_control" {
+        let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
+        if act == "status"
+            || act == "verify_receipts"
+            || act == "receipts"
+            || act == "scan_secrets"
+        {
+            return false
+        }
+        if act == "export_proof" {
+            return match json_str_opt(args, "path") {
+                .Some(p) => !p.trim().is_empty(),
+                .None => false,
+            }
+        }
+        return true
+    }
+    is_mutating_tool(name)
 }
 
 /// Enable opt-in OTLP/HTTP JSON export on this Coordinator (Devour / OTLP collectors).
@@ -1128,7 +1154,7 @@ priv fn dispatch_tool_inner(
     let args = normalize_json_obj(args_json)
 
     // Enforce Pawl Catch cage gate on subsequent mutating tool calls.
-    if (c.platform.pawl_caged || c.paused) && is_mutating_tool(name) {
+    if (c.platform.pawl_caged || c.paused) && is_mutating_tool_call(name, args) {
         fail psy_types.PsyError.policy("pawl_caged: mutating tool '$name' blocked while coordinator is caged/paused; call swarm_resume to clear")
     }
 

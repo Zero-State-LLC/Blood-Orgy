@@ -252,14 +252,77 @@ pub fn resolve_socket_addr(host: str, port: u16) -> std.sys.SocketAddr needs { s
     resolved
 }
 
-/// Convert milliseconds to an optional `std.os.Timespec` timeout.
+/// Convert milliseconds to an optional `std.os.Timespec` timeout (clamped to <= 600s).
 pub fn timeout_spec_ms(timeout_ms: u64) -> Option<std.os.Timespec> {
     if timeout_ms == 0 {
         .None
     } else {
-        let sec = (timeout_ms / 1000).to_i64()
-        let nsec = ((timeout_ms % 1000) * 1_000_000).to_i64()
+        let clamped = if timeout_ms > 600_000u64 { 600_000u64 } else { timeout_ms }
+        let sec = (clamped / 1000).to_i64()
+        let nsec = ((clamped % 1000) * 1_000_000).to_i64()
         .Some(std.os.Timespec { sec, nsec })
+    }
+}
+
+/// Resolve `host:port` and validate every resolved IP against post-DNS SSRF policy
+/// (`is_resolved_ip_blocked`), rejecting non-canonical numeric hostnames and IPv6 zone IDs.
+pub fn resolve_socket_addr_ssrf_safe(
+    host: str,
+    port: u16,
+    policy: psy_domain.SecurityPolicy,
+) -> std.sys.SocketAddr needs { std.sys.Dns } fails { psy_types.PsyError } {
+    let clean = psy_domain.strip_host_brackets_and_dot(host)
+    if clean.is_empty() {
+        fail psy_types.PsyError.policy("empty host rejected")
+    }
+    if clean.contains("%") || psy_domain.is_non_canonical_numeric_host(clean) {
+        fail psy_types.PsyError.policy("host '$clean' rejected (non-canonical or scoped address)")
+    }
+    if clean == "localhost" {
+        return std.sys.SocketAddr.localhost(port)
+    }
+    if clean == "::1" {
+        return std.sys.SocketAddr.localhost_v6(port)
+    }
+    let parsed_ip: Option<std.sys.IpAddr> = try {
+        .Some(std.sys.IpAddr.parse(clean)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    if parsed_ip is .Some(ip) {
+        if psy_domain.is_resolved_ip_blocked(clean, policy) {
+            fail psy_types.PsyError.policy("host '$clean' is blocked by SSRF policy")
+        }
+        return std.sys.SocketAddr.from_ip(ip, port)
+    }
+    let addrs = std.sys.Dns.resolve(clean) catch {
+        _ => fail psy_types.PsyError.net("DNS resolution failed for '$clean'")
+    }
+    if addrs.is_empty() {
+        fail psy_types.PsyError.net("DNS returned no addresses for '$clean'")
+    }
+    for i in 0..addrs.len() {
+        if psy_domain.is_resolved_ip_blocked(addrs[i], policy) {
+            fail psy_types.PsyError.policy("resolved IP '${addrs[i]}' for '$clean' is blocked by SSRF policy")
+        }
+    }
+    let first = addrs[0]
+    std.sys.SocketAddr.parse_ip(first, port) catch {
+        std.Malformed { .. } => fail psy_types.PsyError.net("invalid IP '$first' resolved for '$clean'"),
+    }
+}
+
+/// Open a connected TCP socket to `host:port` after post-DNS SSRF validation.
+pub fn tcp_connect_guarded(
+    host: str,
+    port: u16,
+    timeout_ms: u64,
+    policy: psy_domain.SecurityPolicy,
+) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
+    let addr = resolve_socket_addr_ssrf_safe(host, port, policy)?
+    let ts = timeout_spec_ms(timeout_ms)
+    std.sys.Net.connect(addr, ts) catch {
+        err => fail psy_types.PsyError.net("TCP connect failed to ${host}:${port} (${err.kind.message()})")
     }
 }
 
@@ -269,12 +332,7 @@ pub fn tcp_connect(
     port: u16,
     timeout_ms: u64,
 ) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
-    let addr = resolve_socket_addr(host, port)?
-    let ts = timeout_spec_ms(timeout_ms)
-    let fd = std.sys.Net.connect(addr, ts) catch {
-        err => fail psy_types.PsyError.net("TCP connect failed to ${host}:${port} (${err.kind.message()})")
-    }
-    fd
+    tcp_connect_guarded(host, port, timeout_ms, psy_domain.SecurityPolicy.default())?
 }
 
 /// Send all bytes on a TCP socket using `send_from`, handling partial writes.

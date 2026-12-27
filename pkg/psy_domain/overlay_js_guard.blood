@@ -200,9 +200,17 @@ pub fn verify_no_unsafe_dom_sinks(source: str) -> Vec<str> {
     let sinks = [
         ".innerHTML",
         ".outerHTML",
+        "[\"innerHTML\"]",
+        "[\"outerHTML\"]",
         "insertAdjacentHTML",
         "document.write",
+        "setHTMLUnsafe",
+        "parseHTMLUnsafe",
+        "createContextualFragment",
+        ".srcdoc",
         "eval(",
+        "eval (",
+        "[\"eval\"]",
         "new Function",
     ]
     let found: Vec<str> = []
