@@ -18,6 +18,9 @@ pub linear struct Coordinator {
     pub cdp_mode: str,
     pub cdp_pool: Option<psy_net.CdpPool>,
     pub cdp_session: Option<psy_net.CdpSession>,
+    pub browser_engine: psy_types.BrowserEngine,
+    pub bw_sub_engine: str,
+    pub bw_session: Option<psy_net.BloodwrightSession>,
     pub event_bus: psy_domain.EventBus,
     pub blackboard: psy_domain.SwarmBlackboard,
     pub human_bubble: psy_domain.HumanBubble,
@@ -130,6 +133,9 @@ pub fn Coordinator.new(
         cdp_mode: clean_mode,
         cdp_pool: pool_opt,
         cdp_session: .None,
+        browser_engine: .Chromium,
+        bw_sub_engine: "chromium",
+        bw_session: .None,
         event_bus: psy_domain.EventBus.new(256),
         blackboard: psy_domain.SwarmBlackboard.new(128),
         human_bubble: psy_domain.HumanBubble {},
@@ -185,10 +191,14 @@ pub fn Coordinator.new(
     }
 }
 
-/// Cleanly consume the linear Coordinator and close any open CDP WebSocket session.
-pub fn Coordinator.close(move c: Coordinator) needs { std.sys.Net, std.sys.Random } {
-    let Coordinator { cdp_session, .. } = move c
+/// Cleanly consume the linear Coordinator and close any open CDP/Bloodwright sessions.
+pub fn Coordinator.close(move c: Coordinator) needs { std.sys.Net, std.sys.Random, std.sys.Process } {
+    let Coordinator { cdp_session, bw_session, .. } = move c
     match move cdp_session {
+        .Some(s) => s.close(),
+        .None => {}
+    }
+    match move bw_session {
         .Some(s) => s.close(),
         .None => {}
     }
@@ -671,18 +681,22 @@ pub fn capabilities_now(c: Coordinator) -> psy_types.Capabilities needs { std.sy
     } else {
         true
     }
-    psy_backends.detect_host_capabilities(
+    let caps = psy_backends.detect_host_capabilities(
         primary_name,
         primary_avail,
         c.mock_backend.has_parallel_drag() || c.cua_backend.has_parallel_drag(),
         c.mpx_backend.is_available(),
         c.touch_backend.is_available(),
-        c.cdp_session.is_some(),
+        c.cdp_session.is_some() || c.bw_session.is_some(),
         c.cdp_mode,
         c.cdp_url,
         c.conflict_policy,
         psy_types.MAX_CURSORS,
     )
+    let engines = psy_net.discover_available_engines()
+    let eng_list = if engines.is_empty() { "none" } else { std.text.join(engines, ",") }
+    caps.notes.push("browser_engine=${c.browser_engine.as_str()} available_engines=[$eng_list]")
+    caps
 }
 
 pub fn status_json(mut c: Coordinator) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
@@ -706,7 +720,7 @@ pub fn status_json(mut c: Coordinator) -> str needs { std.sys.Clock, std.sys.Env
         0.0
     }
     let budget_json = std.json.encode(c.intervention_budget)
-    "{\"version\":\"${psy_types.VERSION}\",\"pool_active\":${c.pool_active},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(c_parts, ",")}],\"leases\":[${std.text.join(l_parts, ",")}],\"enforce_leases\":${c.enforce_leases},\"conflict_policy\":\"${c.conflict_policy.as_str()}\",\"cdp_url\":$cdp_str,\"cdp_connected\":${c.cdp_session.is_some()},\"cdp_mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"visual_profile\":\"${c.visual_profile.as_str()}\",\"backend_pref\":\"${psy_domain.escape_json_str(c.backend_pref)}\",\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"conformal_residual_count\":${c.conformal_residuals.len()},\"intervention_budget\":$budget_json,\"step_latency_count\":${c.step_latencies_ms.len()},\"last_step_latency_ms\":$last_lat,\"capabilities\":${std.json.encode(caps)}}"
+    "{\"version\":\"${psy_types.VERSION}\",\"pool_active\":${c.pool_active},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(c_parts, ",")}],\"leases\":[${std.text.join(l_parts, ",")}],\"enforce_leases\":${c.enforce_leases},\"conflict_policy\":\"${c.conflict_policy.as_str()}\",\"browser_engine\":\"${c.browser_engine.as_str()}\",\"bloodwright_connected\":${c.bw_session.is_some()},\"cdp_url\":$cdp_str,\"cdp_connected\":${c.cdp_session.is_some()},\"cdp_mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"visual_profile\":\"${c.visual_profile.as_str()}\",\"backend_pref\":\"${psy_domain.escape_json_str(c.backend_pref)}\",\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"conformal_residual_count\":${c.conformal_residuals.len()},\"intervention_budget\":$budget_json,\"step_latency_count\":${c.step_latencies_ms.len()},\"last_step_latency_ms\":$last_lat,\"capabilities\":${std.json.encode(caps)}}"
 }
 
 /// Compute a deterministic FNV-1a signature over DOM elements so RAMP `ActionCache`

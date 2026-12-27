@@ -14,6 +14,7 @@ priv struct CliOpts {
     pub auth_token: Option<str> = .None,
     pub allowed_origins: Vec<str> = [],
     pub cdp_url: Option<str> = .None,
+    pub cdp_port: u16 = 9222u16,
     pub cdp_mode: str = "hybrid",
     pub auto_connect: bool = false,
     pub launch_browser: bool = false,
@@ -190,6 +191,11 @@ priv fn parse_args(args: Vec<str>) -> CliOpts {
         }
         if a == "--cdp-url" && i + 1 < args.len() {
             o.cdp_url = .Some(next_val.clone())
+            i = i + 2
+            continue
+        }
+        if a == "--cdp-port" && i + 1 < args.len() {
+            o.cdp_port = parse_u16_or(next_val, 9222u16)
             i = i + 2
             continue
         }
@@ -515,6 +521,15 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         std.sys.arg(mut cmd, "$port")
         std.sys.arg(mut cmd, "--backend")
         std.sys.arg(mut cmd, be)
+        if !opts.engine.trim().is_empty() {
+            std.sys.arg(mut cmd, "--engine")
+            std.sys.arg(mut cmd, opts.engine.trim())
+        }
+        if opts.launch_browser {
+            std.sys.arg(mut cmd, "--launch-browser")
+            std.sys.arg(mut cmd, "--cdp-port")
+            std.sys.arg(mut cmd, "${opts.cdp_port}")
+        }
         if !tok.is_empty() {
             std.sys.arg(mut cmd, "--auth-token")
             std.sys.arg(mut cmd, tok)
@@ -849,6 +864,13 @@ priv fn run_reflex_bench_cmd() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
     0
 }
 
+priv fn close_launched(move child_opt: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move child_opt {
+        .Some(ch) => ch.abort(),
+        .None => {},
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     std.sys.Process.ignore_sigpipe()
     let opts = parse_args(std.os.args())
@@ -874,10 +896,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         std.sys.Stdio.eprintln("psycursis: flag '--join' is not implemented in this native build")
         return 2
     }
-    if opts.launch_browser {
-        std.sys.Stdio.eprintln("psycursis: flag '--launch-browser' is not implemented in this native build; launch Chromium separately and pass --cdp-url")
-        return 2
-    }
     if opts.watch_ag_ui.is_some() {
         std.sys.Stdio.eprintln("psycursis: flag '--watch-ag-ui' is not implemented in this native build")
         return 2
@@ -888,10 +906,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     }
     if opts.watch_pawl.is_some() {
         std.sys.Stdio.eprintln("psycursis: flag '--watch-pawl' is not implemented in this native build")
-        return 2
-    }
-    if psy_domain.ascii_lower(opts.engine.trim()) != "chromium" {
-        std.sys.Stdio.eprintln("psycursis: flag '--engine ${opts.engine}' is not implemented in this native build (only 'chromium' is supported)")
         return 2
     }
 
@@ -974,8 +988,40 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
             return 2
         },
     }
+    let eng_raw = psy_domain.ascii_lower(opts.engine.trim())
+    let engine: psy_types.BrowserEngine = if eng_raw.is_empty() || eng_raw == "auto" {
+        psy_net.resolve_auto_engine()
+    } else {
+        psy_types.BrowserEngine.parse(opts.engine) catch {
+            e => {
+                std.sys.Stdio.eprintln("psycursis: ${e.message}")
+                return 2
+            },
+        }
+    }
+    let bw_sub = psy_types.parse_bloodwright_sub_engine(opts.engine)
+
     let cdp_url = opts.cdp_url.clone()
-    if cdp_url.is_none() && opts.auto_connect {
+    let launched_child: Option<std.sys.IoChild> = if opts.launch_browser && engine != .Bloodwright {
+        match psy_net.launch_browser_cdp(engine, opts.cdp_port, true, "") {
+            .Some((ch, url)) => {
+                if !psy_net.wait_for_cdp_ready(url, 5000u64) {
+                    ch.abort()
+                    std.sys.Stdio.eprintln("psycursis: launched ${engine.as_str()} did not answer on $url within 5s")
+                    return 2
+                }
+                cdp_url = .Some(url)
+                .Some(ch)
+            },
+            .None => {
+                std.sys.Stdio.eprintln("psycursis: could not find runnable '${engine.as_str()}' binary (set BLOOD_BROWSER_PATH / CHROME_PATH / LIGHTPANDA_PATH)")
+                return 2
+            },
+        }
+    } else {
+        .None
+    }
+    if cdp_url.is_none() && opts.auto_connect && engine != .Bloodwright {
         cdp_url = psy_net.auto_connect_cdp_url()
     }
 
@@ -988,6 +1034,24 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         opts.enable_multitouch,
         "",
     )
+    psy_coord.set_browser_engine(mut coord, engine, bw_sub)
+    if engine == .Bloodwright && opts.launch_browser {
+        psy_coord.attach_bloodwright(mut coord, bw_sub, .None) catch {
+            err => {
+                std.sys.Stdio.eprintln("psycursis: failed to launch bloodwright ($bw_sub): ${err.message}")
+                coord.close()
+                close_launched(move launched_child)
+                return 2
+            },
+        }
+    } else if engine == .Bloodwright && opts.auto_connect && coord.bw_session.is_none() {
+        if psy_net.discover_browser(.Bloodwright).is_some() {
+            match try psy_coord.attach_bloodwright(mut coord, bw_sub, .None) {
+                .Ok(_) => {},
+                .Err(err) => std.sys.Stdio.eprintln("psycursis: warning: auto-connect bloodwright failed: ${err.message}"),
+            }
+        }
+    }
 
     let otlp_ep_opt: Option<str> = match opts.otlp_endpoint {
         .Some(ep) => .Some(ep),
@@ -1019,6 +1083,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
             err => {
                 std.sys.Stdio.eprintln("psycursis: invalid --otlp-endpoint: ${err.message}")
                 coord.close()
+                close_launched(move launched_child)
                 return 2
             },
         }
@@ -1028,6 +1093,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         let caps = psy_coord.capabilities_now(coord)
         stdout_println(std.json.encode(caps))
         coord.close()
+        close_launched(move launched_child)
         return 0
     }
 
@@ -1039,6 +1105,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         let report = psy_mcp.run_doctor_with_cfg(mut coord, doc_cfg)
         stdout_println(report)
         coord.close()
+        close_launched(move launched_child)
         return 0
     }
 
@@ -1064,5 +1131,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         psy_mcp.run_stdio_server(mut coord, cfg)
     }
     coord.close()
+    close_launched(move launched_child)
     exit_code
 }

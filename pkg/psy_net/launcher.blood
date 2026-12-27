@@ -18,6 +18,61 @@ pub fn discover_browser(
 ) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     match engine {
         .Remote => return .None,
+        .BloodBrowser => {
+            let bb_env = std.sys.Env.var("BLOOD_BROWSER_PATH")
+            if bb_env is .Some(p) {
+                if !p.trim().is_empty() && file_exists_quiet(p.trim()) {
+                    return .Some(p.trim())
+                }
+            }
+            if std.sys.Env.var("HOME") is .Some(h) {
+                let c = "$h/.local/bin/blood-browser"
+                if file_exists_quiet(c) {
+                    return .Some(c)
+                }
+            }
+            let bb_fixed = [
+                "/usr/local/bin/blood-browser",
+                "/usr/bin/blood-browser",
+            ]
+            for i in 0..bb_fixed.len() {
+                if file_exists_quiet(bb_fixed[i]) {
+                    return .Some(bb_fixed[i].clone())
+                }
+            }
+            if find_in_path("blood-browser") is .Some(found) {
+                return .Some(found)
+            }
+            return find_in_path("blood-browser.exe")
+        },
+        .Bloodwright => {
+            let bw_env = std.sys.Env.var("BLOODWRIGHT_PATH")
+            if bw_env is .Some(p) {
+                if !p.trim().is_empty() && file_exists_quiet(p.trim()) {
+                    return .Some(p.trim())
+                }
+            }
+            let bw_dir = std.sys.Env.var("BLOODWRIGHT_DIR")
+            if bw_dir is .Some(d) {
+                let dt = d.trim()
+                if !dt.is_empty() {
+                    let cand = "$dt/pw"
+                    if file_exists_quiet(cand) {
+                        return .Some(cand)
+                    }
+                }
+            }
+            if std.sys.Env.var("HOME") is .Some(h) {
+                let c = "$h/.local/bin/bloodwright"
+                if file_exists_quiet(c) {
+                    return .Some(c)
+                }
+            }
+            if find_in_path("bloodwright") is .Some(found) {
+                return .Some(found)
+            }
+            return find_in_path("bloodwright.exe")
+        },
         .Lightpanda => {
             let lp_env = std.sys.Env.var("LIGHTPANDA_PATH")
             if lp_env is .Some(p) {
@@ -239,6 +294,18 @@ pub fn launch_browser_cdp(
     }
     let cmd = std.sys.command(bin)
     match engine {
+        .BloodBrowser => {
+            std.sys.arg(mut cmd, "serve")
+            std.sys.arg(mut cmd, "--cdp")
+            std.sys.arg(mut cmd, "--host=127.0.0.1")
+            std.sys.arg(mut cmd, "--port=$port")
+            std.sys.arg(mut cmd, "--shared")
+            std.sys.arg(mut cmd, "--enable-features=WebMCP")
+            if !user_data_dir.trim().is_empty() {
+                std.sys.arg(mut cmd, "--user-data-dir=${user_data_dir.trim()}")
+            }
+        },
+        .Bloodwright => return .None,
         .Lightpanda => {
             std.sys.arg(mut cmd, "serve")
             std.sys.arg(mut cmd, "--host")
@@ -274,4 +341,47 @@ pub fn launch_browser_cdp(
     }
     let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return .None }
     .Some((child, "http://127.0.0.1:$port"))
+}
+
+/// Poll `<cdp_url>/json/version` until the CDP server answers or `timeout_ms` elapses.
+pub fn wait_for_cdp_ready(
+    cdp_url: str,
+    timeout_ms: u64,
+) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Clock } {
+    let base = trim_trailing_slash(cdp_url)
+    let start_ns = std.sys.Clock.now()
+    let deadline_ns = start_ns + timeout_ms * 1_000_000u64
+    while true {
+        let ready = match try http_get_json("$base/json/version", .None, 250) {
+            .Ok(body) => body.contains("webSocketDebuggerUrl") || body.contains("Browser"),
+            .Err(_) => false,
+        }
+        if ready {
+            return true
+        }
+        if std.sys.Clock.now() >= deadline_ns {
+            return false
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000i64 })
+    }
+    false
+}
+
+/// Return the list of locally discovered browser engines in preference order.
+pub fn discover_available_engines() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    if discover_browser(.BloodBrowser).is_some() { out.push("blood-browser") }
+    if discover_browser(.Chromium).is_some() { out.push("chromium") }
+    if discover_browser(.Bloodwright).is_some() { out.push("bloodwright") }
+    if discover_browser(.Lightpanda).is_some() { out.push("lightpanda") }
+    out
+}
+
+/// Choose the default browser engine when `--engine auto` is selected.
+pub fn resolve_auto_engine() -> psy_types.BrowserEngine needs { std.sys.Env, std.sys.Fs } {
+    if discover_browser(.BloodBrowser).is_some() { return .BloodBrowser }
+    if discover_browser(.Chromium).is_some() { return .Chromium }
+    if discover_browser(.Bloodwright).is_some() { return .Bloodwright }
+    if discover_browser(.Lightpanda).is_some() { return .Lightpanda }
+    .Chromium
 }

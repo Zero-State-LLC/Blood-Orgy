@@ -1299,7 +1299,7 @@ pub fn tool_vision_diff_hotspots(
 pub fn tool_vision_locate_template(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
     let tmpl_b = load_png_bytes(mut c, args, "template_path", "template_b64")?
     let screen_b = load_png_bytes(mut c, args, "screen_path", "screen_b64")?
     let min_score = json_f64(args, "min_score", 0.75)

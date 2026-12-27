@@ -1,0 +1,295 @@
+namespace psy_coord
+
+/// Configure the active browser engine and Bloodwright sub-engine (`"chromium"`, `"firefox"`, `"webkit"`).
+pub fn set_browser_engine(
+    mut c: Coordinator,
+    engine: psy_types.BrowserEngine,
+    bw_sub_engine: str,
+) {
+    c.browser_engine = engine
+    let sub = bw_sub_engine.trim()
+    c.bw_sub_engine = if sub.is_empty() { "chromium" } else { sub }
+}
+
+/// Replace any existing `BloodwrightSession`, closing the previous one cleanly.
+pub fn put_bw_session(
+    mut c: Coordinator,
+    move s: psy_net.BloodwrightSession,
+) needs { std.sys.Process } {
+    let old = std.mem.replace(mut c.bw_session, .Some(s))
+    match move old {
+        .Some(prev) => prev.close(),
+        .None => {},
+    }
+}
+
+/// Spawn and attach a Bloodwright pipe session to the Coordinator.
+pub fn attach_bloodwright(
+    mut c: Coordinator,
+    sub_engine: str,
+    bin_path: Option<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
+    let sess = psy_net.BloodwrightSession.spawn(sub_engine, bin_path)?
+    c.browser_engine = .Bloodwright
+    c.bw_sub_engine = sess.sub_engine.clone()
+    put_bw_session(mut c, move sess)
+}
+
+/// Classify a raw target string into `(ref, selector)` for Bloodwright `AGENT-PROTOCOL.md`.
+/// Strips a leading `@` on ref IDs matching `e<digits>` or `e<digits>-<digits>`.
+pub fn bw_make_target(raw: str) -> (str, str) {
+    let t = raw.trim()
+    if t.is_empty() {
+        return ("", "")
+    }
+    let stripped = if t.starts_with("@") && t.len() > 1u64 {
+        t[1..t.len()].clone()
+    } else {
+        t.clone()
+    }
+    if stripped.len() >= 2u64 && stripped.byte(0) == 101u8 {
+        let all_ref = true
+        let has_digit = false
+        for i in 1..stripped.len() {
+            let b = stripped.byte(i)
+            if b >= 48u8 && b <= 57u8 {
+                has_digit = true
+            } else if b == 45u8 {
+                // hyphen separator in e.g. e7-1
+            } else {
+                all_ref = false
+                break
+            }
+        }
+        if all_ref && has_digit {
+            return (stripped, "")
+        }
+    }
+    ("", t)
+}
+
+priv fn bw_build_action(op: str, raw_target: str, value: str) -> psy_net.BloodwrightAction {
+    let pair = bw_make_target(raw_target)
+    psy_net.BloodwrightAction {
+        op: op.clone(),
+        target_ref: pair.0,
+        selector: pair.1,
+        value: value.clone(),
+    }
+}
+
+priv fn bw_obs_to_json(obs: psy_net.BloodwrightObservation) -> (str, str, str) {
+    let els = psy_net.bloodwright_obs_to_dom_elements(obs)
+    let parts: Vec<str> = []
+    for i in 0..els.len() {
+        parts.push(std.json.encode(els[i]))
+    }
+    let elements_json = "[${std.text.join(parts, ",")}]"
+    let snap = psy_domain.format_ax_snapshot(
+        els.view_of(),
+        false,
+        true,
+        .None,
+        els.len(),
+        obs.url,
+        obs.title,
+    )
+    (elements_json, obs.url.clone(), snap.ax_text)
+}
+
+/// Navigate via an attached Bloodwright session and refresh cached DOM elements.
+pub fn bw_navigate(
+    mut c: Coordinator,
+    url: str,
+) -> bool needs { std.sys.Clock, std.sys.Process } fails { psy_types.PsyError } {
+    let sess_opt = std.mem.replace(mut c.bw_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let act: [psy_net.BloodwrightAction; 1] = [
+                psy_net.BloodwrightAction { op: "goto", url: url.clone() },
+            ]
+            let res = try s.step(act, "full", false, 15000u64)
+            let snap_tuple = bw_obs_to_json(s.last_obs)
+            put_bw_session(mut c, move s)
+            c.last_dom_elements_json = snap_tuple.0
+            c.last_dom_url = if snap_tuple.1.is_empty() { url.clone() } else { snap_tuple.1 }
+            match res {
+                .Ok(rep) => {
+                    if !rep.ok && !rep.error.is_empty() {
+                        fail psy_types.PsyError.net("bloodwright goto failed: ${rep.error}")
+                    }
+                    rep.ok
+                },
+                .Err(e) => fail e,
+            }
+        },
+        .None => false,
+    }
+}
+
+/// Fetch a full or delta snapshot from the attached Bloodwright session.
+pub fn bw_snapshot(
+    mut c: Coordinator,
+    full: bool,
+) -> (str, str, str) needs { std.sys.Clock, std.sys.Process } fails { psy_types.PsyError } {
+    let sess_opt = std.mem.replace(mut c.bw_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let empty_acts: Vec<psy_net.BloodwrightAction> = []
+            let mode = if full { "full" } else { "delta" }
+            let res = try s.step(empty_acts.view_of(), mode, false, 10000u64)
+            let snap_tuple = bw_obs_to_json(s.last_obs)
+            put_bw_session(mut c, move s)
+            c.last_dom_elements_json = snap_tuple.0.clone()
+            if !snap_tuple.1.is_empty() {
+                c.last_dom_url = snap_tuple.1.clone()
+            }
+            match res {
+                .Ok(_) => snap_tuple,
+                .Err(e) => fail e,
+            }
+        },
+        .None => ("[]", "", ""),
+    }
+}
+
+/// Click (or double-click) a ref or CSS selector via Bloodwright.
+pub fn bw_click(
+    mut c: Coordinator,
+    target: str,
+    clicks: u64,
+) -> bool needs { std.sys.Clock, std.sys.Process } fails { psy_types.PsyError } {
+    let sess_opt = std.mem.replace(mut c.bw_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let op = if clicks >= 2u64 { "dblclick" } else { "click" }
+            let act: [psy_net.BloodwrightAction; 1] = [bw_build_action(op, target, "")]
+            let res = try s.step(act, "delta", false, 10000u64)
+            let snap_tuple = bw_obs_to_json(s.last_obs)
+            put_bw_session(mut c, move s)
+            c.last_dom_elements_json = snap_tuple.0
+            if !snap_tuple.1.is_empty() { c.last_dom_url = snap_tuple.1 }
+            match res {
+                .Ok(rep) => {
+                    if !rep.ok && !rep.error.is_empty() {
+                        fail psy_types.PsyError.net("bloodwright $op failed: ${rep.error}")
+                    }
+                    rep.ok
+                },
+                .Err(e) => fail e,
+            }
+        },
+        .None => false,
+    }
+}
+
+/// Fill an input element via Bloodwright.
+pub fn bw_fill(
+    mut c: Coordinator,
+    target: str,
+    text: str,
+) -> bool needs { std.sys.Clock, std.sys.Process } fails { psy_types.PsyError } {
+    let sess_opt = std.mem.replace(mut c.bw_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let act: [psy_net.BloodwrightAction; 1] = [bw_build_action("fill", target, text)]
+            let res = try s.step(act, "delta", false, 10000u64)
+            let snap_tuple = bw_obs_to_json(s.last_obs)
+            put_bw_session(mut c, move s)
+            c.last_dom_elements_json = snap_tuple.0
+            if !snap_tuple.1.is_empty() { c.last_dom_url = snap_tuple.1 }
+            match res {
+                .Ok(rep) => {
+                    if !rep.ok && !rep.error.is_empty() {
+                        fail psy_types.PsyError.net("bloodwright fill failed: ${rep.error}")
+                    }
+                    rep.ok
+                },
+                .Err(e) => fail e,
+            }
+        },
+        .None => false,
+    }
+}
+
+/// Send a key press to a target element via Bloodwright.
+pub fn bw_press(
+    mut c: Coordinator,
+    target: str,
+    key: str,
+) -> bool needs { std.sys.Clock, std.sys.Process } fails { psy_types.PsyError } {
+    let sess_opt = std.mem.replace(mut c.bw_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let act: [psy_net.BloodwrightAction; 1] = [bw_build_action("press", target, key)]
+            let res = try s.step(act, "delta", false, 10000u64)
+            let snap_tuple = bw_obs_to_json(s.last_obs)
+            put_bw_session(mut c, move s)
+            c.last_dom_elements_json = snap_tuple.0
+            if !snap_tuple.1.is_empty() { c.last_dom_url = snap_tuple.1 }
+            match res {
+                .Ok(rep) => {
+                    if !rep.ok && !rep.error.is_empty() {
+                        fail psy_types.PsyError.net("bloodwright press failed: ${rep.error}")
+                    }
+                    rep.ok
+                },
+                .Err(e) => fail e,
+            }
+        },
+        .None => false,
+    }
+}
+
+/// Wait for expected text on `selector` (or `body`) via Bloodwright `expectText`.
+pub fn bw_wait_text(
+    mut c: Coordinator,
+    selector: str,
+    text: str,
+    timeout_ms: u64,
+) -> bool needs { std.sys.Clock, std.sys.Process } {
+    let tgt = if selector.trim().is_empty() { "body" } else { selector.trim() }
+    let sess_opt = std.mem.replace(mut c.bw_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let act: [psy_net.BloodwrightAction; 1] = [bw_build_action("expectText", tgt, text)]
+            let wait_ms = if timeout_ms == 0u64 { 5000u64 } else { timeout_ms }
+            let res = try s.step(act, "none", false, wait_ms)
+            put_bw_session(mut c, move s)
+            match res {
+                .Ok(rep) => rep.ok,
+                .Err(_) => false,
+            }
+        },
+        .None => false,
+    }
+}
+
+/// Execute a batch of form actions in a single Bloodwright round trip.
+pub fn bw_fill_form_batch(
+    mut c: Coordinator,
+    actions: [psy_net.BloodwrightAction],
+) -> (u64, str) needs { std.sys.Clock, std.sys.Process } fails { psy_types.PsyError } {
+    let sess_opt = std.mem.replace(mut c.bw_session, .None)
+    match move sess_opt {
+        .Some(s_val) => {
+            let s = move s_val
+            let res = try s.step(actions, "delta", false, 15000u64)
+            let snap_tuple = bw_obs_to_json(s.last_obs)
+            put_bw_session(mut c, move s)
+            c.last_dom_elements_json = snap_tuple.0
+            if !snap_tuple.1.is_empty() { c.last_dom_url = snap_tuple.1 }
+            match res {
+                .Ok(rep) => (rep.completed, rep.error),
+                .Err(e) => fail e,
+            }
+        },
+        .None => (0u64, "no bloodwright session attached"),
+    }
+}

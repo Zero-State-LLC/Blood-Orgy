@@ -124,6 +124,8 @@ pub fn ToolProfile.parse(s: str) -> ToolProfile fails { PsyError } {
 @derive(Copy, Eq, Hash, Show)
 pub enum BrowserEngine {
     Chromium,
+    BloodBrowser,
+    Bloodwright,
     Lightpanda,
     Remote,
 }
@@ -131,17 +133,45 @@ pub enum BrowserEngine {
 pub fn BrowserEngine.as_str(e: BrowserEngine) -> str {
     match e {
         .Chromium => "chromium",
+        .BloodBrowser => "blood-browser",
+        .Bloodwright => "bloodwright",
         .Lightpanda => "lightpanda",
         .Remote => "remote",
     }
 }
 
+priv fn engine_ascii_lower(s: str) -> str {
+    let trimmed = s.trim()
+    let out = ""
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            std.text.push_byte(mut out, b + 32u8)
+        } else if b < 128u8 {
+            std.text.push_byte(mut out, b)
+        } else {
+            return trimmed
+        }
+    }
+    out
+}
+
 pub fn BrowserEngine.parse(s: str) -> BrowserEngine fails { PsyError } {
-    let key = s.trim()
+    let key = engine_ascii_lower(s)
     if key == "chromium" || key == "chrome" || key == "edge" { return .Chromium }
+    if key == "blood-browser" || key == "blood_browser" || key == "bloodbrowser" { return .BloodBrowser }
+    if key == "bloodwright" || key == "bloodwright:chromium" || key == "bloodwright:firefox" || key == "bloodwright:webkit" || key == "pw" { return .Bloodwright }
     if key == "lightpanda" { return .Lightpanda }
     if key == "remote" { return .Remote }
     fail PsyError.invalid("unknown browser engine: $s")
+}
+
+/// Extract the Bloodwright sub-engine (`"chromium"`, `"firefox"`, or `"webkit"`).
+pub fn parse_bloodwright_sub_engine(s: str) -> str {
+    let key = engine_ascii_lower(s)
+    if key == "bloodwright:firefox" || key == "firefox" { return "firefox" }
+    if key == "bloodwright:webkit" || key == "webkit" { return "webkit" }
+    "chromium"
 }
 
 /// Identifies a target desktop or browser/Electron window.
