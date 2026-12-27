@@ -69,15 +69,15 @@ priv fn exec_adapter_argv(
     bin: str,
     argv: [str],
     timeout_ms: u64,
-) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
+) -> BloodDbOutput needs { std.sys.Env, std.sys.Process } fails { psy_types.PsyError } {
     let cmd = std.sys.command(bin)
+    cmd.env = .Some(scrubbed_adapter_env())
     for i in 0..argv.len() {
         std.sys.arg(mut cmd, argv[i])
     }
     cmd.stdout = .Capture
     cmd.stderr = .Capture
-    let tmo = if timeout_ms == 0u64 { 30000u64 } else { timeout_ms }
-    std.sys.timeout(mut cmd, tmo * 1000000u64)
+    std.sys.timeout(mut cmd, clamp_timeout_ns(timeout_ms, 30000u64))
     let out = std.sys.Process.run_status(cmd) catch {
         err => fail psy_types.PsyError.io("failed to execute $label: ${err.kind.message()}")
     }
@@ -100,12 +100,9 @@ pub fn run_bloodleaks_scan(
     bin_path: Option<str>,
     timeout_ms: u64,
 ) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
-    let target = target_path.trim()
-    if target.is_empty() {
-        fail psy_types.PsyError.invalid("bloodleaks target_path must not be empty")
-    }
+    let target = validate_safe_cli_path(target_path)?
     let resolved = resolve_bin_or_fail("bloodleaks", bin_path, discover_bloodleaks())?
-    let res = exec_adapter_argv("bloodleaks", resolved, ["detect", "--no-git", "--source", target.clone()], timeout_ms)?
+    let res = exec_adapter_argv("bloodleaks", resolved, ["detect", "--no-git", "--source", target], timeout_ms)?
     if res.timed_out {
         fail psy_types.PsyError.timeout("bloodleaks scan timed out")
     }
@@ -144,14 +141,11 @@ pub fn run_proof_reel_render(
     if !validate_reel_engine(eng) {
         fail psy_types.PsyError.invalid("invalid reel engine '$eng' (expected bloodmotion or bloodshot)")
     }
-    let hp = html_path.trim()
-    let op = out_path.trim()
-    if hp.is_empty() || op.is_empty() {
-        fail psy_types.PsyError.invalid("html_path and out_path must not be empty")
-    }
+    let hp = validate_safe_cli_path(html_path)?
+    let op = validate_safe_cli_path(out_path)?
     let discovered = if eng == "bloodmotion" { discover_bloodmotion() } else { discover_bloodshot() }
     let resolved = resolve_bin_or_fail(eng, bin_path, discovered)?
-    let res = exec_adapter_argv(eng, resolved, ["render", hp.clone(), "-o", op.clone()], timeout_ms)?
+    let res = exec_adapter_argv(eng, resolved, ["render", hp, "-o", op.clone()], timeout_ms)?
     if res.timed_out {
         fail psy_types.PsyError.timeout("$eng render timed out")
     }

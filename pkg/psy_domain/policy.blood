@@ -88,7 +88,10 @@ pub fn extract_url_host(url: str) -> str {
         return ""
     }
     if hostport.byte(0) == 91 {
-        let close = hostport.find("]") catch { NotFound => return ascii_lower(hostport) }
+        let close = hostport.find("]") catch { NotFound => return "" }
+        if close + 1 < hostport.len() && hostport.byte(close + 1) != 58 {
+            return ""
+        }
         return ascii_lower(hostport[1..close].clone())
     }
     let colon = hostport.find(":") catch { NotFound => return ascii_lower(hostport) }
@@ -123,7 +126,7 @@ pub fn parse_ipv4_octets(s: str) -> Option<(u8, u8, u8, u8)> {
     .Some((vals[0], vals[1], vals[2], vals[3]))
 }
 
-priv fn strip_host_brackets_and_dot(host: str) -> str {
+pub fn strip_host_brackets_and_dot(host: str) -> str {
     let h = ascii_lower(host.trim())
     if h.starts_with("[") && h.ends_with("]") && h.len() >= 2 {
         h = h[1..(h.len() - 1)].clone()
@@ -202,16 +205,96 @@ pub fn is_tailscale_host(host: str) -> bool {
     h.ends_with(".ts.net") && h.len() > 7
 }
 
-/// Return true if `host` targets cloud metadata, IPv4 link-local (`169.254.0.0/16`),
-/// IPv4-mapped link-local (`::ffff:169.254.0.0/112`), IPv6 link-local (`fe80::/10`),
-/// or IPv6 ULA (`fc00::/7`).
-pub fn is_metadata_or_link_local_host(host: str) -> bool {
-    let h = strip_host_brackets_and_dot(host)
-    if h == "metadata.google.internal" || h.ends_with(".metadata.google.internal") {
+priv fn is_ascii_hex_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+priv fn is_numeric_ipv4_label(label: str) -> bool {
+    if label.is_empty() {
+        return false
+    }
+    if label.starts_with("0x") || label.starts_with("0X") {
+        if label.len() <= 2 {
+            return false
+        }
+        for i in 2..label.len() {
+            if !is_ascii_hex_byte(label.byte(i)) {
+                return false
+            }
+        }
         return true
     }
-    if ip_in_cidr(h, "169.254.0.0/16")
+    for i in 0..label.len() {
+        if !is_ascii_digit(label.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Return true for obfuscated/non-canonical numeric IPv4 hostnames (single decimal,
+/// hex `0x...`, leading-zero octal, or 2/3-part shorthand accepted by OS `getaddrinfo`).
+pub fn is_non_canonical_numeric_host(host: str) -> bool {
+    let h = strip_host_brackets_and_dot(host)
+    if h.is_empty() || h.contains(":") {
+        return false
+    }
+    let parts = h.split(".")
+    if parts.len() == 0 || parts.len() > 4 {
+        return false
+    }
+    let all_num = for i in 0..parts.len() {
+        if !is_numeric_ipv4_label(parts[i]) {
+            break false
+        }
+    } else { true }
+    if !all_num {
+        return false
+    }
+    if parts.len() != 4 {
+        return true
+    }
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if p.starts_with("0x") || p.starts_with("0X") || (p.len() > 1 && p.byte(0) == 48) {
+            return true
+        }
+    }
+    false
+}
+
+/// Return true if `host` targets cloud metadata, unspecified (`0.0.0.0/8`, `::/128`),
+/// IPv4 link-local (`169.254.0.0/16`), IPv4-mapped/SIIT/NAT64/compat link-local,
+/// Alibaba IMDS (`100.100.100.200/32`), scoped IPv6 (`%`), IPv6 link-local (`fe80::/10`),
+/// or IPv6 ULA (`fc00::/7`).
+pub fn is_metadata_or_link_local_host(host: str) -> bool {
+    let raw = ascii_lower(host.trim())
+    if raw.contains("%") {
+        return true
+    }
+    let h = strip_host_brackets_and_dot(raw)
+    if h.is_empty() {
+        return true
+    }
+    if h == "metadata.google.internal"
+        || h.ends_with(".metadata.google.internal")
+        || h == "metadata.goog"
+        || h.ends_with(".metadata.goog")
+    {
+        return true
+    }
+    if is_non_canonical_numeric_host(h) {
+        return true
+    }
+    if ip_in_cidr(h, "0.0.0.0/8")
+        || ip_in_cidr(h, "169.254.0.0/16")
+        || ip_in_cidr(h, "100.100.100.200/32")
+        || ip_in_cidr(h, "::/128")
+        || ip_in_cidr(h, "::ffff:0.0.0.0/104")
         || ip_in_cidr(h, "::ffff:169.254.0.0/112")
+        || ip_in_cidr(h, "::ffff:0:169.254.0.0/112")
+        || ip_in_cidr(h, "64:ff9b::169.254.0.0/112")
+        || ip_in_cidr(h, "::169.254.0.0/112")
         || ip_in_cidr(h, "fe80::/10")
         || ip_in_cidr(h, "fc00::/7")
     {
@@ -220,43 +303,73 @@ pub fn is_metadata_or_link_local_host(host: str) -> bool {
     false
 }
 
+priv fn ip_explicitly_allowlisted(ip_str: str, allowed_hosts: [str]) -> bool {
+    let clean = strip_host_brackets_and_dot(ip_str)
+    for i in 0..allowed_hosts.len() {
+        let e = strip_host_brackets_and_dot(allowed_hosts[i])
+        if e.is_empty() {
+            continue
+        }
+        if e.contains("/") {
+            if ip_in_cidr(clean, e) {
+                return true
+            }
+        } else if inet.parse(e) is .Some(a) && inet.parse(clean) is .Some(b) {
+            if a.host() == b.host() {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Post-DNS SSRF check for resolved IP addresses (called by `psy_net` right before connect).
+pub fn is_resolved_ip_blocked(ip_str: str, policy: SecurityPolicy) -> bool {
+    if !is_metadata_or_link_local_host(ip_str) {
+        return false
+    }
+    !ip_explicitly_allowlisted(ip_str, policy.allowed_fleet_hosts.view_of())
+}
+
 /// Return true if `url` matches the configured host allowlist (exact or subdomain).
-/// Unconditionally rejects `javascript:` and `file:` schemes, allows exact `about:blank`,
-/// and when `allowed_hosts` is non-empty requires `http://` or `https://` with an allowed host.
+/// Rejects any interior ASCII control bytes (defeating WHATWG tab/newline scheme bypasses),
+/// enforces strict `http`/`https` (or exact `about:blank`) scheme allowlist even when
+/// `allowed_hosts` is empty, and requires an allowed host when `allowed_hosts` is non-empty.
 pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
     let cleaned = trim_ctl_ws(url)
-    let scheme = extract_url_scheme(cleaned)
-    if scheme == "javascript" || scheme == "file" || scheme == "data" || scheme == "vbscript" {
-        return false
+    for i in 0..cleaned.len() {
+        let b = cleaned.byte(i)
+        if b < 32 || b == 127 {
+            return false
+        }
     }
     if cleaned == "about:blank" {
         return true
     }
-    if cleaned.contains("://") {
-        let idx = cleaned.find("://") catch { NotFound => cleaned.len() }
-        let after = cleaned[(idx + 3)..cleaned.len()].clone()
-        for i in 0..after.len() {
-            let b = after.byte(i)
-            if b == 47 || b == 63 || b == 35 {
-                break
-            }
-            if b == 64 || b == 92 {
-                return false
-            }
-        }
-    }
-    if allowed_hosts.len() == 0 {
-        return true
-    }
+    let scheme = extract_url_scheme(cleaned)
     if scheme != "http" && scheme != "https" {
         return false
     }
     if !cleaned.contains("://") {
         return false
     }
-    let host = extract_url_host(cleaned)
+    let idx = cleaned.find("://") catch { NotFound => cleaned.len() }
+    let after = cleaned[(idx + 3)..cleaned.len()].clone()
+    for i in 0..after.len() {
+        let b = after.byte(i)
+        if b == 47 || b == 63 || b == 35 {
+            break
+        }
+        if b == 64 || b == 92 {
+            return false
+        }
+    }
+    let host = strip_host_brackets_and_dot(extract_url_host(cleaned))
     if host.is_empty() {
         return false
+    }
+    if allowed_hosts.len() == 0 {
+        return true
     }
     for i in 0..allowed_hosts.len() {
         let e = ascii_lower(allowed_hosts[i].trim())
@@ -266,11 +379,11 @@ pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
             }
             continue
         }
-        let norm = if e.starts_with(".") {
+        let norm = strip_host_brackets_and_dot(if e.starts_with(".") {
             e[1..e.len()].clone()
         } else {
             e
-        }
+        })
         if !norm.is_empty() && (host == norm || host.ends_with(".$norm")) {
             return true
         }
@@ -280,9 +393,10 @@ pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
 
 /// SSRF guard for remote fleet worker URLs.
 /// Rejects non-http/https schemes, control bytes, embedded userinfo credentials,
-/// plaintext remote HTTP when sending a bearer token (unless explicitly allowed),
-/// cloud metadata / link-local / ULA addresses when `allowed_fleet_hosts` is empty,
-/// and hosts outside `policy.allowed_fleet_hosts` (when configured).
+/// non-canonical numeric hosts, IPv6 zone IDs (`%`), plaintext remote HTTP when sending
+/// a bearer token (unless explicitly allowed), cloud metadata / link-local / ULA /
+/// unspecified addresses (unless explicitly allowlisted by exact IP/CIDR), and hosts
+/// outside `policy.allowed_fleet_hosts` (when configured).
 pub fn validate_fleet_url(
     url: str,
     policy: SecurityPolicy,
@@ -315,8 +429,11 @@ pub fn validate_fleet_url(
     if host.is_empty() {
         fail psy_types.PsyError.policy("fleet URL must include a valid host")
     }
-    if policy.allowed_fleet_hosts.len() == 0 && is_metadata_or_link_local_host(host) {
-        fail psy_types.PsyError.policy("fleet URL host '$host' is blocked (metadata/link-local/ULA)")
+    if host.contains("%") || is_non_canonical_numeric_host(host) {
+        fail psy_types.PsyError.policy("fleet URL host '$host' is blocked (non-canonical or scoped address)")
+    }
+    if is_metadata_or_link_local_host(host) && !ip_explicitly_allowlisted(host, policy.allowed_fleet_hosts.view_of()) {
+        fail psy_types.PsyError.policy("fleet URL host '$host' is blocked (metadata/link-local/ULA/unspecified)")
     }
     if scheme == "http" && !is_local_host(host) && has_bearer_token && !policy.allow_insecure_remote_http {
         fail psy_types.PsyError.policy("refusing to send bearer token over plaintext remote http:// to '$host'")
@@ -651,6 +768,16 @@ pub fn sanitize_untrusted_text(text: str, max_chars: u64) -> str {
 pub fn enforce_url_policy(url: str, policy: SecurityPolicy) fails { psy_types.PsyError } {
     if !is_url_allowed(url, policy.allowed_hosts.view_of()) {
         fail psy_types.PsyError.policy("URL '$url' is outside allowed_hosts")
+    }
+    let cleaned = trim_ctl_ws(url)
+    if cleaned != "about:blank" {
+        let host = strip_host_brackets_and_dot(extract_url_host(cleaned))
+        if host.contains("%") || is_non_canonical_numeric_host(host) {
+            fail psy_types.PsyError.policy("URL host '$host' is blocked (non-canonical or scoped address)")
+        }
+        if is_metadata_or_link_local_host(host) && !ip_explicitly_allowlisted(host, policy.allowed_hosts.view_of()) {
+            fail psy_types.PsyError.policy("URL host '$host' is blocked (metadata/link-local/ULA/unspecified)")
+        }
     }
 }
 

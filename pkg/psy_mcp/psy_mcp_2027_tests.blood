@@ -301,7 +301,11 @@ test "2027 HTTP /watch sends framing headers and profile gates block /rooms and 
                 statuses = joined.2
             }
             assert xfo == .Some("DENY")
-            assert csp == .Some("frame-ancestors 'none'")
+            let csp_ok = match csp {
+                .Some(v) => v.contains("frame-ancestors 'none'") && v.contains("default-src 'self'") && v.contains("object-src 'none'"),
+                .None => false,
+            }
+            assert csp_ok
             assert statuses.len() == 5u64
             assert statuses[0] == 403u16
             assert statuses[1] == 403u16

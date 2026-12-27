@@ -1,29 +1,5 @@
 namespace psy_net
 
-fn discover_tool_bin(env_var: str, bin_name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    if !env_var.is_empty() {
-        if std.sys.Env.var(env_var) is .Some(p) {
-            let pt = p.trim()
-            if !pt.is_empty() {
-                if file_exists_quiet(pt) {
-                    return .Some(pt.clone())
-                }
-                return .None
-            }
-        }
-    }
-    if std.sys.Env.var("HOME") is .Some(h) {
-        let local_cand = "$h/.local/bin/$bin_name"
-        if file_exists_quiet(local_cand) {
-            return .Some(local_cand)
-        }
-    }
-    if find_in_path_filtered(bin_name, true) is .Some(found) {
-        return .Some(found)
-    }
-    find_in_path_filtered("${bin_name}.exe", true)
-}
-
 fn json_opt_str(val: Option<str>) -> str {
     match val {
         .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
@@ -35,8 +11,8 @@ fn json_opt_str(val: Option<str>) -> str {
 pub fn discover_ecosystem_json() -> str needs { std.sys.Env, std.sys.Fs } {
     let bb = json_opt_str(discover_browser(.BloodBrowser))
     let bw = json_opt_str(discover_browser(.Bloodwright))
-    let devour = json_opt_str(discover_tool_bin("DEVOUR_BIN", "devour"))
-    let pawl = json_opt_str(discover_tool_bin("PAWL_BLOOD_BIN", "pawl-blood"))
+    let devour = json_opt_str(discover_adapter_bin("DEVOUR_BIN", "devour"))
+    let pawl = json_opt_str(discover_adapter_bin("PAWL_BLOOD_BIN", "pawl-blood"))
     let wave0 = "{\"blood_browser\":$bb,\"bloodwright\":$bw,\"devour\":$devour,\"pawl_blood\":$pawl}"
 
     let p3_argos = json_opt_str(discover_argos())

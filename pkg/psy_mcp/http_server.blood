@@ -243,6 +243,9 @@ priv fn handle_control_post(
         }
     }
     if path == "/control/input" {
+        if require_tool_profile(cfg, "cursor_type") is .Some(deny) {
+            return deny
+        }
         let text = psy_coord.json_str(body, "text", "")
         let cid = psy_coord.json_str(body, "cursor_id", "c1")
         let res = try psy_coord.dispatch_tool(mut coord, "cursor_type", "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"text\":\"${psy_domain.escape_json_str(text)}\"}")
@@ -513,7 +516,7 @@ priv fn write_static_html_quiet(
     keep_alive: bool,
 ) -> bool needs { std.sys.Stdio, std.sys.Net } {
     let conn_val = if keep_alive { "keep-alive" } else { "close" }
-    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body_bytes.len()}\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: $conn_val\r\n\r\n"
+    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body_bytes.len()}\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: $conn_val\r\n\r\n"
     let ok = try {
         psy_net.send_all_bytes(fd, std.bytes.of_str(hdr).view_of())?
         psy_net.send_all_bytes(fd, body_bytes)?
@@ -613,6 +616,28 @@ priv fn handle_single_http_request(
     if !psy_net.check_origin_allowed(req, cfg.allowed_origins) {
         let resp = psy_net.HttpResponse.error_json(403, "forbidden: Origin header not allowed")
         return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
+    }
+
+    // 3b. Enforce JSON Content-Type on state-changing POST requests (mitigates CORS-simple CSRF).
+    if req.method == "POST" {
+        let ct_ok = match req.header("content-type") {
+            .Some(ct_raw) => {
+                let ct = psy_domain.ascii_lower(ct_raw.trim())
+                if ct.starts_with("text/plain")
+                    || ct.starts_with("application/x-www-form-urlencoded")
+                    || ct.starts_with("multipart/form-data")
+                {
+                    false
+                } else {
+                    req.body.len() == 0u64 || ct.contains("application/json")
+                }
+            },
+            .None => req.body.len() == 0u64,
+        }
+        if !ct_ok {
+            let resp = psy_net.HttpResponse.error_json(415, "unsupported media type: POST requires Content-Type: application/json")
+            return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
+        }
     }
 
     // 4. Route dispatch.
@@ -718,6 +743,10 @@ priv fn handle_single_http_request(
             }
         }
         let minted_sid: Option<str> = if method == "initialize" {
+            if sessions.len() >= 1024u64 {
+                let resp = psy_net.HttpResponse.error_json(503, "maximum active MCP sessions reached (1024)")
+                return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
+            }
             let sid = mint_session_id(mut sid_seq)
             let _ = sessions.insert(sid.clone())
             .Some(sid)

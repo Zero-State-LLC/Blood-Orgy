@@ -37,12 +37,20 @@ pub fn env_with_legacy(primary: str, legacy: str) -> Option<str> needs { std.sys
 }
 
 /// Resolve the default Blood-Orgy state directory from `BLOOD_ORGY_HOME`,
-/// falling back to `PSYCURSIS_HOME`, `$HOME/.blood-orgy`, and finally `.blood-orgy`.
+/// falling back to `PSYCURSIS_HOME`, `$HOME/.blood-orgy`, `$USERPROFILE/.blood-orgy`,
+/// `$LOCALAPPDATA/blood-orgy`, and finally `.blood-orgy`.
 pub fn default_state_dir() -> str needs { std.sys.Env } {
+    let home: Option<str> = match std.sys.Env.var_non_empty("HOME") {
+        .Some(h) => .Some(h),
+        .None => match std.sys.Env.var_non_empty("USERPROFILE") {
+            .Some(u) => .Some(u),
+            .None => std.sys.Env.var_non_empty("LOCALAPPDATA"),
+        },
+    }
     resolve_state_dir(
         std.sys.Env.var_non_empty("BLOOD_ORGY_HOME"),
         std.sys.Env.var_non_empty("PSYCURSIS_HOME"),
-        std.sys.Env.var_non_empty("HOME"),
+        home,
     )
 }
 

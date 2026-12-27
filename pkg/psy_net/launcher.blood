@@ -116,14 +116,12 @@ pub fn discover_browser(
                 "msedge.exe",
             ]
             for i in 0..names.len() {
-                if find_in_path(names[i]) is .Some(found) {
+                if find_in_path_filtered(names[i], true) is .Some(found) {
                     return .Some(found)
                 }
             }
-            // Check known native OS & Playwright Chromium locations (Linux, macOS, Windows).
+            // Check known native OS Chrome/Chromium locations (Linux, macOS, Windows).
             let fixed_chrome = [
-                "/home/myslef/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome",
-                "/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome",
                 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                 "/Applications/Chromium.app/Contents/MacOS/Chromium",
                 "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
@@ -183,7 +181,10 @@ fn find_in_path_filtered(exe: str, skip_wsl_mnt: bool) -> Option<str> needs { st
     let dirs = path_var.split(sep)
     for i in 0..dirs.len() {
         let d = dirs[i].trim()
-        if d.is_empty() || (skip_wsl_mnt && sep == ":" && d.starts_with("/mnt/")) {
+        if d.is_empty() || d == "." || (skip_wsl_mnt && sep == ":" && d.starts_with("/mnt/")) {
+            continue
+        }
+        if sep == ":" && !d.starts_with("/") {
             continue
         }
         let cand = "$d$slash$exe"
@@ -418,14 +419,18 @@ pub fn discover_xade() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 /// for all 6 supported ACP/agent CLIs (`agy`, `opencode`, `grok`, `copilot`, `claude`, `codex`).
 pub fn discover_acp_providers() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let names = ["agy", "opencode", "grok", "copilot", "claude", "codex"]
-    let home = std.sys.Env.var("HOME")
+    let home: Option<str> = match std.sys.Env.var("HOME") {
+        .Some(h) if !h.trim().is_empty() => .Some(h),
+        _ => std.sys.Env.var("USERPROFILE"),
+    }
     let out: Vec<str> = []
     for i in 0..names.len() {
         let name = names[i]
-        let found = find_in_path_filtered(name, true).is_some()
+        let found = find_in_path_filtered(name, true).is_some() || find_in_path_filtered("${name}.exe", true).is_some()
         if !found {
             if home is .Some(h) {
-                if file_exists_quiet("$h/.local/bin/$name") {
+                let lb = std.path.join(h, ".local/bin")
+                if file_exists_quiet(std.path.join(lb, name)) || file_exists_quiet(std.path.join(lb, "${name}.exe")) {
                     found = true
                 }
             }

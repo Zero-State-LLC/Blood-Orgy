@@ -1523,5 +1523,7 @@ pub fn serve_static_file(dir: str, rel_path: str) -> HttpResponse needs { std.sy
     }
     let resp = HttpResponse.new(200, mime_type_for_path(clean_rel), data_bytes.into_vec())
     resp.headers.push(HttpHeader { name: "X-Content-Type-Options", value: "nosniff" })
+    resp.headers.push(HttpHeader { name: "X-Frame-Options", value: "DENY" })
+    resp.headers.push(HttpHeader { name: "Content-Security-Policy", value: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" })
     resp
 }

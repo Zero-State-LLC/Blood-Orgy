@@ -10,10 +10,19 @@ priv fn actor_store_path(c: Coordinator) -> str {
     psy_storage.join_path(c.state_dir, "actors.json")
 }
 
-priv fn load_actor_store(c: Coordinator) -> ActorStoreFile needs { std.sys.Fs } {
-    match psy_storage.read_json_safe<ActorStoreFile>(actor_store_path(c)) {
-        .Some(doc) => doc,
-        .None => ActorStoreFile {},
+const MAX_ACTORS: u64 = 256u64
+
+priv fn load_actor_store(c: Coordinator) -> ActorStoreFile needs { std.sys.Fs } fails { psy_types.PsyError } {
+    let path = actor_store_path(c)
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return ActorStoreFile {}
+    }
+    let raw = std.sys.Fs.read_text(path) catch {
+        _ => fail psy_types.PsyError.io("failed to read actor store '$path'"),
+    }
+    std.json.decode<ActorStoreFile>(raw) catch {
+        _ => fail psy_types.PsyError.integrity("corrupted actor store '$path'"),
     }
 }
 
@@ -36,7 +45,7 @@ priv fn find_actor_idx(store: ActorStoreFile, actor_id: str) -> Option<u64> {
 /// Handle additive `fleet_manage` durable actor actions:
 /// `actor_checkpoint`, `actor_approve`, `actor_resume`, `actor_list`.
 pub fn handle_fleet_actor_action(
-    c: Coordinator,
+    mut c: Coordinator,
     act: str,
     args: str,
 ) -> Option<Result<str, psy_types.PsyError>> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
@@ -50,12 +59,24 @@ pub fn handle_fleet_actor_action(
         let ckpt = psy_domain.create_actor_checkpoint(aid, rid, step_idx, state_j, pending, leases) catch {
             e => return .Some(.Err(e)),
         }
-        let store = load_actor_store(c)
+        let store = load_actor_store(c) catch {
+            e => return .Some(.Err(e)),
+        }
         match find_actor_idx(store, ckpt.actor_id) {
             .Some(idx) => {
+                let prev = store.actors[idx]
+                if prev.status == .PausedForApproval || prev.status == .Rejected {
+                    return .Some(.Err(psy_types.PsyError.policy("cannot overwrite ${prev.status.as_str()} actor checkpoint '${ckpt.actor_id}'; resolve via actor_approve first")))
+                }
+                ckpt.resume_count = prev.resume_count
                 let _ = std.mem.replace(mut store.actors[idx], ckpt.clone())
             },
-            .None => store.actors.push(ckpt.clone()),
+            .None => {
+                if store.actors.len() >= MAX_ACTORS {
+                    return .Some(.Err(psy_types.PsyError.policy("actor store limit reached (max $MAX_ACTORS)")))
+                }
+                store.actors.push(ckpt.clone())
+            },
         }
         if (try save_actor_store(c, store)) is .Err(e) {
             return .Some(.Err(e))
@@ -65,10 +86,15 @@ pub fn handle_fleet_actor_action(
     }
 
     if act == "actor_approve" {
-        let aid = json_str(args, "actor_id", "")
+        let aid = json_str(args, "actor_id", "").trim()
         let dec = json_str(args, "decision", "approve")
-        let rev = json_str(args, "reviewer", "")
-        let store = load_actor_store(c)
+        let rev = json_str(args, "reviewer", "").trim()
+        if rev.is_empty() || psy_domain.ascii_lower(rev) == psy_domain.ascii_lower(aid) {
+            return .Some(.Err(psy_types.PsyError.policy("actor_approve requires a non-empty reviewer distinct from actor_id '$aid'")))
+        }
+        let store = load_actor_store(c) catch {
+            e => return .Some(.Err(e)),
+        }
         let .Some(idx) = find_actor_idx(store, aid) else {
             return .Some(.Err(psy_types.PsyError.not_found("actor checkpoint '$aid' not found")))
         }
@@ -79,12 +105,15 @@ pub fn handle_fleet_actor_action(
         if (try save_actor_store(c, store)) is .Err(e) {
             return .Some(.Err(e))
         }
+        let _ = platform_record_receipt(mut c, rev, "actor_approve", "actor_approve $dec on ${updated.actor_id}", updated.actor_id, updated.status.as_str(), updated.status == .Approved)
         return .Some(.Ok("{\"ok\":true,\"action\":\"actor_approve\",\"status\":\"${updated.status.as_str()}\",\"checkpoint\":${std.json.encode(updated)}}"))
     }
 
     if act == "actor_resume" {
-        let aid = json_str(args, "actor_id", "")
-        let store = load_actor_store(c)
+        let aid = json_str(args, "actor_id", "").trim()
+        let store = load_actor_store(c) catch {
+            e => return .Some(.Err(e)),
+        }
         let .Some(idx) = find_actor_idx(store, aid) else {
             return .Some(.Err(psy_types.PsyError.not_found("actor checkpoint '$aid' not found")))
         }
@@ -100,7 +129,9 @@ pub fn handle_fleet_actor_action(
     }
 
     if act == "actor_list" {
-        let store = load_actor_store(c)
+        let store = load_actor_store(c) catch {
+            e => return .Some(.Err(e)),
+        }
         let parts: Vec<str> = []
         for i in 0..store.actors.len() {
             parts.push(std.json.encode(store.actors[i]))

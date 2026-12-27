@@ -1,6 +1,60 @@
 namespace psy_net
 
-/// Discover an optional Phase 3 adapter binary.
+/// Minimal allowlisted environment for external adapter subprocesses (strips host secrets/tokens).
+fn scrubbed_adapter_env() -> Vec<str> needs { std.sys.Env } {
+    let allow = [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "LC_ALL",
+        "TERM",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "WINDIR",
+    ]
+    let out: Vec<str> = []
+    for i in 0..allow.len() {
+        let k = allow[i]
+        if std.sys.Env.var(k) is .Some(v) {
+            if !v.contains("\0") {
+                out.push("$k=$v")
+            }
+        }
+    }
+    out
+}
+
+/// Reject empty, control-byte, or leading-`-` CLI path arguments to prevent positional flag injection.
+pub fn validate_safe_cli_path(p: str) -> str fails { psy_types.PsyError } {
+    let t = p.trim()
+    if t.is_empty() {
+        fail psy_types.PsyError.invalid("CLI path argument must not be empty")
+    }
+    if t.byte(0) == 45u8 {
+        fail psy_types.PsyError.invalid("CLI path argument must not begin with '-': '$t'")
+    }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < 32u8 || b == 127u8 {
+            fail psy_types.PsyError.invalid("CLI path argument must not contain control characters")
+        }
+    }
+    t.clone()
+}
+
+/// Clamp timeout milliseconds to `[1, 600_000]` before converting to nanoseconds (avoids u64 overflow).
+fn clamp_timeout_ns(timeout_ms: u64, default_ms: u64) -> u64 {
+    let base = if timeout_ms == 0u64 { default_ms } else { timeout_ms }
+    let capped = if base > 600_000u64 { 600_000u64 } else { base }
+    capped * 1_000_000u64
+}
+
+/// Discover an optional Phase 3/4 adapter binary.
 /// When `env_var` is explicitly set to a non-empty value, honors only that path
 /// (returning `.None` if missing so callers can force offline mode).
 fn discover_adapter_bin(env_var: str, bin_name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
@@ -15,10 +69,18 @@ fn discover_adapter_bin(env_var: str, bin_name: str) -> Option<str> needs { std.
             }
         }
     }
-    if std.sys.Env.var("HOME") is .Some(h) {
-        let local_cand = "$h/.local/bin/$bin_name"
+    let home_opt: Option<str> = match std.sys.Env.var("HOME") {
+        .Some(h) if !h.trim().is_empty() => .Some(h),
+        _ => std.sys.Env.var("USERPROFILE"),
+    }
+    if home_opt is .Some(h) {
+        let local_cand = std.path.join(std.path.join(h, ".local/bin"), bin_name)
         if file_exists_quiet(local_cand) {
             return .Some(local_cand)
+        }
+        let local_exe = std.path.join(std.path.join(h, ".local/bin"), "${bin_name}.exe")
+        if file_exists_quiet(local_exe) {
+            return .Some(local_exe)
         }
     }
     if find_in_path_filtered(bin_name, true) is .Some(found) {
@@ -78,6 +140,7 @@ pub fn run_blood_mcp_call(
         },
     }
     let cmd = std.sys.command(resolved)
+    cmd.env = .Some(scrubbed_adapter_env())
     let opts = std.sys.SpawnOptions {
         stdin: .Pipe,
         stdout: .Capture,
@@ -97,12 +160,32 @@ pub fn run_blood_mcp_call(
         closed: false,
         rx_buf: "",
     }
-    let wait_ms = if timeout_ms == 0u64 { 30000u64 } else { timeout_ms }
+    let wait_ms = if timeout_ms == 0u64 { 30000u64 } else if timeout_ms > 600_000u64 { 600_000u64 } else { timeout_ms }
     let clean_args = if args_json.trim().is_empty() { "{}" } else { args_json.trim() }
+    if clean_args.contains("\n") || clean_args.contains("\r") || clean_args.contains("\0") {
+        sess.close()
+        fail psy_types.PsyError.invalid("blood-mcp arguments must not contain newlines or NUL bytes")
+    }
+    let arg_bytes = std.bytes.of_str(clean_args)
+    let arg_cur = std.json.Cursor.new(arg_bytes.view_of())
+    let arg_kind = arg_cur.kind() catch {
+        std.json.Bad { .. } => {
+            sess.close()
+            fail psy_types.PsyError.invalid("blood-mcp arguments must be a valid JSON object")
+        }
+    }
+    if arg_kind != .Object {
+        sess.close()
+        fail psy_types.PsyError.invalid("blood-mcp arguments must be a JSON object")
+    }
     let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"blood-orgy\",\"version\":\"${psy_types.VERSION}\"}}}"
     let res = try {
         acp_write_line(mut sess, init_req)?
-        let _ = acp_wait_response(mut sess, 1u64, wait_ms)?
+        let init_resp = acp_wait_response(mut sess, 1u64, wait_ms)?
+        if init_resp.contains("\"error\"") {
+            fail psy_types.PsyError.protocol("blood-mcp initialize returned error: $init_resp")
+        }
+        acp_write_line(mut sess, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\",\"params\":{}}")?
         let call_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(tool_name.trim())},\"arguments\":$clean_args}}"
         acp_write_line(mut sess, call_req)?
         acp_wait_response(mut sess, 2u64, wait_ms)?

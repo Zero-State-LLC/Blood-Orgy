@@ -24,10 +24,11 @@ pub fn find_executable_in_path(exe: str) -> Option<str> needs { std.sys.Env, std
         .Some(p) => p,
         .None => return .None,
     }
-    let dirs = path_var.split(":")
+    let sep = if path_var.contains(";") && !path_var.starts_with("/") { ";" } else { ":" }
+    let dirs = path_var.split(sep)
     for i in 0..dirs.len() {
         let d = dirs[i].trim()
-        if d.is_empty() {
+        if d.is_empty() || d == "." || (sep == ":" && (d.starts_with("/mnt/") || !d.starts_with("/"))) {
             continue
         }
         let cand = std.path.join(d, trimmed)

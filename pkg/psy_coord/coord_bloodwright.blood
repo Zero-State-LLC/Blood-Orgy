@@ -111,7 +111,7 @@ pub fn bw_navigate(
             ]
             let res = try s.step(act, "full", false, 15000u64)
             let snap_tuple = bw_obs_to_json(s.last_obs)
-            put_bw_session(mut c, move s)
+            if s.is_available() { put_bw_session(mut c, move s) } else { s.close() }
             c.last_dom_elements_json = snap_tuple.0
             c.last_dom_url = if snap_tuple.1.is_empty() { url.clone() } else { snap_tuple.1 }
             match res {
@@ -141,7 +141,7 @@ pub fn bw_snapshot(
             let mode = if full { "full" } else { "delta" }
             let res = try s.step(empty_acts.view_of(), mode, false, 10000u64)
             let snap_tuple = bw_obs_to_json(s.last_obs)
-            put_bw_session(mut c, move s)
+            if s.is_available() { put_bw_session(mut c, move s) } else { s.close() }
             c.last_dom_elements_json = snap_tuple.0.clone()
             if !snap_tuple.1.is_empty() {
                 c.last_dom_url = snap_tuple.1.clone()
@@ -169,7 +169,7 @@ pub fn bw_click(
             let act: [psy_net.BloodwrightAction; 1] = [bw_build_action(op, target, "")]
             let res = try s.step(act, "delta", false, 10000u64)
             let snap_tuple = bw_obs_to_json(s.last_obs)
-            put_bw_session(mut c, move s)
+            if s.is_available() { put_bw_session(mut c, move s) } else { s.close() }
             c.last_dom_elements_json = snap_tuple.0
             if !snap_tuple.1.is_empty() { c.last_dom_url = snap_tuple.1 }
             match res {
@@ -199,7 +199,7 @@ pub fn bw_fill(
             let act: [psy_net.BloodwrightAction; 1] = [bw_build_action("fill", target, text)]
             let res = try s.step(act, "delta", false, 10000u64)
             let snap_tuple = bw_obs_to_json(s.last_obs)
-            put_bw_session(mut c, move s)
+            if s.is_available() { put_bw_session(mut c, move s) } else { s.close() }
             c.last_dom_elements_json = snap_tuple.0
             if !snap_tuple.1.is_empty() { c.last_dom_url = snap_tuple.1 }
             match res {
@@ -229,7 +229,7 @@ pub fn bw_press(
             let act: [psy_net.BloodwrightAction; 1] = [bw_build_action("press", target, key)]
             let res = try s.step(act, "delta", false, 10000u64)
             let snap_tuple = bw_obs_to_json(s.last_obs)
-            put_bw_session(mut c, move s)
+            if s.is_available() { put_bw_session(mut c, move s) } else { s.close() }
             c.last_dom_elements_json = snap_tuple.0
             if !snap_tuple.1.is_empty() { c.last_dom_url = snap_tuple.1 }
             match res {
@@ -261,7 +261,7 @@ pub fn bw_wait_text(
             let act: [psy_net.BloodwrightAction; 1] = [bw_build_action("expectText", tgt, text)]
             let wait_ms = if timeout_ms == 0u64 { 5000u64 } else { timeout_ms }
             let res = try s.step(act, "none", false, wait_ms)
-            put_bw_session(mut c, move s)
+            if s.is_available() { put_bw_session(mut c, move s) } else { s.close() }
             match res {
                 .Ok(rep) => rep.ok,
                 .Err(_) => false,
@@ -282,7 +282,7 @@ pub fn bw_fill_form_batch(
             let s = move s_val
             let res = try s.step(actions, "delta", false, 15000u64)
             let snap_tuple = bw_obs_to_json(s.last_obs)
-            put_bw_session(mut c, move s)
+            if s.is_available() { put_bw_session(mut c, move s) } else { s.close() }
             c.last_dom_elements_json = snap_tuple.0
             if !snap_tuple.1.is_empty() { c.last_dom_url = snap_tuple.1 }
             match res {
