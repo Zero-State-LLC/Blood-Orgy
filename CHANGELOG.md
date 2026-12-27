@@ -2,6 +2,12 @@
 
 All notable changes to `Psycursis-blood` are documented in this file.
 
+## [9.3.1] - 2026-12-27 — Tailscale Host Parity & Local `pawl-blood` Verification
+
+### Added
+- **Tailscale `Host` & pure `is_tailscale_host` parity (PR #23):** Added `caps: []` `psy_domain.is_tailscale_host` (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`, `*.ts.net` MagicDNS with spoofing/CTL guards), `psy_net.check_host_allowed_with_origins` (wired in `http_server.blood` for `tailscale serve` behind `--allowed-origins`), unit tests (`183/183` release tests), and `docs/REMOTE_SEATS_AND_TAILSCALE.md`.
+- **Full local `g10_pawl_blood.sh` verification:** Native `pawl-blood` built with LLVM 18.1.8 passes `g10_pawl_blood.sh` locally (`g1..g10` green, `-O3` binary `4,008,304 B` / `3.82 MiB` < `5 MiB`).
+
 ## [9.3.0] - 2026-12-26 — Sovereign Visual Reflex Engine (ADR-0007 / Spec 07)
 
 ### Added — ADR-0007 / Spec 07 (PR #21)
