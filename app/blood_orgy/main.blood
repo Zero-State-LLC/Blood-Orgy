@@ -312,15 +312,8 @@ priv fn parse_args(args: Vec<str>) -> CliOpts {
     o
 }
 
-priv fn env_with_legacy(primary: str, legacy: str) -> Option<str> needs { std.sys.Env } {
-    match std.sys.Env.var_non_empty(primary) {
-        .Some(v) => .Some(v),
-        .None => std.sys.Env.var_non_empty(legacy),
-    }
-}
-
 priv fn daemon_dir() -> str needs { std.sys.Env } {
-    if env_with_legacy("BLOOD_ORGY_DAEMON_DIR", "PSYCURSIS_DAEMON_DIR") is .Some(d) {
+    if psy_storage.env_with_legacy("BLOOD_ORGY_DAEMON_DIR", "PSYCURSIS_DAEMON_DIR") is .Some(d) {
         return d
     }
     psy_storage.default_state_dir()
@@ -1161,7 +1154,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
 
     let xade_mem_opt: Option<str> = match opts.xade_memory {
         .Some(p) => .Some(p),
-        .None => env_with_legacy("BLOOD_ORGY_XADE_MEMORY", "PSYCURSIS_XADE_MEMORY"),
+        .None => psy_storage.env_with_legacy("BLOOD_ORGY_XADE_MEMORY", "PSYCURSIS_XADE_MEMORY"),
     }
     if xade_mem_opt is .Some(mp) {
         match try psy_storage.import_markdown_memory(mut coord.memory, mp) {
@@ -1172,7 +1165,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
 
     let otlp_ep_opt: Option<str> = match opts.otlp_endpoint {
         .Some(ep) => .Some(ep),
-        .None => match env_with_legacy("BLOOD_ORGY_OTLP_ENDPOINT", "PSYCURSIS_OTLP_ENDPOINT") {
+        .None => match psy_storage.env_with_legacy("BLOOD_ORGY_OTLP_ENDPOINT", "PSYCURSIS_OTLP_ENDPOINT") {
             .Some(ep) => .Some(ep),
             .None => std.sys.Env.var_non_empty("OTEL_EXPORTER_OTLP_ENDPOINT"),
         },
@@ -1180,7 +1173,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     if otlp_ep_opt is .Some(ep) {
         let otlp_tok: Option<str> = match opts.otlp_bearer_token {
             .Some(t) => .Some(t),
-            .None => env_with_legacy("BLOOD_ORGY_OTLP_BEARER_TOKEN", "PSYCURSIS_OTLP_BEARER_TOKEN"),
+            .None => psy_storage.env_with_legacy("BLOOD_ORGY_OTLP_BEARER_TOKEN", "PSYCURSIS_OTLP_BEARER_TOKEN"),
         }
         let otlp_svc = match opts.otlp_service_name {
             .Some(s) => s,
@@ -1191,7 +1184,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         }
         let otlp_env = match opts.otlp_env {
             .Some(e) => e,
-            .None => match env_with_legacy("BLOOD_ORGY_ENV", "PSYCURSIS_ENV") {
+            .None => match psy_storage.env_with_legacy("BLOOD_ORGY_ENV", "PSYCURSIS_ENV") {
                 .Some(e) => e,
                 .None => "local",
             },

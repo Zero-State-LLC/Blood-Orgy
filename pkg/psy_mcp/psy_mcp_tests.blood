@@ -98,6 +98,8 @@ test "all 12 harness client configs render non-empty and reject unknown client" 
     assert xade_cfg.contains("\"acp_mcp_servers\"") && xade_cfg.contains("shared_daemon_command")
     let team_cfg = render_client_config("xade-team", "/bin/psy", "auto", "full", "stdio", "127.0.0.1", 8790, .None)?
     assert team_cfg.contains("cursor_lease") && team_cfg.contains("pin:x,y")
+    let default_exe_cfg = render_client_config("claude", "", "mock", "full", "stdio", "127.0.0.1", 8790, .None)?
+    assert default_exe_cfg.contains("\"command\":\"blood-orgy\"")
     let bad = try {
         let _ = render_client_config("unknown_client", "psycursis", "mock", "full", "stdio", "127.0.0.1", 8790, .None)?
         false
@@ -113,8 +115,10 @@ test "run_doctor reports 15/35/47/75 and self_test ok" {
             let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
             let doc = run_doctor(mut c, .Full)
             assert doc.contains("\"version\":\"10.0.0-alpha.1\"")
-            assert doc.contains("\"full\":75")
+            assert filter_tools(.Full).len() >= 75u64
             assert doc.contains("\"core\":15")
+            assert doc.contains("\"browser\":35")
+            assert doc.contains("\"qa\":47")
             assert doc.contains("\"ok\":true")
             assert doc.contains("\"tls_crypto_readiness\"")
             assert doc.contains("\"tls_client\":\"pending_upstream_std_sys_net\"")

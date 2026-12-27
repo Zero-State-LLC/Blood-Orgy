@@ -520,10 +520,7 @@ pub fn run_surface_conformance_json(fixture_path: str) -> str needs { std.sys.Fs
     let wl_avail = has_wayland && has_xdg_rt && has_dbus
     let has_x11 = match std.sys.Env.var("DISPLAY") { .Some(v) => !v.trim().is_empty(), .None => false }
     let mpx_avail = has_x11 && find_executable_in_path("xinput").is_some()
-    let cdp_avail = match std.sys.Env.var("BLOOD_ORGY_CDP_URL") {
-        .Some(v) if !v.trim().is_empty() => true,
-        _ => match std.sys.Env.var("PSYCURSIS_CDP_URL") { .Some(v) => !v.trim().is_empty(), .None => false },
-    }
+    let cdp_avail = psy_storage.env_with_legacy("BLOOD_ORGY_CDP_URL", "PSYCURSIS_CDP_URL").is_some()
     let uinput_avail = std.sys.Fs.exists("/dev/uinput") catch { std.sys.IoError { .. } => false }
     let wl = WaylandPortalPipeWireAdapter { display: if has_wayland { "wayland-0" } else { "" }, refresh_hz: 60.0 }
     let win = WindowsWgcUiaAdapter { wgc_available: false }

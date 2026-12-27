@@ -3,7 +3,7 @@
 Core surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis), generated from the single-source protected registry `pkg/psy_mcp/catalog.blood`:
 
 - **75 annotated tools** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
-- **4 pinned profiles + 2 lean projections:** `core` (**15**), `browser` (**35**), `qa` (**47**), `full` (**75**); `cua` (**12**) and `reflex` (**5**, via `McpServerConfig.reflex_profile` in `pkg/psy_mcp/mcp.blood`, keeping `catalog.blood` untouched)
+- **4 pinned profiles + 2 lean projections:** `core` (**15**), `browser` (**35**), `qa` (**47**), `full` (**75+**); `cua` (**12**) and `reflex` (**5**, via `McpServerConfig.reflex_profile` in `pkg/psy_mcp/mcp.blood`, keeping `catalog.blood` untouched)
 - **14 live resources** (`psycursis://*`)
 - **5 workflow prompts**
 - **Protocol versions:** `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`

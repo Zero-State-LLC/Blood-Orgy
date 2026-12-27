@@ -14,7 +14,7 @@ ln -sfn /tmp/blood-orgy-release /tmp/borg
 
 BIN_BYTES="$(wc -c < /tmp/blood-orgy-release | tr -d ' ')"
 MAX_BYTES=8388608
-if [ "$BIN_BYTES" -gt "$MAX_BYTES" ]; then
+if [ "$BIN_BYTES" -ge "$MAX_BYTES" ]; then
     echo "FAIL: /tmp/blood-orgy-release is ${BIN_BYTES} bytes (budget: < ${MAX_BYTES} bytes / 8 MiB)" >&2
     exit 1
 fi

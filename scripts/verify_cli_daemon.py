@@ -33,7 +33,8 @@ def main() -> None:
     doc_raw = run([b, "--doctor"]).stdout
     doc = json.loads(doc_raw)
     assert doc.get("version") == expected_ver, f"unexpected --doctor version: {doc_raw}"
-    assert doc.get("profile_counts", {}).get("full", 0) >= 75, f"unexpected --doctor profile_counts: {doc_raw}"
+    pc = doc.get("profile_counts", {})
+    assert pc.get("core") == 15 and pc.get("browser") == 35 and pc.get("qa") == 47 and pc.get("full", 0) >= 75, f"unexpected --doctor profile_counts: {doc_raw}"
     assert "ecosystem" in doc and "wave0" in doc["ecosystem"], f"missing --doctor ecosystem section: {doc_raw}"
 
     alias_dir = tempfile.mkdtemp(prefix="borg-alias-")

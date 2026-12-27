@@ -40,7 +40,7 @@ Write-Host "PowerShell edition: $($PSVersionTable.PSEdition) $($PSVersionTable.P
 # ---------------------------------------------------------------------------
 $versionOut = (& $resolvedBin --version | Out-String).Trim()
 Assert-True ($LASTEXITCODE -eq 0) "--version exited with code $LASTEXITCODE"
-Assert-True ($versionOut -match '^(blood-orgy|psycursis)\s+\d+\.\d+\.\d+') "unexpected --version output: $versionOut"
+Assert-True ($versionOut -match '^blood-orgy\s+\d+\.\d+\.\d+') "unexpected --version output: $versionOut"
 Write-Host "ok: --version => $versionOut"
 
 $doctorRaw = (& $resolvedBin --doctor | Out-String).Trim()
@@ -48,7 +48,7 @@ Assert-True ($LASTEXITCODE -eq 0) "--doctor exited with code $LASTEXITCODE"
 $doctor = $doctorRaw | ConvertFrom-Json
 Assert-True ($doctor.PSObject.Properties.Name -contains 'self_test' -and $null -ne $doctor.self_test) "--doctor missing self_test field"
 Assert-True ([bool]$doctor.self_test.ok) "--doctor self_test.ok is not true: $doctorRaw"
-Assert-True ($doctor.PSObject.Properties.Name -contains 'profile_counts' -and $doctor.profile_counts.full -ge 75) "--doctor profile_counts.full expected >= 75"
+Assert-True ($doctor.PSObject.Properties.Name -contains 'profile_counts' -and $doctor.profile_counts.core -eq 15 -and $doctor.profile_counts.browser -eq 35 -and $doctor.profile_counts.qa -eq 47 -and $doctor.profile_counts.full -ge 75) "--doctor profile_counts expected 15/35/47/75+"
 Assert-True ($doctor.PSObject.Properties.Name -contains 'ecosystem' -and $null -ne $doctor.ecosystem) "--doctor missing ecosystem object"
 Assert-True ($doctor.PSObject.Properties.Name -contains 'capabilities' -and $null -ne $doctor.capabilities) "--doctor missing capabilities object"
 Write-Host "ok: --doctor => version=$($doctor.version) full=$($doctor.profile_counts.full) self_test.ok=$($doctor.self_test.ok)"

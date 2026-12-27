@@ -613,13 +613,8 @@ pub fn NocaLiteBackend.discover_binary(
             return .Some(b.trim())
         }
     }
-    if std.sys.Env.var("BLOOD_ORGY_NOCA_BIN") is .Some(eb) {
-        if !eb.trim().is_empty() && fs_exists_quiet(eb.trim()) {
-            return .Some(eb.trim())
-        }
-    }
-    if std.sys.Env.var("PSYCURSIS_NOCA_BIN") is .Some(eb) {
-        if !eb.trim().is_empty() && fs_exists_quiet(eb.trim()) {
+    if psy_storage.env_with_legacy("BLOOD_ORGY_NOCA_BIN", "PSYCURSIS_NOCA_BIN") is .Some(eb) {
+        if fs_exists_quiet(eb.trim()) {
             return .Some(eb.trim())
         }
     }

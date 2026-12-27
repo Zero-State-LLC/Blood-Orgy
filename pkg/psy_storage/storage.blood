@@ -6,16 +6,16 @@ pub const STORAGE_READY: bool = true
 /// Pure precedence resolver for the state directory:
 /// `BLOOD_ORGY_HOME` -> `PSYCURSIS_HOME` -> `$HOME/.blood-orgy` -> `.blood-orgy`.
 pub fn resolve_state_dir(
-    bo_home: Option<str>,
-    psy_home: Option<str>,
+    blood_orgy_home: Option<str>,
+    psycursis_home: Option<str>,
     home: Option<str>,
 ) -> str {
-    if bo_home is .Some(dir) {
+    if blood_orgy_home is .Some(dir) {
         if !dir.is_empty() {
             return dir.clone()
         }
     }
-    if psy_home is .Some(dir) {
+    if psycursis_home is .Some(dir) {
         if !dir.is_empty() {
             return dir.clone()
         }
@@ -26,6 +26,14 @@ pub fn resolve_state_dir(
         }
     }
     ".blood-orgy"
+}
+
+/// Read `primary` env var if non-empty, otherwise fall back to `legacy`.
+pub fn env_with_legacy(primary: str, legacy: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty(primary) {
+        .Some(v) => .Some(v),
+        .None => std.sys.Env.var_non_empty(legacy),
+    }
 }
 
 /// Resolve the default Blood-Orgy state directory from `BLOOD_ORGY_HOME`,

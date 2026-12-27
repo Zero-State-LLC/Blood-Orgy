@@ -13,7 +13,7 @@ Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Blo
 
 ```mermaid
 flowchart TB
-  TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (9.3.1)"]
+  TYPES["pkg/psy_types\ncaps: []\nmodels, errors, tuning, VERSION (10.0.0-alpha.1)"]
   VISION["pkg/psy_vision\ncaps: []\nPNG, diff, SSIM/dHash, Boids/Kerr/Beltrami,\ncoherence, reflex_vision"]
   DOMAIN["pkg/psy_domain\ncaps: []\npolicy, taint_firewall, shadow_cascade, reflex_core,\nstarlark_vm, wasm_vm, ag_ui_pawl, overlay_watch"]
   STORAGE["pkg/psy_storage\ncaps: [Fs, Env, Random, Clock]\natomic I/O, ActionCache, AuthProfileStore, Trace"]

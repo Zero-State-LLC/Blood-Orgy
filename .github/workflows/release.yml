@@ -173,7 +173,7 @@ jobs:
           blood build blood_orgy.main --opt 3 -o "release-assets/${OUTPUT_NAME}"
           chmod +x "release-assets/${OUTPUT_NAME}"
           bin_bytes="$(wc -c < "release-assets/${OUTPUT_NAME}" | tr -d ' ')"
-          test "$bin_bytes" -le 8388608 || { echo "FAIL: release binary ${bin_bytes} > 8 MiB" >&2; exit 1; }
+          test "$bin_bytes" -lt 8388608 || { echo "FAIL: release binary ${bin_bytes} >= 8 MiB" >&2; exit 1; }
           "release-assets/${OUTPUT_NAME}" --version
           ls -lh release-assets
 
@@ -192,8 +192,8 @@ jobs:
             throw "blood build exited with code $LASTEXITCODE"
           }
           $binBytes = (Get-Item $outPath).Length
-          if ($binBytes -gt 8388608) {
-            throw "Release binary $outPath is $binBytes bytes (> 8 MiB budget)"
+          if ($binBytes -ge 8388608) {
+            throw "Release binary $outPath is $binBytes bytes (>= 8 MiB budget)"
           }
           & (Join-Path (Resolve-Path '.').Path $outPath) --version
           if ($LASTEXITCODE -ne 0) {

@@ -1220,10 +1220,7 @@ pub fn tool_cdp_state_checkpoint(
 ) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     let name = json_str(args, "name", "")
-    let pass_env: Option<str> = match std.sys.Env.var_non_empty("BLOOD_ORGY_PROFILE_PASSPHRASE") {
-        .Some(p) => .Some(p),
-        .None => std.sys.Env.var_non_empty("PSYCURSIS_PROFILE_PASSPHRASE"),
-    }
+    let pass_env = psy_storage.env_with_legacy("BLOOD_ORGY_PROFILE_PASSPHRASE", "PSYCURSIS_PROFILE_PASSPHRASE")
     let pass_opt: Option<str> = match json_str_opt(args, "passphrase") {
         .Some(p) => if p.is_empty() { pass_env } else { .Some(p) },
         .None => pass_env,
