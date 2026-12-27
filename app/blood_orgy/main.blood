@@ -490,12 +490,13 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     let xade_root = "."
     let xade_bin: Option<str> = .None
     let bmcp_tool = "check"
-    let bmcp_bin: Option<str> = .None
+    let adapter_bin: Option<str> = .None
     let scan_path = "."
     let sandbox_cmd = ""
     let reel_engine = "bloodmotion"
     let reel_title = "Swarmsight Proof Reel"
     let reel_out = "reel.mp4"
+    let reel_events_path = ""
     let pos: Vec<str> = []
     let i: u64 = 1
     while i < opts.sub_args.len() {
@@ -529,7 +530,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             bmcp_tool = nv.clone()
             i = i + 2
         } else if a == "--bin" && i + 1 < opts.sub_args.len() {
-            bmcp_bin = .Some(nv.clone())
+            adapter_bin = .Some(nv.clone())
             i = i + 2
         } else if a == "--path" && i + 1 < opts.sub_args.len() {
             scan_path = nv.clone()
@@ -545,6 +546,9 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             i = i + 2
         } else if a == "--out" && i + 1 < opts.sub_args.len() {
             reel_out = nv.clone()
+            i = i + 2
+        } else if a == "--events" && i + 1 < opts.sub_args.len() {
+            reel_events_path = nv.clone()
             i = i + 2
         } else if a == "--host" && i + 1 < opts.sub_args.len() {
             host = nv.clone()
@@ -634,7 +638,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
 
     if action == "blood-check" {
         let args_json = "{\"root\":${std.json.encode(xade_root)}}"
-        let out_res = psy_net.run_blood_mcp_call(bmcp_tool, args_json, bmcp_bin, 30000u64) catch {
+        let out_res = psy_net.run_blood_mcp_call(bmcp_tool, args_json, adapter_bin, 30000u64) catch {
             e => {
                 std.sys.Stdio.eprintln("blood-orgy do blood-check: ${e.message}")
                 return 2
@@ -645,10 +649,10 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     }
 
     if action == "scan-secrets" {
-        let has_explicit_bin = match bmcp_bin { .Some(p) => !p.trim().is_empty(), .None => false }
+        let has_explicit_bin = match adapter_bin { .Some(p) => !p.trim().is_empty(), .None => false }
         let use_external = has_explicit_bin || psy_net.discover_bloodleaks().is_some()
         if use_external {
-            let out_res = psy_net.run_bloodleaks_scan(scan_path, bmcp_bin, 30000u64) catch {
+            let out_res = psy_net.run_bloodleaks_scan(scan_path, adapter_bin, 30000u64) catch {
                 e => {
                     std.sys.Stdio.eprintln("blood-orgy do scan-secrets: ${e.message}")
                     return 2
@@ -678,7 +682,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     }
 
     if action == "sandbox-exec" {
-        let out_res = psy_net.run_bashkit_exec(sandbox_cmd, bmcp_bin, 30000u64) catch {
+        let out_res = psy_net.run_bashkit_exec(sandbox_cmd, adapter_bin, 30000u64) catch {
             e => {
                 std.sys.Stdio.eprintln("blood-orgy do sandbox-exec: ${e.message}")
                 return 2
@@ -694,15 +698,29 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             return 2
         }
         let html_path = if reel_out.ends_with(".html") { reel_out.clone() } else { "${reel_out}.html" }
-        let html = psy_domain.render_proof_reel_html(reel_title, "[]")
+        let reel_events = if reel_events_path.trim().is_empty() {
+            "[]"
+        } else {
+            std.sys.Fs.read_text(reel_events_path.trim()) catch {
+                std.sys.IoError { kind, .. } => {
+                    std.sys.Stdio.eprintln("blood-orgy do reel: failed to read --events '$reel_events_path': ${kind.message()}")
+                    return 2
+                },
+                _ => {
+                    std.sys.Stdio.eprintln("blood-orgy do reel: failed to decode --events '$reel_events_path' as UTF-8")
+                    return 2
+                },
+            }
+        }
+        let html = psy_domain.render_proof_reel_html(reel_title, reel_events)
         if (try psy_storage.atomic_write_text(html_path, html)) is .Err(e) {
             std.sys.Stdio.eprintln("blood-orgy do reel: failed to write storyboard: ${e.message}")
             return 2
         }
-        let has_explicit_bin = match bmcp_bin { .Some(p) => !p.trim().is_empty(), .None => false }
+        let has_explicit_bin = match adapter_bin { .Some(p) => !p.trim().is_empty(), .None => false }
         let discovered = if reel_engine == "bloodmotion" { psy_net.discover_bloodmotion() } else { psy_net.discover_bloodshot() }
         if has_explicit_bin || discovered.is_some() {
-            let out_res = psy_net.run_proof_reel_render(reel_engine, html_path, reel_out, bmcp_bin, 60000u64) catch {
+            let out_res = psy_net.run_proof_reel_render(reel_engine, html_path, reel_out, adapter_bin, 60000u64) catch {
                 e => {
                     std.sys.Stdio.eprintln("blood-orgy do reel: ${e.message}")
                     return 2
@@ -716,7 +734,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     }
 
     if action == "tui" {
-        let tui_bin: Option<str> = match bmcp_bin {
+        let tui_bin: Option<str> = match adapter_bin {
             .Some(p) if !p.trim().is_empty() => {
                 let pt = p.trim()
                 let ex = std.sys.Fs.exists(pt) catch { std.sys.IoError { .. } => false }

@@ -187,9 +187,12 @@ pub fn simulate_raft_lease_election(
 
 priv fn drain_yamux(mut src: yamux.Session, mut dst: yamux.Session) -> u64 fails { psy_types.PsyError } {
     let total: u64 = 0u64
-    let chunk = src.outgoing()
-    let n = chunk.len()
-    if n > 0u64 {
+    for _ in 0..64u64 {
+        let chunk = src.outgoing()
+        let n = chunk.len()
+        if n == 0u64 {
+            break
+        }
         let copy = std.bytes.Bytes.new()
         copy.push_bytes(chunk)
         src.sent(n)
@@ -237,8 +240,13 @@ pub fn yamux_loopback_roundtrip(
     for i in 0..stream_ids.len() {
         let sid = stream_ids[i]
         read_buf.clear()
-        let _ = server.read(sid, mut read_buf, 65536u64) catch {
-            _ => fail psy_types.PsyError.internal("yamux server read failed"),
+        for _ in 0..256u64 {
+            let got = server.read(sid, mut read_buf, 65536u64) catch {
+                _ => fail psy_types.PsyError.internal("yamux server read failed"),
+            }
+            if got == 0u64 {
+                break
+            }
         }
         received.push(std.bytes.to_str(read_buf.clone()) catch { _ => fail psy_types.PsyError.protocol("invalid UTF-8 yamux stream payload") })
     }

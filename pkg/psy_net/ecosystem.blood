@@ -4,8 +4,11 @@ fn discover_tool_bin(env_var: str, bin_name: str) -> Option<str> needs { std.sys
     if !env_var.is_empty() {
         if std.sys.Env.var(env_var) is .Some(p) {
             let pt = p.trim()
-            if !pt.is_empty() && file_exists_quiet(pt) {
-                return .Some(pt.clone())
+            if !pt.is_empty() {
+                if file_exists_quiet(pt) {
+                    return .Some(pt.clone())
+                }
+                return .None
             }
         }
     }
@@ -60,7 +63,7 @@ pub fn discover_ecosystem_json() -> str needs { std.sys.Env, std.sys.Fs } {
 
     let phase4 = "{\"yamux\":{\"rev\":\"341199cc\",\"caps\":\"[]\",\"license\":\"MIT\"},\"raft\":{\"rev\":\"3b460e93\",\"caps\":\"[]\",\"license\":\"MIT\"},\"bloodmotion\":$bmot,\"bloodshot\":$bshot,\"batatui\":$bat,\"blood_rtc\":{\"bin\":$brtc,\"experimental_unaudited\":true},\"blood_transfusion\":$btr,\"blood_infer\":$binfer,\"llama_blood\":$lblood,\"bloodleaks\":$bleak,\"bashkit\":$bkit}"
 
-    let planned = "[\"adonm/blood-inet\",\"adonm/blood-hnsw\",\"adonm/blood-bm25\",\"AnonJon/blood-yamux\",\"AnonJon/blood-raft\",\"0xkernveil/BloodDB\"]"
+    let planned = "[\"adonm/blood-inet\",\"adonm/blood-hnsw\",\"adonm/blood-bm25\",\"0xkernveil/BloodDB\"]"
     let policy = "MIT/Apache-2.0 only; zero MITNC-1.0/GPL/unlicensed vendoring"
     "{\"wave0\":$wave0,\"phase2\":$phase2,\"phase3\":$phase3,\"phase4\":$phase4,\"optional_adapters\":$adapters,\"pure_caps_planned\":$planned,\"license_policy\":\"$policy\"}"
 }
