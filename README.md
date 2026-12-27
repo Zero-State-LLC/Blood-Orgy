@@ -105,6 +105,17 @@ app/psycursis/      Entry binary: CLI flags, bench, reflex-bench, overlay-probe,
 
 See [docs/ATLAS.md](./docs/ATLAS.md), [docs/BENCHMARKS.md](./docs/BENCHMARKS.md), [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), [docs/MCP_TOOLS.md](./docs/MCP_TOOLS.md), [GLOSSARY.md](./GLOSSARY.md), [CODING_STANDARDS.md](./CODING_STANDARDS.md), [docs/adr/](./docs/adr/), and [docs/specs/](./docs/specs/).
 
+## Observability with Devour (OTLP + Prometheus)
+
+`psycursis-blood` supports **opt-in, zero-dependency OTLP/HTTP JSON** export for [`fahmiirsyadk/devour`](https://github.com/fahmiirsyadk/devour) (`127.0.0.1:4318`) and standard collectors alongside expanded Prometheus exposition on `GET /metrics`:
+
+```bash
+devour serve --uptime examples/devour-uptime.json
+psycursis-blood --transport http --port 8790 --otlp-endpoint http://127.0.0.1:4318
+```
+
+Supports `--otlp-endpoint`, `--otlp-bearer-token`, `--otlp-service-name`, `--otlp-env` (env fallbacks: `PSYCURSIS_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`, `PSYCURSIS_OTLP_BEARER_TOKEN`).
+
 ## License
 
 Apache License 2.0 — Copyright © 2026 Zero-State LLC. See [LICENSE](./LICENSE) and [NOTICE](./NOTICE).

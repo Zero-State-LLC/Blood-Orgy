@@ -39,6 +39,7 @@ pub struct PlatformState {
     pub pawl_caged: bool,
     pub recent_action_timestamps_ms: Vec<i64>,
     pub active_parallel_fanout: u32,
+    pub taint_blocks_total: u64,
 }
 
 pub const MAX_ROOMS: u64 = 256u64
@@ -364,6 +365,7 @@ pub fn PlatformState.new() -> PlatformState {
         pawl_caged: false,
         recent_action_timestamps_ms: [],
         active_parallel_fanout: 0u32,
+        taint_blocks_total: 0u64,
     }
 }
 
@@ -551,9 +553,12 @@ pub fn platform_eval_firewall(
         recent_count,
         parallel_fanout,
     )
-    if !dec.allowed && dec.trigger_pawl_catch {
-        c.platform.pawl_caged = true
-        c.paused = true
+    if !dec.allowed {
+        c.platform.taint_blocks_total = c.platform.taint_blocks_total + 1u64
+        if dec.trigger_pawl_catch {
+            c.platform.pawl_caged = true
+            c.paused = true
+        }
     }
     dec
 }
