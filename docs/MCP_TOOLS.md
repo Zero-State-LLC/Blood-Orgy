@@ -1,4 +1,4 @@
-# MCP Tools, Resources & Prompts (v10.0.0-beta.1)
+# MCP Tools, Resources & Prompts (v10.0.0)
 
 Core surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis), generated from the single-source protected registry `pkg/psy_mcp/catalog.blood`:
 
@@ -98,5 +98,12 @@ All new capabilities attach additively without modifying `pkg/psy_mcp/catalog.bl
 - **`--print-config blood-mcp`:** Emits ready-to-paste stdio MCP config JSON for `AndreaGriffiths11/blood-mcp` (`pkg/psy_mcp/harness.blood`).
 - **`blood-orgy do blood-check [--tool check|test|check_agents_md|signature|diagnostics] [--root <dir>] [--bin <path>]`:** External stdio JSON-RPC 2.0 compiler-in-the-loop invocation (`pkg/psy_net/phase3_adapters.blood`), failing cleanly when `blood-mcp` is missing.
 - **`--doctor` `"ecosystem.phase3"`:** Reports `argos`, `blood_computer_use`, `blade`, `dracula`, `blood_mcp`, all 6 `agent_providers` (`agy`, `opencode`, `grok`, `copilot`, `claude`, `codex`), and `acp_schema_rev` (`"507bb6e"`).
+
+## Phase 4 GA Mesh, Secret Scan & Proof Reel Additions (`v10.0.0`, Same 75 Tools)
+
+- **`mesh_dispatch` (`pkg/psy_coord/coord_phase4.blood`):** `raft_elect` (`cluster_size`, `lease_cmd`) runs real `AnonJon/blood-raft` wire-serialized lease quorum consensus; `yamux_loopback` (`payloads`) multiplexes streams through `AnonJon/blood-yamux`.
+- **`trace_control` (`pkg/psy_coord/coord_phase4.blood`):** `scan_secrets` (redacted built-in pure scanner over `text` or active trace) and `export_reel_html` (writes flat Swiss-Optical storyboard HTML confined to `<state_dir>`).
+- **CLI `do` subcommands:** `do scan-secrets [--path <file>] [--bin <path>]`, `do sandbox-exec --cmd <command> [--bin <path>]`, `do reel [--engine bloodmotion|bloodshot] [--title <title>] [--out <file>] [--bin <path>]`, and `do tui [--bin <path>]`.
+- **`--doctor` `"ecosystem.phase4"`:** Reports pinned `yamux`/`raft` plus all 9 external adapters (`blood_rtc` explicitly marked `experimental_unaudited: true`).
 
 Exact parameter schemas for all 75 tools live in `pkg/psy_mcp/catalog.blood` and are emitted directly by `tools/list`.

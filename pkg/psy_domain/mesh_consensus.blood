@@ -1,0 +1,297 @@
+namespace psy_domain
+
+/// Redacted finding produced by the pure deterministic secret pre-flight scanner.
+@derive(std.Json)
+pub struct SecretFinding {
+    pub rule: str,
+    pub line: u64 = 0u64,
+    pub snippet: str = "",
+}
+
+priv fn str_to_u8_vec(s: str) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    let v = b.view_of()
+    let out: Vec<u8> = []
+    for i in 0..v.len() {
+        out.push(v[i])
+    }
+    out
+}
+
+priv fn u8_slice_to_str(bytes: [u8]) -> str fails { psy_types.PsyError } {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(bytes)
+    std.bytes.to_str(b) catch { _ => fail psy_types.PsyError.protocol("invalid UTF-8 payload bytes") }
+}
+
+priv fn is_ascii_upper_or_digit(ch: u8) -> bool {
+    (ch >= 48u8 && ch <= 57u8) || (ch >= 65u8 && ch <= 90u8)
+}
+
+priv fn has_token_run(s: str, prefix: str, min_tail: u64, upper_digits_only: bool) -> bool {
+    let sb = std.bytes.of_str(s)
+    let sv = sb.view_of()
+    let pb = std.bytes.of_str(prefix)
+    let pv = pb.view_of()
+    if sv.len() < pv.len() + min_tail {
+        return false
+    }
+    let limit = sv.len() - pv.len() - min_tail + 1u64
+    for i in 0..limit {
+        let matched = for j in 0..pv.len() {
+            if sv[i + j] != pv[j] {
+                break false
+            }
+        } else { true }
+        if !matched {
+            continue
+        }
+        let tail_ok = for k in 0..min_tail {
+            let ch = sv[i + pv.len() + k]
+            let ok = if upper_digits_only { is_ascii_upper_or_digit(ch) } else { is_ascii_alnum(ch) || ch == 95u8 }
+            if !ok {
+                break false
+            }
+        } else { true }
+        if tail_ok {
+            return true
+        }
+    }
+    false
+}
+
+/// Deterministic odd-sized Raft lease quorum simulation using pinned `AnonJon/blood-raft` (`caps: []`).
+/// Exchanges real serialized wire bytes (`Message.to_bytes` -> `Message.from_bytes`) to elect a leader
+/// and commit `lease_cmd`.
+pub fn simulate_raft_lease_election(
+    cluster_size: u64,
+    lease_cmd: str,
+) -> str fails { psy_types.PsyError } {
+    if cluster_size < 3u64 || cluster_size > 7u64 || (cluster_size % 2u64) == 0u64 {
+        fail psy_types.PsyError.invalid("cluster_size must be odd and in [3, 7], got $cluster_size")
+    }
+    let cmd = lease_cmd.trim()
+    if cmd.is_empty() {
+        fail psy_types.PsyError.invalid("lease_cmd must not be empty")
+    }
+
+    let ids: Vec<u64> = []
+    for i in 0..cluster_size {
+        ids.push(i + 1u64)
+    }
+    let nodes: Vec<raft.Node> = []
+    for i in 0..cluster_size {
+        let members = raft.voters(ids.clone())
+        let cfg = raft.Config {
+            id: i + 1u64,
+            members,
+            election_ticks: 6u64,
+            heartbeat_ticks: 1u64,
+            seed: (i + 1u64) * 37u64,
+        }
+        let node = raft.Node.new(cfg, raft.Saved {}) catch {
+            _ => fail psy_types.PsyError.internal("failed to initialize raft node ${i + 1u64}"),
+        }
+        nodes.push(node)
+    }
+
+    let wire_bytes: u64 = 0u64
+    let leader_idx: Option<u64> = .None
+    let proposed = false
+    let committed_index: u64 = 0u64
+    let committed_payload = ""
+
+    for round in 0..160u64 {
+        // Persist any pending unsaved state on each node (simulated durable disk ack).
+        for i in 0..nodes.len() {
+            if nodes[i].to_save() is .Some(u) {
+                nodes[i].saved(u)
+            }
+            if leader_idx.is_none() && nodes[i].role() == .Leader {
+                leader_idx = .Some(i)
+            }
+        }
+        if !proposed {
+            if leader_idx is .Some(li) {
+                let data = str_to_u8_vec(cmd)
+                let prop_res = try { nodes[li].propose(data)? }
+                match prop_res {
+                    .Ok(_) => {
+                        proposed = true
+                    },
+                    .Err(raft.NotLeader { .. }) => {
+                        leader_idx = .None
+                    },
+                }
+            }
+        }
+        // Advance ticks so node 1 wins promptly without stalls.
+        for i in 0..nodes.len() {
+            nodes[i].tick()
+            if nodes[i].to_save() is .Some(u) {
+                nodes[i].saved(u)
+            }
+        }
+        // Drain outbound messages, roundtrip through wire encoding, and deliver to targets.
+        let pending: Vec<raft.Message> = []
+        for i in 0..nodes.len() {
+            let out = nodes[i].take_messages()
+            for j in 0..out.len() {
+                let encoded = out[j].to_bytes()
+                let ev = encoded.view_of()
+                wire_bytes += ev.len()
+                let decoded = raft.Message.from_bytes(ev) catch {
+                    _ => fail psy_types.PsyError.protocol("raft wire roundtrip failed"),
+                }
+                pending.push(decoded)
+            }
+        }
+        for k in 0..pending.len() {
+            let to = pending[k].to
+            if to >= 1u64 && to <= cluster_size {
+                nodes[to - 1u64].receive(pending[k])
+            }
+        }
+        // Check commits on all nodes.
+        for i in 0..nodes.len() {
+            let commits = nodes[i].take_committed()
+            for j in 0..commits.len() {
+                if commits[j] is .Entry { place, data } {
+                    let text = u8_slice_to_str(data.view_of())?
+                    if text == cmd {
+                        committed_index = place.index
+                        committed_payload = text
+                        break
+                    }
+                }
+            }
+            if !committed_payload.is_empty() {
+                break
+            }
+        }
+        if !committed_payload.is_empty() {
+            break
+        }
+    }
+
+    let .Some(li) = leader_idx else {
+        fail psy_types.PsyError.timeout("raft quorum did not elect a leader within simulation window")
+    }
+    if committed_payload.is_empty() {
+        fail psy_types.PsyError.timeout("raft leader did not commit lease command within simulation window")
+    }
+    let leader_id = li + 1u64
+    let term = nodes[li].term()
+    "{\"ok\":true,\"cluster_size\":$cluster_size,\"leader_id\":$leader_id,\"term\":$term,\"committed_index\":$committed_index,\"committed_payload\":\"${escape_json_str(committed_payload)}\",\"wire_bytes_exchanged\":$wire_bytes}"
+}
+
+priv fn drain_yamux(mut src: yamux.Session, mut dst: yamux.Session) -> u64 fails { psy_types.PsyError } {
+    let total: u64 = 0u64
+    let chunk = src.outgoing()
+    let n = chunk.len()
+    if n > 0u64 {
+        let copy = std.bytes.Bytes.new()
+        copy.push_bytes(chunk)
+        src.sent(n)
+        dst.receive(copy.view_of()) catch {
+            _ => fail psy_types.PsyError.protocol("yamux frame receive failed"),
+        }
+        total += n
+    }
+    total
+}
+
+/// Multiplex multiple payloads across independent logical streams using pinned `AnonJon/blood-yamux` (`caps: []`).
+pub fn yamux_loopback_roundtrip(
+    payloads: [str],
+) -> str fails { psy_types.PsyError } {
+    if payloads.len() == 0u64 {
+        fail psy_types.PsyError.invalid("payloads must not be empty")
+    }
+    let client = yamux.Session.client()
+    let server = yamux.Session.server()
+    let frame_bytes: u64 = 0u64
+    let stream_ids: Vec<u32> = []
+
+    for i in 0..payloads.len() {
+        let sid = client.open() catch {
+            _ => fail psy_types.PsyError.internal("yamux client open failed"),
+        }
+        stream_ids.push(sid)
+        let pb = std.bytes.of_str(payloads[i])
+        let wrote = client.write(sid, pb.view_of()) catch {
+            _ => fail psy_types.PsyError.internal("yamux client write failed"),
+        }
+        if wrote != pb.view_of().len() {
+            fail psy_types.PsyError.internal("yamux stream window rejected payload")
+        }
+        client.finish(sid) catch {
+            _ => fail psy_types.PsyError.internal("yamux client finish failed"),
+        }
+    }
+
+    frame_bytes += drain_yamux(mut client, mut server)?
+
+    let received: Vec<str> = []
+    let read_buf = std.bytes.Bytes.new()
+    for i in 0..stream_ids.len() {
+        let sid = stream_ids[i]
+        read_buf.clear()
+        let _ = server.read(sid, mut read_buf, 65536u64) catch {
+            _ => fail psy_types.PsyError.internal("yamux server read failed"),
+        }
+        received.push(std.bytes.to_str(read_buf.clone()) catch { _ => fail psy_types.PsyError.protocol("invalid UTF-8 yamux stream payload") })
+    }
+    // Pump any window/ack events back to client.
+    while server.next_event() is .Some(_) {}
+    frame_bytes += drain_yamux(mut server, mut client)?
+    while client.next_event() is .Some(_) {}
+
+    let enc_parts: Vec<str> = []
+    for i in 0..received.len() {
+        enc_parts.push("\"${escape_json_str(received[i])}\"")
+    }
+    "{\"ok\":true,\"stream_count\":${received.len()},\"received_payloads\":[${std.text.join(enc_parts, ",")}],\"frame_bytes\":$frame_bytes}"
+}
+
+/// Pure line-by-line deterministic secret pre-flight scanner.
+/// Never echoes raw matched credential material in `snippet`.
+pub fn scan_text_for_secrets(text: str) -> Vec<SecretFinding> {
+    let findings: Vec<SecretFinding> = []
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let lineno = i + 1u64
+        if has_token_run(line, "AKIA", 16u64, true) {
+            findings.push(SecretFinding { rule: "aws_access_key_id", line: lineno, snippet: "[REDACTED aws_access_key_id]" })
+        }
+        if has_token_run(line, "ghp_", 20u64, false) {
+            findings.push(SecretFinding { rule: "github_pat_classic", line: lineno, snippet: "[REDACTED github_pat_classic]" })
+        }
+        if has_token_run(line, "github_pat_", 20u64, false) {
+            findings.push(SecretFinding { rule: "github_pat_fine", line: lineno, snippet: "[REDACTED github_pat_fine]" })
+        }
+        if has_token_run(line, "sk_live_", 16u64, false) {
+            findings.push(SecretFinding { rule: "stripe_live_key", line: lineno, snippet: "[REDACTED stripe_live_key]" })
+        }
+        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+            findings.push(SecretFinding { rule: "pem_private_key", line: lineno, snippet: "[REDACTED pem_private_key]" })
+        }
+    }
+    findings
+}
+
+priv fn escape_html_text(s: str) -> str {
+    let a = s.replace("&", "&amp;")
+    let b = a.replace("<", "&lt;")
+    let c = b.replace(">", "&gt;")
+    c.replace("\"", "&quot;")
+}
+
+/// Render a flat Swiss-Optical static HTML storyboard for a Proof Reel.
+/// Zero `<script>`, zero unsafe DOM sinks, and zero forbidden UI labels.
+pub fn render_proof_reel_html(title: str, events_json: str) -> str {
+    let safe_title = escape_html_text(title)
+    let safe_events = escape_html_text(events_json)
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>$safe_title</title><style>body{margin:0;padding:32px;background:#ECEFF3;color:#0D1520;font-family:Liberation Sans,Arial,sans-serif}.sheet{max-width:1120px;margin:0 auto;background:#FFFFFF;border:1px solid #D2D8E2;padding:28px}h1{margin:0 0 8px 0;font-size:22px;font-weight:600}.meta{font-size:12px;color:#4A5568;margin-bottom:20px}.bar{height:2px;background:#1B5CFF;margin-bottom:20px}pre{margin:0;padding:16px;background:#F4F6F9;border:1px solid #D2D8E2;font-family:Liberation Mono,monospace;font-size:12px;white-space:pre-wrap;word-break:break-word}</style></head><body><main class=\"sheet\"><h1>$safe_title</h1><div class=\"meta\">Static proof reel storyboard</div><div class=\"bar\"></div><pre>$safe_events</pre></main></body></html>"
+}

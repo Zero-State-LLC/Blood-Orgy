@@ -1,6 +1,6 @@
 # Blood-Orgy Ecosystem Showcase
 
-**Blood-Orgy** (`v10.0.0-beta.1`, evolved in-place from `Psycursis-blood`) composes permissively licensed (`MIT` / `Apache-2.0`) open-source Blood community projects behind compile-time `caps: []` boundaries and optional **Ecosystem Adapters**. See [`docs/design/VISUAL_BIBLE.md`](./docs/design/VISUAL_BIBLE.md) for the Swiss-Optical visual/motion standard and concept art benchmark plates.
+**Blood-Orgy** (`v10.0.0` GA, evolved in-place from `Psycursis-blood`) composes permissively licensed (`MIT` / `Apache-2.0`) open-source Blood community projects behind compile-time `caps: []` boundaries and optional **Ecosystem Adapters**. See [`docs/design/VISUAL_BIBLE.md`](./docs/design/VISUAL_BIBLE.md) for the Swiss-Optical visual/motion standard and concept art benchmark plates.
 
 Run `./blood-orgy --doctor` to inspect locally detected Wave 0 tools and optional adapters under the `"ecosystem"` JSON key.
 
@@ -31,16 +31,16 @@ Run `./blood-orgy --doctor` to inspect locally detected Wave 0 tools and optiona
 - `jimmystridh/codex-sdk-blood` (Apache-2.0, `c0bf2235`) — `codex`/`openai-codex` (`app-server`) provider discovery & spec
 - `AndreaGriffiths11/blood-mcp` (MIT, `77536622`, `v0.3.0`) — External compiler-in-the-loop MCP client target (`--print-config blood-mcp`, `do blood-check`)
 
-### Phase 4 (`v10.0.0`) — Proof Reels, TUI, Mesh/P2P, Local GGUF & Security Sandbox
-- `bikinmotion/bloodmotion` (Apache-2.0) / `anomalyco/bloodshot` (MIT) — Proof reel renderers
-- `orhun/batatui` (MIT) — Native terminal UI companion binary
-- `CapacityLove/blood-rtc` (MIT) — Experimental/unaudited WebRTC (opt-in external adapter only)
-- `AnonJon/blood-yamux` (MIT) — Multiplexed streams
-- `AnonJon/blood-raft` (MIT) — Raft consensus for multi-coordinator lease failover
-- `robzilla1738/blood-transfusion` (MIT) — E2E encrypted P2P artifact transfer
-- `socialitehermit/blood-infer` (MIT) / `Traves-Theberge/llama.blood` (MIT) — Opt-in local inference
-- `betterleaks/bloodleaks` (MIT) — Secret scanner pre-flight gate
-- `everruns/bashkit` (MIT) — Virtual Bash interpreter with VFS
+### Phase 4 (`v10.0.0` GA) — Pure `yamux`/`raft`, Proof Reels, TUI, Local GGUF & Security Sandbox (**Integrated**)
+- `AnonJon/blood-yamux` (MIT, `core`, `caps: []`, `341199cc`) — Pure HashiCorp-compatible stream multiplexing (`pkg/psy_domain/mesh_consensus.blood`, `mesh_dispatch yamux_loopback`)
+- `AnonJon/blood-raft` (MIT, `core`, `caps: []`, `3b460e93`) — Pure deterministic Raft lease quorum with wire serialization (`simulate_raft_lease_election`, `mesh_dispatch raft_elect`)
+- `bikinmotion/bloodmotion` (Apache-2.0, `ab5c14a7`) / `anomalyco/bloodshot` (MIT, `476b3f0d`) — Proof reel video renderers fed by pure Swiss-Optical storyboard HTML (`do reel`, `trace_control export_reel_html`)
+- `orhun/batatui` (MIT, `148b86ce`) — Native terminal UI companion adapter (`do tui`)
+- `CapacityLove/blood-rtc` (MIT, `aae69f6f`) — **Experimental / unaudited** WebRTC adapter (opt-in external only; `experimental_unaudited: true` in `--doctor`)
+- `robzilla1738/blood-transfusion` (MIT, `f24e7a22`) — E2E encrypted P2P artifact transfer adapter
+- `socialitehermit/blood-infer` (MIT, `0582b1ed`) / `Traves-Theberge/llama.blood` (MIT, `006ea2e0`) — Opt-in local GGUF/LLM inference adapters
+- `betterleaks/bloodleaks` (MIT, `dc634df9`) — External secret scanner pre-flight gate (`do scan-secrets` + built-in pure fallback `scan_text_for_secrets`)
+- `everruns/bashkit` (MIT, `522ed8df`) — VFS-contained virtual Bash sandbox adapter (`do sandbox-exec`)
 
 ## Policy & Explicit Exclusions
 

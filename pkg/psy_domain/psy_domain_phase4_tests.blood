@@ -1,0 +1,60 @@
+namespace psy_domain
+
+test "simulate_raft_lease_election elects leader, commits over wire bytes, and rejects invalid size" {
+    let raw = simulate_raft_lease_election(3u64, "lease:c1:tax-id")?
+    assert raw.contains("\"ok\":true")
+    assert raw.contains("\"cluster_size\":3")
+    assert raw.contains("\"committed_payload\":\"lease:c1:tax-id\"")
+    assert !raw.contains("\"leader_id\":0")
+    assert !raw.contains("\"wire_bytes_exchanged\":0")
+
+    let bad_zero = try {
+        let _ = simulate_raft_lease_election(0u64, "lease:c1:a")?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+    }
+    assert bad_zero
+
+    let bad_even = try {
+        let _ = simulate_raft_lease_election(2u64, "lease:c1:a")?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+    }
+    assert bad_even
+}
+
+test "yamux_loopback_roundtrip multiplexes multiple streams and recovers payloads" {
+    let payloads = ["hello", "world"]
+    let raw = yamux_loopback_roundtrip(payloads)?
+    assert raw.contains("\"ok\":true")
+    assert raw.contains("\"stream_count\":2")
+    assert raw.contains("\"hello\"")
+    assert raw.contains("\"world\"")
+    assert !raw.contains("\"frame_bytes\":0")
+}
+
+test "scan_text_for_secrets flags synthetic keys with redaction and ignores clean text" {
+    let clean = scan_text_for_secrets("normal log line without credentials\nstatus=ok")
+    assert clean.len() == 0u64
+
+    let dirty_text = "aws=AKIAIOSFODNN7EXAMPLE\ntok=ghp_1234567890abcdefghij123456\n-----BEGIN RSA PRIVATE KEY-----\nbody"
+    let findings = scan_text_for_secrets(dirty_text)
+    assert findings.len() >= 3u64
+    for i in 0..findings.len() {
+        assert !findings[i].snippet.contains("AKIAIOSFODNN7EXAMPLE")
+        assert !findings[i].snippet.contains("ghp_1234567890abcdefghij123456")
+    }
+}
+
+test "render_proof_reel_html emits flat safe UI with zero forbidden labels" {
+    let html = render_proof_reel_html("Checkout audit", "[{\"step\":1,\"action\":\"click\"}]")
+    assert html.contains("Checkout audit")
+    assert html.contains("#ECEFF3")
+    assert !html.contains("<script")
+    let lower = ascii_lower(html)
+    assert !lower.contains("mission control")
+    assert !lower.contains("blood")
+    assert verify_no_unsafe_dom_sinks(html).len() == 0u64
+}

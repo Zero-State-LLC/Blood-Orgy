@@ -1,0 +1,160 @@
+namespace psy_net
+
+pub fn discover_bloodmotion() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BLOODMOTION_BIN", "bloodmotion")
+}
+
+pub fn discover_bloodshot() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BLOODSHOT_BIN", "bloodshot")
+}
+
+pub fn discover_batatui() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BATATUI_BIN", "batatui")
+}
+
+/// Opt-in experimental/unaudited WebRTC adapter discovery (`CapacityLove/blood-rtc`).
+/// Never enabled by default and never advertised as audited TLS/crypto.
+pub fn discover_blood_rtc() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BLOOD_RTC_BIN", "blood-rtc")
+}
+
+pub fn discover_blood_transfusion() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BLOOD_TRANSFUSION_BIN", "blood-transfusion")
+}
+
+pub fn discover_blood_infer() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BLOOD_INFER_BIN", "blood-infer")
+}
+
+pub fn discover_llama_blood() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("LLAMA_BLOOD_BIN", "llama-blood")
+}
+
+pub fn discover_bloodleaks() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BLOODLEAKS_BIN", "bloodleaks")
+}
+
+pub fn discover_bashkit() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BASHKIT_BIN", "bashkit")
+}
+
+/// Validate a proof-reel video renderer adapter name against the safe allowlist.
+pub fn validate_reel_engine(engine: str) -> bool {
+    let e = engine.trim()
+    e == "bloodmotion" || e == "bloodshot"
+}
+
+priv fn resolve_bin_or_fail(
+    label: str,
+    bin_path: Option<str>,
+    discovered: Option<str>,
+) -> str needs { std.sys.Fs } fails { psy_types.PsyError } {
+    match bin_path {
+        .Some(p) if !p.trim().is_empty() => {
+            let pt = p.trim()
+            if !file_exists_quiet(pt) {
+                fail psy_types.PsyError.not_found("$label binary not found at '$pt'")
+            }
+            pt.clone()
+        },
+        _ => match discovered {
+            .Some(p) => p.clone(),
+            .None => fail psy_types.PsyError.not_found("$label binary not found"),
+        },
+    }
+}
+
+priv fn exec_adapter_argv(
+    label: str,
+    bin: str,
+    argv: [str],
+    timeout_ms: u64,
+) -> BloodDbOutput needs { std.sys.Process } fails { psy_types.PsyError } {
+    let cmd = std.sys.command(bin)
+    for i in 0..argv.len() {
+        std.sys.arg(mut cmd, argv[i])
+    }
+    cmd.stdout = .Capture
+    cmd.stderr = .Capture
+    let tmo = if timeout_ms == 0u64 { 30000u64 } else { timeout_ms }
+    std.sys.timeout(mut cmd, tmo * 1000000u64)
+    let out = std.sys.Process.run_status(cmd) catch {
+        err => fail psy_types.PsyError.io("failed to execute $label: ${err.kind.message()}")
+    }
+    let exit_code: i32 = match out.status {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => 0i32 - number.to_i32(),
+        .Unknown => -1i32,
+    }
+    BloodDbOutput {
+        exit_code,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        timed_out: out.timed_out,
+    }
+}
+
+/// Run external `betterleaks/bloodleaks` secret scanner with explicit arg array (zero shell).
+pub fn run_bloodleaks_scan(
+    target_path: str,
+    bin_path: Option<str>,
+    timeout_ms: u64,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
+    let target = target_path.trim()
+    if target.is_empty() {
+        fail psy_types.PsyError.invalid("bloodleaks target_path must not be empty")
+    }
+    let resolved = resolve_bin_or_fail("bloodleaks", bin_path, discover_bloodleaks())?
+    let res = exec_adapter_argv("bloodleaks", resolved, ["detect", "--no-git", "--source", target.clone()], timeout_ms)?
+    if res.timed_out {
+        fail psy_types.PsyError.timeout("bloodleaks scan timed out")
+    }
+    let ok = res.exit_code == 0i32
+    "{\"ok\":$ok,\"engine\":\"bloodleaks\",\"exit_code\":${res.exit_code},\"stdout\":\"${psy_domain.escape_json_str(res.stdout)}\",\"stderr\":\"${psy_domain.escape_json_str(res.stderr)}\"}"
+}
+
+/// Execute a command inside the external `everruns/bashkit` VFS sandbox (zero shell).
+pub fn run_bashkit_exec(
+    command: str,
+    bin_path: Option<str>,
+    timeout_ms: u64,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
+    let cmd_str = command.trim()
+    if cmd_str.is_empty() {
+        fail psy_types.PsyError.invalid("bashkit command must not be empty")
+    }
+    let resolved = resolve_bin_or_fail("bashkit", bin_path, discover_bashkit())?
+    let res = exec_adapter_argv("bashkit", resolved, ["-c", cmd_str.clone()], timeout_ms)?
+    if res.timed_out {
+        fail psy_types.PsyError.timeout("bashkit command timed out")
+    }
+    let ok = res.exit_code == 0i32
+    "{\"ok\":$ok,\"engine\":\"bashkit\",\"exit_code\":${res.exit_code},\"stdout\":\"${psy_domain.escape_json_str(res.stdout)}\",\"stderr\":\"${psy_domain.escape_json_str(res.stderr)}\"}"
+}
+
+/// Render a static HTML storyboard into video via external `bloodmotion` or `bloodshot`.
+pub fn run_proof_reel_render(
+    engine: str,
+    html_path: str,
+    out_path: str,
+    bin_path: Option<str>,
+    timeout_ms: u64,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
+    let eng = engine.trim()
+    if !validate_reel_engine(eng) {
+        fail psy_types.PsyError.invalid("invalid reel engine '$eng' (expected bloodmotion or bloodshot)")
+    }
+    let hp = html_path.trim()
+    let op = out_path.trim()
+    if hp.is_empty() || op.is_empty() {
+        fail psy_types.PsyError.invalid("html_path and out_path must not be empty")
+    }
+    let discovered = if eng == "bloodmotion" { discover_bloodmotion() } else { discover_bloodshot() }
+    let resolved = resolve_bin_or_fail(eng, bin_path, discovered)?
+    let res = exec_adapter_argv(eng, resolved, ["render", hp.clone(), "-o", op.clone()], timeout_ms)?
+    if res.timed_out {
+        fail psy_types.PsyError.timeout("$eng render timed out")
+    }
+    let ok = res.exit_code == 0i32
+    "{\"ok\":$ok,\"engine\":\"${psy_domain.escape_json_str(eng)}\",\"exit_code\":${res.exit_code},\"output\":\"${psy_domain.escape_json_str(op)}\",\"stdout\":\"${psy_domain.escape_json_str(res.stdout)}\",\"stderr\":\"${psy_domain.escape_json_str(res.stderr)}\"}"
+}

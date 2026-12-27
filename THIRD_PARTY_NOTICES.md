@@ -10,8 +10,10 @@
 | `bm25` | [`adonm/blood-bm25`](https://github.com/adonm/blood-bm25) | Apache-2.0 | `[]` | `48d41c2d009e4bb7f59224abda11af0fd1e08025` | `blake3:66f85887ccd9da43d9ce7b7ef195646235276c103635dfa0e996f02245fbeea7` |
 | `bitmap` | [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, transitive via `bm25`) | Apache-2.0 / MIT | `[]` | `427981f4d5a53da52eaa1f70b75170bd23c2de46` (`v0.0.25`) | `blake3:7600e5606309f59dd59fa4f678a80b28fc21673d99acbc166e5b32b54bf465ba` |
 | `hnsw` | [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) | Apache-2.0 | `[.Scheduler]` | `7bd304ba85d385d1e160ff39ef82299d65bdde99` | `blake3:c46462f73e5fe5ae6dba7095fee3bde5936a8044ea770775889b18a9be74e8ed` |
+| `raft` | [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (`core`) | MIT | `[]` | `3b460e93e25a41509f4935d1b3924e8d1c649d50` (`v0.2.0`) | `blake3:ac8a21a00917af205d516a18d18698393c5b76769aadbdd4e32ada3431c9aff9` |
+| `yamux` | [`AnonJon/blood-yamux`](https://github.com/AnonJon/blood-yamux) (`core`) | MIT | `[]` | `341199ccc72225107a70cfd34cde9787ba595cb0` (`v0.1.0`) | `blake3:40137f696246cf18633f978968d8fefb58860383cfde5270ef68710469b2f4e9` |
 
-## Integrated External Tools (Wave 0, Phase 2 & Phase 3 Adapters)
+## Integrated External Tools (Wave 0, Phase 2, Phase 3 & Phase 4 Adapters)
 
 These projects are invoked as external processes/protocols or CI tooling and are **not** statically linked into the `Blood-Orgy` core binary:
 
@@ -30,6 +32,15 @@ These projects are invoked as external processes/protocols or CI tooling and are
 | [`jimmystridh/claude-agents-sdk-blood`](https://github.com/jimmystridh/claude-agents-sdk-blood) | MIT | `0b8a24e7a19c1977cd7c9a6e4dc25407e5712813` — `claude`/`claude-code` (`stream-json`) protocol alignment |
 | [`jimmystridh/codex-sdk-blood`](https://github.com/jimmystridh/codex-sdk-blood) | Apache-2.0 | `c0bf2235c9e908eaef0aa436e62bb9875a0dd240` — `codex`/`openai-codex` (`app-server`) protocol alignment |
 | [`AndreaGriffiths11/blood-mcp`](https://github.com/AndreaGriffiths11/blood-mcp) | MIT | `77536622ac77882fbf6761757a8309004bafe58b` (`v0.3.0`) — external compiler-in-the-loop MCP stdio adapter (`do blood-check`) |
+| [`bikinmotion/bloodmotion`](https://github.com/bikinmotion/bloodmotion) | Apache-2.0 | `ab5c14a71664ca69dffcf3104826fb61415edcfa` — optional HTML-to-video proof reel renderer (`do reel`) |
+| [`anomalyco/bloodshot`](https://github.com/anomalyco/bloodshot) | MIT | `476b3f0d080f270ed4ce777a562db379837eaa59` — optional code-first visual proof studio (`do reel`) |
+| [`orhun/batatui`](https://github.com/orhun/batatui) | MIT | `148b86ce2f21cf4f38402358762f7bb8d625d682` — optional native terminal UI companion (`do tui`) |
+| [`CapacityLove/blood-rtc`](https://github.com/CapacityLove/blood-rtc) | MIT | `aae69f6f1c0e54b8350743e010da30780a8ee319` — **opt-in experimental/unaudited** WebRTC adapter (`experimental_unaudited: true`) |
+| [`robzilla1738/blood-transfusion`](https://github.com/robzilla1738/blood-transfusion) | MIT | `f24e7a22d3384f22dbf46c682a323a1b9dcabf01` — optional E2E encrypted P2P artifact transfer adapter |
+| [`socialitehermit/blood-infer`](https://github.com/socialitehermit/blood-infer) | MIT | `0582b1ed9aab7fe3b2671209164a17766d2d2046` — optional pure-Blood GGUF local inference adapter |
+| [`Traves-Theberge/llama.blood`](https://github.com/Traves-Theberge/llama.blood) | MIT | `006ea2e017a6eeb45e277791d14a5c522ef47c84` — optional local LLM inference adapter |
+| [`betterleaks/bloodleaks`](https://github.com/betterleaks/bloodleaks) | MIT | `dc634df96746c6b66997cf881f884459c9980f8c` — optional secret scanner adapter (`do scan-secrets`) |
+| [`everruns/bashkit`](https://github.com/everruns/bashkit) | MIT | `522ed8df051c12e4f14b4829985df0f543ddd41e` — optional VFS-contained virtual Bash sandbox (`do sandbox-exec`) |
 
 ## Clean-Room Protocol Boundary (No Source Copied)
 
