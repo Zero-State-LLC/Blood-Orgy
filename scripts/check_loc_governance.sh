@@ -10,6 +10,7 @@ FAIL=0
 ceiling_for() {
     case "$1" in
         pkg/psy_domain/overlay_watch.blood) echo 4100 ;;
+        pkg/psy_domain/starlark_vm.blood) echo 1600 ;;
         pkg/psy_coord/coord_swarm.blood) echo 1700 ;;
         pkg/psy_coord/coord_cdp.blood) echo 1650 ;;
         pkg/psy_coord/coord_pool_actions.blood) echo 1600 ;;

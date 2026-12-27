@@ -1195,8 +1195,9 @@ pub fn tool_mission_control_status(mut c: Coordinator) -> str needs { std.sys.Fs
     let clearance_json = "{\"pure_packages\":3,\"mode\":\"page\",\"ratchet\":\"pawl-blood\"}"
     let vp_w = if c.viewport_width > 0 { c.viewport_width } else { 640u64 }
     let vp_h = if c.viewport_height > 0 { c.viewport_height } else { 360u64 }
+    let otlp_json = "{\"enabled\":${c.otlp.config.enabled},\"endpoint\":\"${psy_domain.escape_json_str(c.otlp.config.endpoint)}\",\"exported_spans\":${c.otlp.exported_spans},\"dropped_spans\":${c.otlp.dropped_spans},\"export_errors\":${c.otlp.export_errors}}"
     let vp_json = "{\"width\":$vp_w,\"height\":$vp_h}"
-    "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(cursor_parts, ",")}],\"human_bubble\":$bubble_json,\"leases\":[${std.text.join(lease_parts, ",")}],\"view_layer\":$view_layer_json,\"clearance\":$clearance_json,\"coherence\":$coherence_json,\"viewport\":$vp_json}"
+    "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(cursor_parts, ",")}],\"human_bubble\":$bubble_json,\"leases\":[${std.text.join(lease_parts, ",")}],\"view_layer\":$view_layer_json,\"clearance\":$clearance_json,\"coherence\":$coherence_json,\"viewport\":$vp_json,\"otlp\":$otlp_json}"
 }
 
 pub fn tool_native_engine_status(args: str) -> str needs { std.sys.Clock } {
