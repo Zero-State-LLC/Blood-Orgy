@@ -147,11 +147,14 @@ test "enforce_url_policy blocks metadata, non-canonical numeric, scoped IPv6, an
         "http://0xa9fea9fe/",
         "http://metadata.goog/",
         "http://100.100.100.200/",
+        "http://[::ffff:100.100.100.200]/",
+        "http://[64:ff9b::100.100.100.200]/",
         "http://[fe80::1%25eth0]/",
         "file:///etc/passwd",
     ]
     for i in 0..blocked.len() {
         let u = blocked[i]
+        assert !is_url_allowed(u, [])
         let rejected = try {
             enforce_url_policy(u, pol)?
             false
@@ -160,6 +163,8 @@ test "enforce_url_policy blocks metadata, non-canonical numeric, scoped IPv6, an
         }
         assert rejected
     }
+    assert is_url_allowed("about:blank", [])
+    assert is_url_allowed("http://127.0.0.1:8080", [])
     enforce_url_policy("about:blank", pol)?
     enforce_url_policy("http://127.0.0.1:8080", pol)?
     enforce_url_policy("https://example.com", pol)?

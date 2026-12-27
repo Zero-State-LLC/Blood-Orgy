@@ -623,13 +623,15 @@ priv fn handle_single_http_request(
         let ct_ok = match req.header("content-type") {
             .Some(ct_raw) => {
                 let ct = psy_domain.ascii_lower(ct_raw.trim())
-                if ct.starts_with("text/plain")
-                    || ct.starts_with("application/x-www-form-urlencoded")
-                    || ct.starts_with("multipart/form-data")
-                {
-                    false
+                let semi = ct.find(";") catch { std.NotFound { .. } => ct.len() }
+                let media_type = ct[0..semi].trim()
+                if media_type == "application/json" {
+                    true
                 } else {
-                    req.body.len() == 0u64 || ct.contains("application/json")
+                    req.body.len() == 0u64
+                        && media_type != "text/plain"
+                        && media_type != "application/x-www-form-urlencoded"
+                        && media_type != "multipart/form-data"
                 }
             },
             .None => req.body.len() == 0u64,

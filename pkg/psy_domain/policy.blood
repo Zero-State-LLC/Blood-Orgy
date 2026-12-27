@@ -295,6 +295,9 @@ pub fn is_metadata_or_link_local_host(host: str) -> bool {
         || ip_in_cidr(h, "::ffff:0:169.254.0.0/112")
         || ip_in_cidr(h, "64:ff9b::169.254.0.0/112")
         || ip_in_cidr(h, "::169.254.0.0/112")
+        || ip_in_cidr(h, "::ffff:100.100.100.200/128")
+        || ip_in_cidr(h, "::ffff:0:100.100.100.200/128")
+        || ip_in_cidr(h, "64:ff9b::100.100.100.200/128")
         || ip_in_cidr(h, "fe80::/10")
         || ip_in_cidr(h, "fc00::/7")
     {
@@ -368,6 +371,12 @@ pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
     if host.is_empty() {
         return false
     }
+    if host.contains("%") || is_non_canonical_numeric_host(host) {
+        return false
+    }
+    if is_metadata_or_link_local_host(host) && !ip_explicitly_allowlisted(host, allowed_hosts) {
+        return false
+    }
     if allowed_hosts.len() == 0 {
         return true
     }
@@ -389,6 +398,19 @@ pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
         }
     }
     false
+}
+
+priv fn enforce_safe_host(
+    label: str,
+    host: str,
+    allowlist: [str],
+) fails { psy_types.PsyError } {
+    if host.contains("%") || is_non_canonical_numeric_host(host) {
+        fail psy_types.PsyError.policy("$label host '$host' is blocked (non-canonical or scoped address)")
+    }
+    if is_metadata_or_link_local_host(host) && !ip_explicitly_allowlisted(host, allowlist) {
+        fail psy_types.PsyError.policy("$label host '$host' is blocked (metadata/link-local/ULA/unspecified)")
+    }
 }
 
 /// SSRF guard for remote fleet worker URLs.
@@ -429,12 +451,7 @@ pub fn validate_fleet_url(
     if host.is_empty() {
         fail psy_types.PsyError.policy("fleet URL must include a valid host")
     }
-    if host.contains("%") || is_non_canonical_numeric_host(host) {
-        fail psy_types.PsyError.policy("fleet URL host '$host' is blocked (non-canonical or scoped address)")
-    }
-    if is_metadata_or_link_local_host(host) && !ip_explicitly_allowlisted(host, policy.allowed_fleet_hosts.view_of()) {
-        fail psy_types.PsyError.policy("fleet URL host '$host' is blocked (metadata/link-local/ULA/unspecified)")
-    }
+    enforce_safe_host("fleet URL", host, policy.allowed_fleet_hosts.view_of())?
     if scheme == "http" && !is_local_host(host) && has_bearer_token && !policy.allow_insecure_remote_http {
         fail psy_types.PsyError.policy("refusing to send bearer token over plaintext remote http:// to '$host'")
     }
@@ -772,12 +789,7 @@ pub fn enforce_url_policy(url: str, policy: SecurityPolicy) fails { psy_types.Ps
     let cleaned = trim_ctl_ws(url)
     if cleaned != "about:blank" {
         let host = strip_host_brackets_and_dot(extract_url_host(cleaned))
-        if host.contains("%") || is_non_canonical_numeric_host(host) {
-            fail psy_types.PsyError.policy("URL host '$host' is blocked (non-canonical or scoped address)")
-        }
-        if is_metadata_or_link_local_host(host) && !ip_explicitly_allowlisted(host, policy.allowed_hosts.view_of()) {
-            fail psy_types.PsyError.policy("URL host '$host' is blocked (metadata/link-local/ULA/unspecified)")
-        }
+        enforce_safe_host("URL", host, policy.allowed_hosts.view_of())?
     }
 }
 

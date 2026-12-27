@@ -1036,7 +1036,6 @@ priv fn is_mutating_tool_call(name: str, args: str) -> bool {
             || act == "verify_receipts"
             || act == "receipts"
             || act == "scan_secrets"
-            || act == "export_reel_html"
         {
             return false
         }
