@@ -2,6 +2,22 @@
 
 All notable changes to `Blood-Orgy` (formerly `Psycursis-blood`) are documented in this file.
 
+## [10.0.0-beta.1] - 2026-12-27 — Surfaces, Durable Actors, All-6 SDKs, `blood-mcp` & Visual/Motion Bible
+
+### Added
+- **Pure `caps: []` durable actors & JS guard split:** Extracted `is_regex_keyword`, `is_ident_byte`, `is_regex_prefix_punct`, `compact_js_module`, and `verify_no_unsafe_dom_sinks` from `pkg/psy_domain/overlay_watch.blood` (`4,067` → `3,853 / 4,100` LOC, `render_watch_html()` untouched) into `pkg/psy_domain/overlay_js_guard.blood`. Added `pkg/psy_domain/durable_actors.blood` (`ApprovalGateStatus`, `ActorCheckpoint`, `create_actor_checkpoint`, `evaluate_approval_gate`, `resume_from_checkpoint`, `build_blade_actor_manifest_json`).
+- **Atomic durable actor coordinator (`pkg/psy_coord/coord_actors.blood`):** Persists `<state_dir>/actors.json` atomically and adds additive `fleet_manage` actions (`actor_checkpoint`, `actor_approve`, `actor_resume`, `actor_list`).
+- **All-6 agent providers & `acp-blood` (`507bb6e`) RPCs:** Extended `resolve_acp_provider_spec` with `claude`/`claude-code` (`--output-format stream-json`) and `codex`/`openai-codex` (`app-server`), added `build_acp_session_load_rpc` and `build_acp_session_set_mode_rpc`, and updated `discover_acp_providers()` to probe all 6 CLIs.
+- **Phase 3 external adapters & `do blood-check`:** Added `pkg/psy_net/phase3_adapters.blood` (`argos`, `blood-computer-use`, `blade`, `dracula`, `blood-mcp` discovery, `validate_blood_mcp_tool`, `run_blood_mcp_call`, `probe_surface_adapters_json`), `"phase3"` block inside `--doctor` `"ecosystem"`, `argos_headless_wayland` / `blood_computer_use_macos` entries in `universal_surface.blood`, `"blood-mcp"` target in `render_client_config`, and `blood-orgy do blood-check [--tool ...] [--root ...] [--bin ...]`.
+- **Swiss-Optical Visual & Motion Bible:** Added `docs/design/VISUAL_BIBLE.md`, deterministic HTML/SVG plate generator `docs/design/render_visual_plates.py`, and 4 `1920×1080` PNG benchmark plates (`docs/design/concept-art/01..04.png`) with exact WCAG contrast ratios, Motion & Animation Decision Matrix, and Automated Visual Benchmark Rubric.
+- **Governance & verification:** Added `ADR-0010`, `Spec 10`, `GLOSSARY.md` terms (`Durable Actor Checkpoint`, `Visual Benchmark Plate`), 8 pinned MIT/Apache-2.0 references in `THIRD_PARTY_NOTICES.md`, and `scripts/verify_phase3_ecosystem.py`.
+
+### Fixed
+- **WSL `/mnt/` probe latency in `pkg/psy_net/launcher.blood`:** Switched `discover_blood_browser`, `discover_bloodwright`, `discover_lightpanda`, and `discover_xade` to `find_in_path_filtered(..., true)` so native `psy_coord` test suites complete in ~11s instead of hitting 30s timeouts across 9P mounts.
+
+### Changed
+- **Version bump:** `10.0.0-alpha.2` → `10.0.0-beta.1` across `VERSION`, all 9 `package.blood` manifests, and version constants/tests.
+
 ## [10.0.0-alpha.2] - 2026-12-27 — Blood `0.0.25`, Pure `caps: []` Community Packages (`inet`, `bm25`), SIMD `hnsw` & `BloodDB`
 
 ### Added

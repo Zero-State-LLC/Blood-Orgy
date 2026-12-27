@@ -1,0 +1,58 @@
+namespace psy_domain
+
+test "durable actor checkpoint lifecycle, approval gate, and resume rules" {
+    let paused = create_actor_checkpoint("a1", "r1", 3u64, r#"{"step":"deploy"}"#, "deploy_prod", ["c1", "c2"])?
+    assert paused.status == .PausedForApproval
+    assert paused.pending_tool == "deploy_prod"
+    assert paused.resume_count == 0u64
+
+    let blocked = try {
+        let _ = resume_from_checkpoint(paused)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked,
+    }
+    assert blocked
+
+    let no_rev = try {
+        let _ = evaluate_approval_gate(paused, "approve", "")?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+    }
+    assert no_rev
+
+    let approved = evaluate_approval_gate(paused, "approve", "daniel")?
+    assert approved.status == .Approved
+    assert approved.reviewer == "daniel"
+
+    let double_dec = try {
+        let _ = evaluate_approval_gate(approved, "reject", "other")?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+    }
+    assert double_dec
+
+    let resumed = resume_from_checkpoint(approved)?
+    assert resumed.status == .Active
+    assert resumed.resume_count == 1u64
+    assert resumed.pending_tool.is_empty()
+
+    let manifest = build_blade_actor_manifest_json(resumed)
+    assert manifest.contains("\"actor_id\":\"a1\"")
+    assert manifest.contains("\"room_id\":\"r1\"")
+    assert manifest.contains("\"runtime\":\"blade-compatible\"")
+
+    let active0 = create_actor_checkpoint("a2", "r2", 0u64, "{}", "", [])?
+    assert active0.status == .Active
+    let rejected = evaluate_approval_gate(paused, "reject", "daniel")?
+    assert rejected.status == .Rejected
+    let rej_resume = try {
+        let _ = resume_from_checkpoint(rejected)?
+        false
+    } catch {
+        psy_types.PsyError { kind, .. } => kind == .PolicyBlocked,
+    }
+    assert rej_resume
+}

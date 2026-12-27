@@ -45,7 +45,7 @@ pub struct AcpTurnResult {
 
 pub const ACP_MAX_LINE_BYTES: u64 = 2_097_152u64
 
-/// Map a known ACP provider name (`agy`, `opencode`, `grok`, `copilot`) to its CLI launch spec.
+/// Map a known ACP provider name (`agy`, `opencode`, `grok`, `copilot`, `claude`, `codex`) to its CLI launch spec.
 pub fn resolve_acp_provider_spec(
     provider: str,
     explicit_bin: Option<str>,
@@ -71,10 +71,18 @@ pub fn resolve_acp_provider_spec(
         let cmd = if custom_bin.is_empty() { "copilot" } else { custom_bin }
         return AcpProviderSpec { name: "copilot", command: cmd, args: ["--acp"] }
     }
+    if key == "claude" || key == "claude-code" {
+        let cmd = if custom_bin.is_empty() { "claude" } else { custom_bin }
+        return AcpProviderSpec { name: "claude", command: cmd, args: ["--output-format", "stream-json"] }
+    }
+    if key == "codex" || key == "openai-codex" {
+        let cmd = if custom_bin.is_empty() { "codex" } else { custom_bin }
+        return AcpProviderSpec { name: "codex", command: cmd, args: ["app-server"] }
+    }
     if !custom_bin.is_empty() {
         return AcpProviderSpec { name: key, command: custom_bin, args: ["acp"] }
     }
-    fail psy_types.PsyError.invalid("unknown ACP provider '$provider' (expected agy, opencode, grok, or copilot)")
+    fail psy_types.PsyError.invalid("unknown ACP provider '$provider' (expected agy, opencode, grok, copilot, claude, or codex)")
 }
 
 /// Encode ACP `mcpServers` array matching the open ACP JSON-RPC stdio shape.
@@ -119,6 +127,16 @@ pub fn build_acp_session_prompt_rpc(
 
 pub fn build_acp_session_cancel_rpc(id: u64, session_id: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/cancel\",\"params\":{\"sessionId\":${std.json.encode(session_id)}}}"
+}
+
+/// Build an ACP `session/load` JSON-RPC 2.0 request aligned with `phil65/acp-blood` (`507bb6e`).
+pub fn build_acp_session_load_rpc(id: u64, session_id: str, cwd: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/load\",\"params\":{\"sessionId\":${std.json.encode(session_id)},\"cwd\":${std.json.encode(cwd)},\"mcpServers\":[]}}"
+}
+
+/// Build an ACP `session/set_mode` JSON-RPC 2.0 request aligned with `phil65/acp-blood` (`507bb6e`).
+pub fn build_acp_session_set_mode_rpc(id: u64, session_id: str, mode_id: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"session/set_mode\",\"params\":{\"sessionId\":${std.json.encode(session_id)},\"modeId\":${std.json.encode(mode_id)}}}"
 }
 
 pub fn build_acp_permission_response(req_id_raw: str, allow: bool) -> str {

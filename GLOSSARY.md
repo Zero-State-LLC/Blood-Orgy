@@ -153,3 +153,11 @@ _Avoid_: keyword search, vector dump
 **Versioned Memory Branch**:
 An isolated, diffable, and mergeable history line for agent memory and evidence stored independently from the main memory state.
 _Avoid_: memory copy, temp folder
+
+**Durable Actor Checkpoint**:
+A serializable, approval-gated state snapshot allowing a long-running room or agent task to pause and resume without losing Parcel leases.
+_Avoid_: session dump, pause flag
+
+**Visual Benchmark Plate**:
+A canonical concept art reference paired with measurable contrast, density, layout, and motion rules used to evaluate UI quality.
+_Avoid_: moodboard, inspiration pic

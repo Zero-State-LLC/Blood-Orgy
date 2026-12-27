@@ -1,0 +1,147 @@
+namespace psy_domain
+
+/// Execution state for a durable, approval-gated actor checkpoint.
+@derive(Copy, Eq, Show, std.Json)
+pub enum ApprovalGateStatus {
+    Active
+    PausedForApproval
+    Approved
+    Rejected
+}
+
+pub fn ApprovalGateStatus.as_str(s: ApprovalGateStatus) -> str {
+    match s {
+        .Active => "active",
+        .PausedForApproval => "paused_for_approval",
+        .Approved => "approved",
+        .Rejected => "rejected",
+    }
+}
+
+/// Serializable checkpoint snapshot enabling approval-gated pause/resume
+/// across durable rooms and agent workflows (compatible with Blade & Dracula).
+@derive(std.Json)
+pub struct ActorCheckpoint {
+    pub actor_id: str,
+    pub room_id: str,
+    pub step_index: u64 = 0u64,
+    pub state_json: str = "{}",
+    pub pending_tool: str = "",
+    pub lease_ids: Vec<str> = [],
+    pub status: ApprovalGateStatus = .Active,
+    pub reviewer: str = "",
+    pub resume_count: u64 = 0u64,
+}
+
+/// Create a deterministic `ActorCheckpoint`.
+/// Enters `PausedForApproval` automatically whenever `pending_tool` is non-empty.
+pub fn create_actor_checkpoint(
+    actor_id: str,
+    room_id: str,
+    step_index: u64,
+    state_json: str,
+    pending_tool: str,
+    lease_ids: [str],
+) -> ActorCheckpoint fails { psy_types.PsyError } {
+    let aid = actor_id.trim()
+    let rid = room_id.trim()
+    if aid.is_empty() {
+        fail psy_types.PsyError.invalid("actor_id must be non-empty")
+    }
+    if rid.is_empty() {
+        fail psy_types.PsyError.invalid("room_id must be non-empty")
+    }
+    let clean_tool = pending_tool.trim()
+    let clean_state = if state_json.trim().is_empty() { "{}" } else { state_json.trim() }
+    let leases: Vec<str> = Vec.with_capacity(lease_ids.len())
+    for i in 0..lease_ids.len() {
+        let lid = lease_ids[i].trim()
+        if !lid.is_empty() {
+            leases.push(lid.clone())
+        }
+    }
+    let status = if clean_tool.is_empty() {
+        ApprovalGateStatus.Active
+    } else {
+        ApprovalGateStatus.PausedForApproval
+    }
+    ActorCheckpoint {
+        actor_id: aid.clone(),
+        room_id: rid.clone(),
+        step_index,
+        state_json: clean_state.clone(),
+        pending_tool: clean_tool.clone(),
+        lease_ids: leases,
+        status,
+        reviewer: "",
+        resume_count: 0u64,
+    }
+}
+
+/// Evaluate a human approval decision on a paused `ActorCheckpoint`.
+/// Rejects empty reviewer names and double-decisions.
+pub fn evaluate_approval_gate(
+    ckpt: ActorCheckpoint,
+    decision: str,
+    reviewer: str,
+) -> ActorCheckpoint fails { psy_types.PsyError } {
+    if ckpt.status != .PausedForApproval {
+        fail psy_types.PsyError.invalid("checkpoint '${ckpt.actor_id}' is not paused for approval (status=${ckpt.status.as_str()})")
+    }
+    let rev = reviewer.trim()
+    if rev.is_empty() {
+        fail psy_types.PsyError.invalid("reviewer must be non-empty when evaluating an approval gate")
+    }
+    let dec = ascii_lower(decision.trim())
+    let next_status = if dec == "approve" || dec == "approved" {
+        ApprovalGateStatus.Approved
+    } else if dec == "reject" || dec == "rejected" || dec == "deny" {
+        ApprovalGateStatus.Rejected
+    } else {
+        fail psy_types.PsyError.invalid("unknown approval decision '$decision' (expected approve or reject)")
+    }
+    ActorCheckpoint {
+        actor_id: ckpt.actor_id.clone(),
+        room_id: ckpt.room_id.clone(),
+        step_index: ckpt.step_index,
+        state_json: ckpt.state_json.clone(),
+        pending_tool: ckpt.pending_tool.clone(),
+        lease_ids: ckpt.lease_ids.clone(),
+        status: next_status,
+        reviewer: rev.clone(),
+        resume_count: ckpt.resume_count,
+    }
+}
+
+/// Resume a durable actor from its checkpoint.
+/// Allowed only when `Active` or `Approved`; increments `resume_count` and clears `pending_tool`.
+pub fn resume_from_checkpoint(
+    ckpt: ActorCheckpoint,
+) -> ActorCheckpoint fails { psy_types.PsyError } {
+    if ckpt.status == .PausedForApproval {
+        fail psy_types.PsyError.policy("checkpoint '${ckpt.actor_id}' requires approval for '${ckpt.pending_tool}' before resuming")
+    }
+    if ckpt.status == .Rejected {
+        fail psy_types.PsyError.policy("checkpoint '${ckpt.actor_id}' was rejected by '${ckpt.reviewer}' and cannot resume")
+    }
+    ActorCheckpoint {
+        actor_id: ckpt.actor_id.clone(),
+        room_id: ckpt.room_id.clone(),
+        step_index: ckpt.step_index,
+        state_json: ckpt.state_json.clone(),
+        pending_tool: "",
+        lease_ids: ckpt.lease_ids.clone(),
+        status: .Active,
+        reviewer: ckpt.reviewer.clone(),
+        resume_count: ckpt.resume_count + 1u64,
+    }
+}
+
+/// Render a Blade-compatible durable actor room manifest JSON descriptor.
+pub fn build_blade_actor_manifest_json(ckpt: ActorCheckpoint) -> str {
+    let lp: Vec<str> = []
+    for i in 0..ckpt.lease_ids.len() {
+        lp.push("\"${escape_json_str(ckpt.lease_ids[i])}\"")
+    }
+    "{\"runtime\":\"blade-compatible\",\"actor_id\":\"${escape_json_str(ckpt.actor_id)}\",\"room_id\":\"${escape_json_str(ckpt.room_id)}\",\"status\":\"${ckpt.status.as_str()}\",\"step_index\":${ckpt.step_index},\"resume_count\":${ckpt.resume_count},\"pending_tool\":\"${escape_json_str(ckpt.pending_tool)}\",\"reviewer\":\"${escape_json_str(ckpt.reviewer)}\",\"lease_ids\":[${std.text.join(lp, ",")}]}"
+}

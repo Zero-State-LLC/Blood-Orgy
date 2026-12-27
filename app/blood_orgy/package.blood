@@ -1,6 +1,6 @@
 Package {
     name: "blood_orgy"
-    version: "10.0.0-alpha.2"
+    version: "10.0.0-beta.1"
     entry: "blood_orgy.main"
     caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
     deps: [

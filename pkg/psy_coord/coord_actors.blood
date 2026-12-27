@@ -1,0 +1,122 @@
+namespace psy_coord
+
+@derive(std.Json)
+priv struct ActorStoreFile {
+    pub schema_version: u64 = 1u64,
+    pub actors: Vec<psy_domain.ActorCheckpoint> = [],
+}
+
+priv fn actor_store_path(c: Coordinator) -> str {
+    psy_storage.join_path(c.state_dir, "actors.json")
+}
+
+priv fn load_actor_store(c: Coordinator) -> ActorStoreFile needs { std.sys.Fs } {
+    match psy_storage.read_json_safe<ActorStoreFile>(actor_store_path(c)) {
+        .Some(doc) => doc,
+        .None => ActorStoreFile {},
+    }
+}
+
+priv fn save_actor_store(
+    c: Coordinator,
+    store: ActorStoreFile,
+) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+    psy_storage.atomic_write_json(actor_store_path(c), store)?
+}
+
+/// Handle additive `fleet_manage` durable actor actions:
+/// `actor_checkpoint`, `actor_approve`, `actor_resume`, `actor_list`.
+pub fn handle_fleet_actor_action(
+    c: Coordinator,
+    act: str,
+    args: str,
+) -> Option<Result<str, psy_types.PsyError>> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if act == "actor_checkpoint" {
+        let aid = json_str(args, "actor_id", "")
+        let rid = json_str(args, "room_id", "default")
+        let step_idx = json_u64(args, "step_index", 0u64)
+        let state_j = json_str(args, "state_json", "{}")
+        let pending = json_str(args, "pending_tool", "")
+        let leases = json_str_array(args, "lease_ids")
+        let ckpt = psy_domain.create_actor_checkpoint(aid, rid, step_idx, state_j, pending, leases) catch {
+            e => return .Some(.Err(e)),
+        }
+        let store = load_actor_store(c)
+        let replaced = false
+        for i in 0..store.actors.len() {
+            if store.actors[i].actor_id == ckpt.actor_id {
+                let _ = std.mem.replace(mut store.actors[i], ckpt.clone())
+                replaced = true
+                break
+            }
+        }
+        if !replaced {
+            store.actors.push(ckpt.clone())
+        }
+        if (try save_actor_store(c, store)) is .Err(e) {
+            return .Some(.Err(e))
+        }
+        let manifest = psy_domain.build_blade_actor_manifest_json(ckpt)
+        return .Some(.Ok("{\"ok\":true,\"action\":\"actor_checkpoint\",\"status\":\"${ckpt.status.as_str()}\",\"checkpoint\":${std.json.encode(ckpt)},\"manifest\":$manifest}"))
+    }
+
+    if act == "actor_approve" {
+        let aid = json_str(args, "actor_id", "")
+        let dec = json_str(args, "decision", "approve")
+        let rev = json_str(args, "reviewer", "")
+        let store = load_actor_store(c)
+        let found_idx: Option<u64> = .None
+        for i in 0..store.actors.len() {
+            if store.actors[i].actor_id == aid {
+                found_idx = .Some(i)
+                break
+            }
+        }
+        let .Some(idx) = found_idx else {
+            return .Some(.Err(psy_types.PsyError.not_found("actor checkpoint '$aid' not found")))
+        }
+        let updated = psy_domain.evaluate_approval_gate(store.actors[idx], dec, rev) catch {
+            e => return .Some(.Err(e)),
+        }
+        let _ = std.mem.replace(mut store.actors[idx], updated.clone())
+        if (try save_actor_store(c, store)) is .Err(e) {
+            return .Some(.Err(e))
+        }
+        return .Some(.Ok("{\"ok\":true,\"action\":\"actor_approve\",\"status\":\"${updated.status.as_str()}\",\"checkpoint\":${std.json.encode(updated)}}"))
+    }
+
+    if act == "actor_resume" {
+        let aid = json_str(args, "actor_id", "")
+        let store = load_actor_store(c)
+        let found_idx: Option<u64> = .None
+        for i in 0..store.actors.len() {
+            if store.actors[i].actor_id == aid {
+                found_idx = .Some(i)
+                break
+            }
+        }
+        let .Some(idx) = found_idx else {
+            return .Some(.Err(psy_types.PsyError.not_found("actor checkpoint '$aid' not found")))
+        }
+        let resumed = psy_domain.resume_from_checkpoint(store.actors[idx]) catch {
+            e => return .Some(.Err(e)),
+        }
+        let _ = std.mem.replace(mut store.actors[idx], resumed.clone())
+        if (try save_actor_store(c, store)) is .Err(e) {
+            return .Some(.Err(e))
+        }
+        let manifest = psy_domain.build_blade_actor_manifest_json(resumed)
+        return .Some(.Ok("{\"ok\":true,\"action\":\"actor_resume\",\"status\":\"${resumed.status.as_str()}\",\"resume_count\":${resumed.resume_count},\"checkpoint\":${std.json.encode(resumed)},\"manifest\":$manifest}"))
+    }
+
+    if act == "actor_list" {
+        let store = load_actor_store(c)
+        let parts: Vec<str> = []
+        for i in 0..store.actors.len() {
+            parts.push(std.json.encode(store.actors[i]))
+        }
+        return .Some(.Ok("{\"ok\":true,\"action\":\"actor_list\",\"count\":${store.actors.len()},\"actors\":[${std.text.join(parts, ",")}]}" ))
+    }
+
+    .None
+}

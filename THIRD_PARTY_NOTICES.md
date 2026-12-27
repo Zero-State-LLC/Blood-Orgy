@@ -11,7 +11,7 @@
 | `bitmap` | [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, transitive via `bm25`) | Apache-2.0 / MIT | `[]` | `427981f4d5a53da52eaa1f70b75170bd23c2de46` (`v0.0.25`) | `blake3:7600e5606309f59dd59fa4f678a80b28fc21673d99acbc166e5b32b54bf465ba` |
 | `hnsw` | [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) | Apache-2.0 | `[.Scheduler]` | `7bd304ba85d385d1e160ff39ef82299d65bdde99` | `blake3:c46462f73e5fe5ae6dba7095fee3bde5936a8044ea770775889b18a9be74e8ed` |
 
-## Integrated External Tools (Wave 0 & Phase 2 Adapters)
+## Integrated External Tools (Wave 0, Phase 2 & Phase 3 Adapters)
 
 These projects are invoked as external processes/protocols or CI tooling and are **not** statically linked into the `Blood-Orgy` core binary:
 
@@ -22,6 +22,14 @@ These projects are invoked as external processes/protocols or CI tooling and are
 | [`fahmiirsyadk/devour`](https://github.com/fahmiirsyadk/devour) | MIT | Local OTLP/Prometheus observability collector |
 | [`Zero-State-LLC/pawl-blood`](https://github.com/Zero-State-LLC/pawl-blood) | Apache-2.0 | CI ratchet & protected-file tamper guard |
 | [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) | MIT | `v0.7.0` (`809feab239cf4e5713c80909504f40f3a844f316`) — optional branchable versioned DB CLI adapter (`memory_manage branch_*`) |
+| [`ribelo/argos`](https://github.com/ribelo/argos) | MIT | `2e6b2188af0c9eba86fdf712c5d9409f7909e9ae` — optional headless Wayland WM & MCP adapter (`bwl` FFI kept external) |
+| [`robzilla1738/blood-computer-use`](https://github.com/robzilla1738/blood-computer-use) | MIT | `235c3af9a2e2d3779826f78eca81b601e44259f5` — optional background macOS app control adapter (ObjC FFI kept external) |
+| [`ryuzcorp/blade`](https://github.com/ryuzcorp/blade) | Apache-2.0 | `1f50511c74fcb0984b67ef1f69b906da46817cde` — optional durable actor runtime adapter (vendored TLS/HTTP kept external) |
+| [`danieljvdm/dracula`](https://github.com/danieljvdm/dracula) | MIT | `8407c638d6681b59e8cb1a14a8643e01f18ed2ee` — optional resumable agent & SQLite checkpoint adapter |
+| [`phil65/acp-blood`](https://github.com/phil65/acp-blood) | MIT | `2757dd3a3281d18a458d959872280fa92b3d3bf5` (ACP schema `507bb6e`) — protocol alignment for `session/load` & `session/set_mode` |
+| [`jimmystridh/claude-agents-sdk-blood`](https://github.com/jimmystridh/claude-agents-sdk-blood) | MIT | `0b8a24e7a19c1977cd7c9a6e4dc25407e5712813` — `claude`/`claude-code` (`stream-json`) protocol alignment |
+| [`jimmystridh/codex-sdk-blood`](https://github.com/jimmystridh/codex-sdk-blood) | Apache-2.0 | `c0bf2235c9e908eaef0aa436e62bb9875a0dd240` — `codex`/`openai-codex` (`app-server`) protocol alignment |
+| [`AndreaGriffiths11/blood-mcp`](https://github.com/AndreaGriffiths11/blood-mcp) | MIT | `77536622ac77882fbf6761757a8309004bafe58b` (`v0.3.0`) — external compiler-in-the-loop MCP stdio adapter (`do blood-check`) |
 
 ## Clean-Room Protocol Boundary (No Source Copied)
 

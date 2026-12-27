@@ -7,6 +7,17 @@ test "ACP provider specs, JSON-RPC builders, and permission policy enforcement" 
     assert grok.command == "/opt/bin/grok" && grok.args.len() == 3u64 && grok.args[0] == "agent"
     let cop = resolve_acp_provider_spec("copilot", .None)?
     assert cop.args[0] == "--acp"
+    let claude = resolve_acp_provider_spec("claude", .None)?
+    assert claude.name == "claude" && claude.command == "claude"
+    assert claude.args.len() >= 2u64 && claude.args[0] == "--output-format" && claude.args[1] == "stream-json"
+    let codex = resolve_acp_provider_spec("codex", .None)?
+    assert codex.name == "codex" && codex.command == "codex"
+    assert codex.args.len() >= 1u64 && codex.args[0] == "app-server"
+
+    let load_rpc = build_acp_session_load_rpc(4u64, "s-1", "/repo")
+    assert load_rpc.contains("\"method\":\"session/load\"") && load_rpc.contains("\"sessionId\":\"s-1\"")
+    let mode_rpc = build_acp_session_set_mode_rpc(5u64, "s-1", "ask")
+    assert mode_rpc.contains("\"method\":\"session/set_mode\"") && mode_rpc.contains("\"modeId\":\"ask\"")
 
     let bad_prov = try {
         let _ = resolve_acp_provider_spec("nonexistent_agent", .None)?
@@ -49,7 +60,7 @@ test "ACP provider specs, JSON-RPC builders, and permission policy enforcement" 
 test "discover_xade and discover_acp_providers return bounded results" {
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let providers = discover_acp_providers()
-        assert providers.len() <= 4u64
+        assert providers.len() <= 6u64
         let xade_opt = discover_xade()
         assert xade_opt.is_none() || (xade_opt ?? "").len() > 0u64
     }
@@ -73,7 +84,36 @@ test "discover_ecosystem_json reports wave0, optional_adapters, planned pure pkg
         assert eco.contains("\"bm25\":")
         assert eco.contains("\"hnsw\":")
         assert eco.contains("\"blooddb\":")
+        assert eco.contains("\"phase3\":")
+        assert eco.contains("\"argos\":")
+        assert eco.contains("\"blood_computer_use\":")
+        assert eco.contains("\"blade\":")
+        assert eco.contains("\"dracula\":")
+        assert eco.contains("\"blood_mcp\":")
+        assert eco.contains("\"acp_schema_rev\":\"507bb6e\"")
         assert eco.contains("\"license_policy\":\"MIT/Apache-2.0 only; zero MITNC-1.0/GPL/unlicensed vendoring\"")
+    }
+}
+
+test "validate_blood_mcp_tool and missing-bin run_blood_mcp_call fail safely" {
+    assert validate_blood_mcp_tool("check")
+    assert validate_blood_mcp_tool("test")
+    assert validate_blood_mcp_tool("check_agents_md")
+    assert validate_blood_mcp_tool("signature")
+    assert validate_blood_mcp_tool("diagnostics")
+    assert !validate_blood_mcp_tool("")
+    assert !validate_blood_mcp_tool("; rm -rf")
+    assert !validate_blood_mcp_tool("../x")
+    provide { std.sys.Host } {
+        let missing = try {
+            let _ = run_blood_mcp_call("check", "{}", .Some("/nonexistent/blood-mcp"), 2000u64)?
+            false
+        } catch {
+            psy_types.PsyError { kind, .. } => kind == .NotFound || kind == .IoFailure,
+        }
+        assert missing
+        let surf = probe_surface_adapters_json()
+        assert surf.contains("\"argos_headless_wayland\":") && surf.contains("\"blood_computer_use_macos\":")
     }
 }
 

@@ -525,8 +525,12 @@ pub fn run_surface_conformance_json(fixture_path: str) -> str needs { std.sys.Fs
     let wl = WaylandPortalPipeWireAdapter { display: if has_wayland { "wayland-0" } else { "" }, refresh_hz: 60.0 }
     let win = WindowsWgcUiaAdapter { wgc_available: false }
 
+    let argos_avail = psy_net.discover_argos().is_some()
+    let bcu_avail = psy_net.discover_blood_computer_use().is_some()
     let adapter_parts: Vec<str> = [
         "\"wayland_portal_pipewire\":{\"available\":${if wl_avail { "true" } else { "false" }},\"caps\":${std.json.encode(wl.caps())}}",
+        "\"argos_headless_wayland\":{\"available\":${if argos_avail { "true" } else { "false" }},\"caps\":[\"window_centric\",\"mcp_stdio\"]}",
+        "\"blood_computer_use_macos\":{\"available\":${if bcu_avail { "true" } else { "false" }},\"caps\":[\"background_macos\",\"mcp_stdio\"]}",
         "\"bwrap_headless_wayland_seat\":{\"available\":false,\"caps\":${std.json.encode(BwrapHeadlessWaylandSeatAdapter.caps())}}",
         "\"windows_wgc_uia\":{\"available\":false,\"caps\":${std.json.encode(win.caps())}}",
         "\"macos_screencapturekit\":{\"available\":false,\"caps\":${std.json.encode(MacOsScreenCaptureKitAdapter.caps())}}",

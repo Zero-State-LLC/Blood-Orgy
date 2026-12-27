@@ -49,7 +49,15 @@ pub fn discover_ecosystem_json() -> str needs { std.sys.Env, std.sys.Fs } {
     let bdb = json_opt_str(discover_blooddb())
     let phase2 = "{\"inet\":{\"rev\":\"90bcd21b\",\"caps\":\"[]\",\"license\":\"Apache-2.0\"},\"bm25\":{\"rev\":\"48d41c2d\",\"caps\":\"[]\",\"license\":\"Apache-2.0\"},\"hnsw\":{\"rev\":\"7bd304ba\",\"caps\":\"[.Scheduler]\",\"license\":\"Apache-2.0\"},\"blooddb\":$bdb}"
 
+    let p3_argos = json_opt_str(discover_argos())
+    let p3_bcu = json_opt_str(discover_blood_computer_use())
+    let p3_blade = json_opt_str(discover_blade())
+    let p3_dracula = json_opt_str(discover_dracula())
+    let p3_bmcp = json_opt_str(discover_blood_mcp())
+    let agent_provs = "[\"agy\",\"opencode\",\"grok\",\"copilot\",\"claude\",\"codex\"]"
+    let phase3 = "{\"argos\":$p3_argos,\"blood_computer_use\":$p3_bcu,\"blade\":$p3_blade,\"dracula\":$p3_dracula,\"blood_mcp\":$p3_bmcp,\"agent_providers\":$agent_provs,\"acp_schema_rev\":\"507bb6e\"}"
+
     let planned = "[\"adonm/blood-inet\",\"adonm/blood-hnsw\",\"adonm/blood-bm25\",\"0xkernveil/BloodDB\"]"
     let policy = "MIT/Apache-2.0 only; zero MITNC-1.0/GPL/unlicensed vendoring"
-    "{\"wave0\":$wave0,\"phase2\":$phase2,\"optional_adapters\":$adapters,\"pure_caps_planned\":$planned,\"license_policy\":\"$policy\"}"
+    "{\"wave0\":$wave0,\"phase2\":$phase2,\"phase3\":$phase3,\"optional_adapters\":$adapters,\"pure_caps_planned\":$planned,\"license_policy\":\"$policy\"}"
 }

@@ -1,0 +1,215 @@
+namespace psy_domain
+
+fn is_regex_keyword(word: str) -> bool {
+    word == "return"
+        || word == "throw"
+        || word == "case"
+        || word == "delete"
+        || word == "void"
+        || word == "typeof"
+        || word == "yield"
+        || word == "await"
+        || word == "in"
+        || word == "instanceof"
+        || word == "new"
+        || word == "of"
+        || word == "else"
+        || word == "do"
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 36
+}
+
+fn is_regex_prefix_punct(b: u8) -> bool {
+    b == 40
+        || b == 91
+        || b == 123
+        || b == 125
+        || b == 44
+        || b == 59
+        || b == 58
+        || b == 63
+        || b == 33
+        || b == 61
+        || b == 38
+        || b == 124
+        || b == 94
+        || b == 126
+        || b == 43
+        || b == 45
+        || b == 42
+        || b == 37
+        || b == 60
+        || b == 62
+}
+
+/// Compact a JS module by stripping line/block comments outside strings and
+/// regex literals, then collapsing blank lines and redundant indentation.
+pub fn compact_js_module(source: str) -> str {
+    let stripped = std.bytes.Bytes.with_capacity(source.len())
+    let i: u64 = 0
+    let n = source.len()
+    let in_str: u8 = 0
+    let in_regex = false
+    let in_regex_class = false
+    let escaped = false
+    let in_line_comment = false
+    let in_block_comment = false
+    let can_start_regex = true
+    let last_byte: u8 = 0
+
+    while i < n {
+        let b = source.byte(i)
+        if in_line_comment {
+            if b == 10 {
+                in_line_comment = false
+                stripped.push_byte(10)
+                last_byte = 10
+            }
+            i += 1
+            continue
+        }
+        if in_block_comment {
+            if b == 42 && i + 1 < n && source.byte(i + 1) == 47 {
+                in_block_comment = false
+                if last_byte != 0 && last_byte != 32 && last_byte != 9 && last_byte != 10 && last_byte != 13 {
+                    stripped.push_byte(32)
+                    last_byte = 32
+                }
+                i += 2
+            } else {
+                if b == 10 {
+                    stripped.push_byte(10)
+                    last_byte = 10
+                }
+                i += 1
+            }
+            continue
+        }
+        if in_regex {
+            stripped.push_byte(b)
+            last_byte = b
+            if escaped {
+                escaped = false
+            } else if b == 92 {
+                escaped = true
+            } else if b == 91 {
+                in_regex_class = true
+            } else if b == 93 {
+                in_regex_class = false
+            } else if b == 47 && !in_regex_class {
+                in_regex = false
+                can_start_regex = false
+            } else if b == 10 || b == 13 {
+                in_regex = false
+                in_regex_class = false
+                can_start_regex = true
+            }
+            i += 1
+            continue
+        }
+        if in_str != 0 {
+            stripped.push_byte(b)
+            last_byte = b
+            if escaped {
+                escaped = false
+            } else if b == 92 {
+                escaped = true
+            } else if b == in_str {
+                in_str = 0
+                can_start_regex = false
+            }
+            i += 1
+            continue
+        }
+        if b == 34 || b == 39 || b == 96 {
+            in_str = b
+            escaped = false
+            stripped.push_byte(b)
+            last_byte = b
+            i += 1
+            continue
+        }
+        if b == 47 {
+            if i + 1 < n {
+                let next = source.byte(i + 1)
+                if next == 47 {
+                    in_line_comment = true
+                    i += 2
+                    continue
+                }
+                if next == 42 {
+                    in_block_comment = true
+                    i += 2
+                    continue
+                }
+            }
+            stripped.push_byte(b)
+            last_byte = b
+            if can_start_regex {
+                in_regex = true
+                in_regex_class = false
+                escaped = false
+            } else {
+                can_start_regex = true
+            }
+            i += 1
+            continue
+        }
+        if is_ident_byte(b) {
+            let word_bytes = std.bytes.Bytes.with_capacity(16)
+            while i < n && is_ident_byte(source.byte(i)) {
+                let wb = source.byte(i)
+                stripped.push_byte(wb)
+                last_byte = wb
+                word_bytes.push_byte(wb)
+                i += 1
+            }
+            can_start_regex = if (try word_bytes.to_str()) is .Ok(word) {
+                is_regex_keyword(word)
+            } else {
+                false
+            }
+            continue
+        }
+        if b == 41 || b == 93 {
+            can_start_regex = false
+        } else if is_regex_prefix_punct(b) {
+            can_start_regex = true
+        }
+        stripped.push_byte(b)
+        last_byte = b
+        i += 1
+    }
+
+    let cleaned = stripped.to_str() catch { std.Malformed { .. } => source.clone() }
+    let lines = cleaned.lines()
+    let out_lines: Vec<str> = []
+    for li in 0..lines.len() {
+        let trimmed = lines[li].trim()
+        if !trimmed.is_empty() {
+            out_lines.push(trimmed)
+        }
+    }
+    std.text.join(out_lines, "\n")
+}
+
+/// Scan JS/HTML source for unsafe DOM execution or HTML-injection sinks.
+pub fn verify_no_unsafe_dom_sinks(source: str) -> Vec<str> {
+    let sinks = [
+        ".innerHTML",
+        ".outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+    ]
+    let found: Vec<str> = []
+    for i in 0..sinks.len() {
+        if source.contains(sinks[i]) {
+            found.push(sinks[i].clone())
+        }
+    }
+    found
+}

@@ -40,10 +40,10 @@ pub fn discover_browser(
                     return .Some(bb_fixed[i].clone())
                 }
             }
-            if find_in_path("blood-browser") is .Some(found) {
+            if find_in_path_filtered("blood-browser", true) is .Some(found) {
                 return .Some(found)
             }
-            return find_in_path("blood-browser.exe")
+            return find_in_path_filtered("blood-browser.exe", true)
         },
         .Bloodwright => {
             let bw_env = std.sys.Env.var("BLOODWRIGHT_PATH")
@@ -68,10 +68,10 @@ pub fn discover_browser(
                     return .Some(c)
                 }
             }
-            if find_in_path("bloodwright") is .Some(found) {
+            if find_in_path_filtered("bloodwright", true) is .Some(found) {
                 return .Some(found)
             }
-            return find_in_path("bloodwright.exe")
+            return find_in_path_filtered("bloodwright.exe", true)
         },
         .Lightpanda => {
             let lp_env = std.sys.Env.var("LIGHTPANDA_PATH")
@@ -95,7 +95,7 @@ pub fn discover_browser(
                     return .Some(c)
                 }
             }
-            return find_in_path("lightpanda")
+            return find_in_path_filtered("lightpanda", true)
         },
         .Chromium => {
             let env_chrome = std.sys.Env.var("CHROME_PATH")
@@ -408,20 +408,21 @@ pub fn discover_xade() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if file_exists_quiet(mac) {
         return .Some(mac)
     }
-    if find_in_path("xade") is .Some(found) {
+    if find_in_path_filtered("xade", true) is .Some(found) {
         return .Some(found)
     }
-    find_in_path("xade.exe")
+    find_in_path_filtered("xade.exe", true)
 }
 
-/// Probe `PATH` and `$HOME/.local/bin` for ACP-capable agent CLIs.
+/// Probe native `PATH` (skipping slow WSL `/mnt/` mounts) and `$HOME/.local/bin`
+/// for all 6 supported ACP/agent CLIs (`agy`, `opencode`, `grok`, `copilot`, `claude`, `codex`).
 pub fn discover_acp_providers() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let names = ["agy", "opencode", "grok", "copilot"]
+    let names = ["agy", "opencode", "grok", "copilot", "claude", "codex"]
     let home = std.sys.Env.var("HOME")
     let out: Vec<str> = []
     for i in 0..names.len() {
         let name = names[i]
-        let found = find_in_path(name).is_some()
+        let found = find_in_path_filtered(name, true).is_some()
         if !found {
             if home is .Some(h) {
                 if file_exists_quiet("$h/.local/bin/$name") {

@@ -1,0 +1,124 @@
+namespace psy_net
+
+/// Discover an optional Phase 3 adapter binary.
+/// When `env_var` is explicitly set to a non-empty value, honors only that path
+/// (returning `.None` if missing so callers can force offline mode).
+fn discover_adapter_bin(env_var: str, bin_name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if !env_var.is_empty() {
+        if std.sys.Env.var(env_var) is .Some(p) {
+            let pt = p.trim()
+            if !pt.is_empty() {
+                if file_exists_quiet(pt) {
+                    return .Some(pt.clone())
+                }
+                return .None
+            }
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        let local_cand = "$h/.local/bin/$bin_name"
+        if file_exists_quiet(local_cand) {
+            return .Some(local_cand)
+        }
+    }
+    if find_in_path_filtered(bin_name, true) is .Some(found) {
+        return .Some(found)
+    }
+    find_in_path_filtered("${bin_name}.exe", true)
+}
+
+pub fn discover_argos() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("ARGOS_BIN", "argos")
+}
+
+pub fn discover_blood_computer_use() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BLOOD_COMPUTER_USE_BIN", "blood-computer-use")
+}
+
+pub fn discover_blade() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BLADE_BIN", "blade")
+}
+
+pub fn discover_dracula() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("DRACULA_BIN", "dracula")
+}
+
+pub fn discover_blood_mcp() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    discover_adapter_bin("BLOOD_MCP_BIN", "blood-mcp")
+}
+
+/// Validate a compiler-in-the-loop `blood-mcp` tool name against the safe allowlist.
+pub fn validate_blood_mcp_tool(tool: str) -> bool {
+    let t = tool.trim()
+    t == "check" || t == "test" || t == "check_agents_md" || t == "signature" || t == "diagnostics"
+}
+
+/// Invoke `AndreaGriffiths11/blood-mcp` over stdio JSON-RPC 2.0 (`initialize` -> `tools/call`).
+/// Fails cleanly with `NotFound`/`IoError` when `blood-mcp` is unavailable or fails to spawn.
+pub fn run_blood_mcp_call(
+    tool_name: str,
+    args_json: str,
+    bin_path: Option<str>,
+    timeout_ms: u64,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { psy_types.PsyError } {
+    if !validate_blood_mcp_tool(tool_name) {
+        fail psy_types.PsyError.invalid("invalid blood-mcp tool '$tool_name' (expected check, test, check_agents_md, signature, or diagnostics)")
+    }
+    let resolved = match bin_path {
+        .Some(p) if !p.trim().is_empty() => {
+            let pt = p.trim()
+            if !file_exists_quiet(pt) {
+                fail psy_types.PsyError.not_found("blood-mcp binary not found at '$pt'")
+            }
+            pt.clone()
+        },
+        _ => match discover_blood_mcp() {
+            .Some(p) => p,
+            .None => fail psy_types.PsyError.not_found("blood-mcp binary not found (install AndreaGriffiths11/blood-mcp or set BLOOD_MCP_BIN)"),
+        },
+    }
+    let cmd = std.sys.command(resolved)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch {
+        err => fail psy_types.PsyError.io("failed to spawn blood-mcp: ${err.kind.message()}")
+    }
+    let sess = AcpSession {
+        child,
+        provider: "blood-mcp",
+        session_id: "",
+        next_id: 1u64,
+        closed: false,
+        rx_buf: "",
+    }
+    let wait_ms = if timeout_ms == 0u64 { 30000u64 } else { timeout_ms }
+    let clean_args = if args_json.trim().is_empty() { "{}" } else { args_json.trim() }
+    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"blood-orgy\",\"version\":\"${psy_types.VERSION}\"}}}"
+    let res = try {
+        acp_write_line(mut sess, init_req)?
+        let _ = acp_wait_response(mut sess, 1u64, wait_ms)?
+        let call_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":${std.json.encode(tool_name.trim())},\"arguments\":$clean_args}}"
+        acp_write_line(mut sess, call_req)?
+        acp_wait_response(mut sess, 2u64, wait_ms)?
+    }
+    sess.close()
+    match res {
+        .Ok(line) => line,
+        .Err(e) => fail e,
+    }
+}
+
+/// Probe Phase 3 desktop surface adapter binaries (`argos` Linux Wayland, `blood-computer-use` macOS).
+pub fn probe_surface_adapters_json() -> str needs { std.sys.Env, std.sys.Fs } {
+    let argos_opt = discover_argos()
+    let bcu_opt = discover_blood_computer_use()
+    let argos_avail = if argos_opt.is_some() { "true" } else { "false" }
+    let bcu_avail = if bcu_opt.is_some() { "true" } else { "false" }
+    "{\"argos_headless_wayland\":{\"available\":$argos_avail,\"bin\":${json_opt_str(argos_opt)}},\"blood_computer_use_macos\":{\"available\":$bcu_avail,\"bin\":${json_opt_str(bcu_opt)}}}"
+}

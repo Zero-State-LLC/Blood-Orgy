@@ -873,8 +873,11 @@ pub fn tool_mesh_dispatch(
 pub fn tool_fleet_manage(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
+    if handle_fleet_actor_action(c, act, args) is .Some(ares) {
+        return ares?
+    }
     if handle_fleet_platform_action(mut c, act, args) is .Some(res) {
         return res?
     }

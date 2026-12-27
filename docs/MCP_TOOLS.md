@@ -1,4 +1,4 @@
-# MCP Tools, Resources & Prompts (v10.0.0-alpha.2)
+# MCP Tools, Resources & Prompts (v10.0.0-beta.1)
 
 Core surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis), generated from the single-source protected registry `pkg/psy_mcp/catalog.blood`:
 
@@ -91,5 +91,12 @@ All new capabilities attach additively without modifying `pkg/psy_mcp/catalog.bl
 - **Lean `--tool-profile reflex` (5 tools):** `window_state`, `cursor_batch`, `swarm_command`, `policy_set`, `trace_control` (gated via `McpServerConfig.reflex_profile` / `cfg_allows_tool` without modifying protected `pkg/psy_mcp/catalog.blood`).
 - **CLI Flags & Subcommands:** `--mode fast|governed`, `--grounder auto|llamacpp|onnx_gui_actor|jev`, `psycursis do run|eval|goal|conformance`, and `psycursis reflex-bench`.
 - **Atlas:** See [`docs/ATLAS.md`](./ATLAS.md) for the capability-isolated 9-package DAG and cross-repo parity matrix.
+
+## Phase 3 Durable Actors, `blood-mcp` & All-6 Provider Additions (`v10.0.0-beta.1`, Same 75 Tools)
+
+- **`fleet_manage` durable actor actions (`pkg/psy_coord/coord_actors.blood`):** `actor_checkpoint`, `actor_approve`, `actor_resume`, `actor_list` persisted atomically to `<state_dir>/actors.json` using pure `caps: []` state transitions (`pkg/psy_domain/durable_actors.blood`) and `blade`-compatible manifests.
+- **`--print-config blood-mcp`:** Emits ready-to-paste stdio MCP config JSON for `AndreaGriffiths11/blood-mcp` (`pkg/psy_mcp/harness.blood`).
+- **`blood-orgy do blood-check [--tool check|test|check_agents_md|signature|diagnostics] [--root <dir>] [--bin <path>]`:** External stdio JSON-RPC 2.0 compiler-in-the-loop invocation (`pkg/psy_net/phase3_adapters.blood`), failing cleanly when `blood-mcp` is missing.
+- **`--doctor` `"ecosystem.phase3"`:** Reports `argos`, `blood_computer_use`, `blade`, `dracula`, `blood_mcp`, all 6 `agent_providers` (`agy`, `opencode`, `grok`, `copilot`, `claude`, `codex`), and `acp_schema_rev` (`"507bb6e"`).
 
 Exact parameter schemas for all 75 tools live in `pkg/psy_mcp/catalog.blood` and are emitted directly by `tools/list`.
