@@ -893,6 +893,9 @@ test "watch HTML includes LiveFrames after=/X-Frame, No live picture, and zero u
     assert !re_comp.contains("drop")
     assert re_comp.contains("const tail = 'ok';")
     assert re_comp.contains("const keep = 42;")
+    assert html.contains("id=\"devour-badge\"")
+    assert html.contains("renderOtlpBadge")
+    assert html.contains("safeOtlpStatusHref")
 }
 
 test "is_tailscale_host matches WireGuard ranges and MagicDNS with strict guards" {

@@ -1644,6 +1644,7 @@ r#"<!doctype html>
       <span id="rooms-empty" class="conn-meta">No active participants</span>
     </div>
     <span id="receipt-badge" class="receipt-badge" data-verified="pending" role="status" aria-live="polite">Receipts pending</span>
+    <a id="devour-badge" class="receipt-badge" data-otlp="off" hidden target="_blank" rel="noopener noreferrer"></a>
   </div>
   <div id="room-ledger-panel" class="container ledger-room-panel" aria-label="Spatial thread and takeover controls">
     <div class="room-controls">
@@ -3281,6 +3282,7 @@ r#"<!doctype html>
       state.connected = true;
       state.lastSyncLabel = new Date().toISOString().slice(11, 19);
       setConn('live', 'Live', 'Bearer header active');
+      renderOtlpBadge(state.telemetry && state.telemetry.otlp);
       renderTelemetry();
       renderActiveView();
       return true;
@@ -3684,6 +3686,48 @@ r#"<!doctype html>
 
   const roomsBarEl = document.getElementById('rooms-bar');
   const receiptBadgeEl = document.getElementById('receipt-badge');
+  const devourBadgeEl = document.getElementById('devour-badge');
+  const safeOtlpStatusHref = (rawEndpoint) => {
+    if (!rawEndpoint || typeof rawEndpoint !== 'string') return null;
+    try {
+      const u = new URL(rawEndpoint);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      const isLoopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
+      if (isLoopback && u.port === '4318') {
+        return u.protocol + '//' + u.hostname + ':4319/api/status';
+      }
+      return u.origin;
+    } catch (_) {
+      return null;
+    }
+  };
+  const renderOtlpBadge = (otlp) => {
+    if (!devourBadgeEl) return;
+    if (!otlp || !otlp.enabled) {
+      devourBadgeEl.hidden = true;
+      devourBadgeEl.setAttribute('data-otlp', 'off');
+      devourBadgeEl.removeAttribute('href');
+      devourBadgeEl.textContent = '';
+      return;
+    }
+    const exported = Number(otlp.exported_spans || 0);
+    const dropped = Number(otlp.dropped_spans || 0);
+    const errors = Number(otlp.export_errors || 0);
+    const degraded = dropped > 0 || errors > 0;
+    const notes = [];
+    if (dropped > 0) notes.push(dropped + ' dropped');
+    if (errors > 0) notes.push(errors + (errors === 1 ? ' error' : ' errors'));
+    devourBadgeEl.textContent = 'OTLP ' + exported + (exported === 1 ? ' span' : ' spans') + (notes.length > 0 ? ' (' + notes.join(', ') + ')' : '');
+    devourBadgeEl.setAttribute('data-otlp', degraded ? 'degraded' : 'ok');
+    devourBadgeEl.title = 'OTLP endpoint: ' + String(otlp.endpoint || '');
+    const href = safeOtlpStatusHref(otlp.endpoint);
+    if (href) {
+      devourBadgeEl.setAttribute('href', href);
+    } else {
+      devourBadgeEl.removeAttribute('href');
+    }
+    devourBadgeEl.hidden = false;
+  };
   const roomThreadInput = document.getElementById('room-thread-input');
   const roomThreadPostBtn = document.getElementById('room-thread-post-btn');
   const roomTakeoverBtn = document.getElementById('room-takeover-btn');
