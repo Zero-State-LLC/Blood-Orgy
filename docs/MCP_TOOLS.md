@@ -1,4 +1,4 @@
-# MCP Tools, Resources & Prompts (v10.0.0-alpha.1)
+# MCP Tools, Resources & Prompts (v10.0.0-alpha.2)
 
 Core surface parity with [Zero-State-LLC/Psycursis](https://github.com/Zero-State-LLC/Psycursis), generated from the single-source protected registry `pkg/psy_mcp/catalog.blood`:
 

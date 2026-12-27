@@ -1,9 +1,10 @@
 Package {
     name: "psy_storage"
-    version: "10.0.0-alpha.1"
-    caps: [.Fs, .Env, .Random, .Clock]
+    version: "10.0.0-alpha.2"
+    caps: [.Fs, .Env, .Random, .Clock, .Scheduler]
     deps: [
         Dep { name: "psy_types", caps: [] }
         Dep { name: "psy_domain", caps: [] }
+        Dep { name: "hnsw", caps: [.Scheduler], source: .Git { url: "https://github.com/adonm/blood-hnsw.git", rev: "7bd304ba85d385d1e160ff39ef82299d65bdde99" } }
     ]
 }

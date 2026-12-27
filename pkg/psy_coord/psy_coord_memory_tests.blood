@@ -1,0 +1,50 @@
+namespace psy_coord
+
+test "memory_manage action=search returns hybrid BM25+HNSW+RRF ranked hits" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_mem_hybrid_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let res = try {
+                let empty_res = tool_memory_manage(mut c, r#"{"action":"search","query":"approve","top_k":2}"#)?
+                assert empty_res.contains("\"count\":0")
+                let _ = tool_memory_manage(mut c, r##"{"action":"record","domain":"checkout","key":"approve-btn","success":true,"selector":"#approve","note":"click Approve Release button"}"##)?
+                let _ = tool_memory_manage(mut c, r##"{"action":"record","domain":"shipping","key":"postal","success":true,"selector":"#zip","note":"fill postal code form"}"##)?
+                let _ = tool_memory_manage(mut c, r##"{"action":"record","domain":"kitchen","key":"loaf","success":true,"note":"bake sourdough bread"}"##)?
+                tool_memory_manage(mut c, r#"{"action":"search","query":"approve release button","top_k":2}"#)?
+            }
+            c.close()
+            let body = res?
+            assert body.contains("\"ok\":true")
+            assert body.contains("\"action\":\"search\"")
+            assert body.contains("\"approve-btn\"")
+        }?
+    }
+}
+
+test "memory_manage branch actions validate names and handle BloodDB cleanly" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_mem_bdb_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let bad = try {
+                let _ = tool_memory_manage(mut c, r#"{"action":"branch_create","branch":"../escape"}"#)?
+                false
+            } catch {
+                psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+            }
+            let bad_flag = try {
+                let _ = tool_memory_manage(mut c, r#"{"action":"branch_create","branch":"--bad"}"#)?
+                false
+            } catch {
+                psy_types.PsyError { kind, .. } => kind == .InvalidInput,
+            }
+            let list_res = try tool_memory_manage(mut c, r#"{"action":"branch_list"}"#)
+            c.close()
+            assert bad
+            assert bad_flag
+            match list_res {
+                .Ok(s) => assert s.contains("branch_list") && (s.contains("\"ok\":true") || s.contains("blooddb_unavailable")),
+                .Err(_) => assert false,
+            }
+        }?
+    }
+}

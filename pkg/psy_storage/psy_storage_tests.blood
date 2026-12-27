@@ -557,3 +557,38 @@ test "markdown memory parse, format, and idempotent import/export round-trip" {
         }?
     }
 }
+
+test "hybrid_search_memory fuses BM25 and SIMD HNSW cosine ranking via RRF" {
+    let entries: [MemoryEntry; 3] = [
+        MemoryEntry {
+            domain: "checkout",
+            key: "approve-btn",
+            best_selector: .Some("#approve-release"),
+            notes: ["click Approve Release button on checkout page"],
+        },
+        MemoryEntry {
+            domain: "shipping",
+            key: "postal-code",
+            best_selector: .Some("#zip"),
+            notes: ["enter postal zip code for shipping address"],
+        },
+        MemoryEntry {
+            domain: "kitchen",
+            key: "bread",
+            notes: ["sourdough flour fermentation oven timer"],
+        },
+    ]
+    let hits = hybrid_search_memory(entries, "approve release button", .None, 3u64)
+    assert hits.len() >= 1u64
+    assert hits[0].domain == "checkout"
+    assert hits[0].key == "approve-btn"
+    assert hits[0].rrf_score > 0.0
+
+    let custom_q = psy_domain.embed_text_32d("sourdough bread oven")
+    let vhits = hybrid_search_memory(entries, "sourdough", .Some(custom_q), 3u64)
+    assert vhits.len() >= 1u64
+    assert vhits[0].domain == "kitchen"
+
+    let empty: [MemoryEntry; 0] = []
+    assert hybrid_search_memory(empty, "approve", .None, 5u64).len() == 0u64
+}

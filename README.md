@@ -1,4 +1,4 @@
-# Blood-Orgy (v10.0.0-alpha.1)
+# Blood-Orgy (v10.0.0-alpha.2)
 
 In-place evolution of **Psycursis-blood** into the flagship capability-isolated multi-agent showcase for the **Blood** language ecosystem — **1–64 parallel AI cursors** (`AI-01`..`AI-64`) over a single self-contained native binary (`< 8 MiB` release budget), compile-time capability isolation, **`75+` MCP tools** (exact core subset parity: `core: 15`, `browser: 35`, `qa: 47`, `full: 75+`; lean projections `cua: 12`, `reflex: 5`), **14 live resources**, and **5 workflow prompts**. See [`ECOSYSTEM.md`](./ECOSYSTEM.md) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
 
@@ -8,7 +8,7 @@ Replaces the Python `3.10+` runtime and both Rust crates (`psycursis-core` + `ps
 
 ## Quickstart
 
-Requires Blood `0.0.23+` and Clang `16+` (verified with LLVM/Clang `23.1.8` on Linux x86-64).
+Requires Blood `0.0.25+` and Clang `16+` (verified with LLVM/Clang `23.1.8` on Linux x86-64).
 
 ```bash
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
@@ -79,10 +79,10 @@ blood bench pkg/psy_vision -k psy_
 ## Workspace Architecture
 
 ```text
-pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (10.0.0-alpha.1)
+pkg/psy_types/      caps: []  Pure models, errors, tuning presets, version (10.0.0-alpha.2)
 pkg/psy_vision/     caps: []  Pure PNG codec, BFS diff, SSIM+dHash, SAD, optical flow, 64c Boids + Kerr/Beltrami/ReachabilityCone, coherence/nematic/bootstrap/Nystrom, min-jerk, sweep-line, 5x7 annotator, RGBA compositor, reflex_vision (8x8 dHash, loop ring, noise mask, Sobel Stage-1, adaptive path)
 pkg/psy_domain/     caps: []  Pure policy/SSRF/redaction, ActionChecks, AXTree, Kahn DAG, Wormhole, SmartAct, WebMCP, AG-UI 1.0 (incl. reflex.*), Pawl, Parcel/Sightlines, Conformal/Observability, desktop_ops, 2027 platform, ADR-0007 (reflex_core, starlark_vm, wasm_vm), JS compactor, /watch UI + Reflex Observatory
-pkg/psy_storage/    caps: [.Fs, .Env, .Random, .Clock]  Atomic stores (incl. RAMP ActionCache.get_qualified), redacted JSONL traces, encrypted auth profiles, Pawl watcher
+pkg/psy_storage/    caps: [.Fs, .Env, .Random, .Clock, .Scheduler]  Atomic stores (incl. RAMP ActionCache.get_qualified), hybrid BM25+SIMD HNSW search (`hnsw`), redacted JSONL traces, encrypted auth profiles, Pawl watcher
 pkg/psy_net/        caps: [.Net, .Clock, .Random, .Fs, .Env, .Process, .Scheduler]  HTTP/1.1, RFC 6455 WS (recv_text_timeout), CDP MultiTabPool (closed-tab fail-fast + startScreencast), Launcher, FleetMesh, JevClient, visual_grounder
 pkg/psy_backends/   caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]  Honest 4-tier Capabilities, Mock, MPX, MultiTouch, cua-driver, noca-lite, WindowsDesktopUiaAdapter, universal_surface (Wayland/bwrap/WGC/SCK/DesktopReplay)
 pkg/psy_coord/      caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]  Linear Coordinator wiring all 75 tools, 14 resources, coord_platform, and coord_reflex

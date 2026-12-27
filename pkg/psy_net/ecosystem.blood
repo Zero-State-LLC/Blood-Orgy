@@ -15,10 +15,10 @@ fn discover_tool_bin(env_var: str, bin_name: str) -> Option<str> needs { std.sys
             return .Some(local_cand)
         }
     }
-    if find_in_path(bin_name) is .Some(found) {
+    if find_in_path_filtered(bin_name, true) is .Some(found) {
         return .Some(found)
     }
-    find_in_path("${bin_name}.exe")
+    find_in_path_filtered("${bin_name}.exe", true)
 }
 
 fn json_opt_str(val: Option<str>) -> str {
@@ -46,7 +46,10 @@ pub fn discover_ecosystem_json() -> str needs { std.sys.Env, std.sys.Fs } {
     let bleak = json_opt_str(discover_tool_bin("BLOODLEAKS_BIN", "bloodleaks"))
     let adapters = "{\"argos\":$argos,\"blood_computer_use\":$bcu,\"blood_mcp\":$bmcp,\"bloodmotion\":$bmot,\"bloodshot\":$bshot,\"batatui\":$bat,\"blood_transfusion\":$btr,\"bloodleaks\":$bleak}"
 
+    let bdb = json_opt_str(discover_blooddb())
+    let phase2 = "{\"inet\":{\"rev\":\"90bcd21b\",\"caps\":\"[]\",\"license\":\"Apache-2.0\"},\"bm25\":{\"rev\":\"48d41c2d\",\"caps\":\"[]\",\"license\":\"Apache-2.0\"},\"hnsw\":{\"rev\":\"7bd304ba\",\"caps\":\"[.Scheduler]\",\"license\":\"Apache-2.0\"},\"blooddb\":$bdb}"
+
     let planned = "[\"adonm/blood-inet\",\"adonm/blood-hnsw\",\"adonm/blood-bm25\",\"0xkernveil/BloodDB\"]"
     let policy = "MIT/Apache-2.0 only; zero MITNC-1.0/GPL/unlicensed vendoring"
-    "{\"wave0\":$wave0,\"optional_adapters\":$adapters,\"pure_caps_planned\":$planned,\"license_policy\":\"$policy\"}"
+    "{\"wave0\":$wave0,\"phase2\":$phase2,\"optional_adapters\":$adapters,\"pure_caps_planned\":$planned,\"license_policy\":\"$policy\"}"
 }

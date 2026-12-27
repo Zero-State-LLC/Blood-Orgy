@@ -170,6 +170,10 @@ pub fn discover_browser(
 }
 
 fn find_in_path(exe: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    find_in_path_filtered(exe, false)
+}
+
+fn find_in_path_filtered(exe: str, skip_wsl_mnt: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let path_var = match std.sys.Env.var("PATH") {
         .Some(p) => p,
         .None => return .None,
@@ -179,7 +183,7 @@ fn find_in_path(exe: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let dirs = path_var.split(sep)
     for i in 0..dirs.len() {
         let d = dirs[i].trim()
-        if d.is_empty() {
+        if d.is_empty() || (skip_wsl_mnt && sep == ":" && d.starts_with("/mnt/")) {
             continue
         }
         let cand = "$d$slash$exe"

@@ -134,49 +134,47 @@ priv fn strip_host_brackets_and_dot(host: str) -> str {
     h
 }
 
-priv fn parse_ipv6_first_hextet(h: str) -> Option<u64> {
-    if !h.contains(":") {
-        return .None
+priv fn inet_in_cidr(addr: inet.Inet, cidr: str) -> bool {
+    let .Some(net) = inet.parse(cidr) else { return false }
+    net.contains(addr)
+}
+
+/// Parse a strict IPv4 or IPv6 host or CIDR prefix via pure `adonm/blood-inet`.
+pub fn parse_cidr(s: str) -> Option<inet.Inet> {
+    inet.parse(strip_host_brackets_and_dot(s))
+}
+
+/// Return true if `ip` falls inside `cidr` (strict IPv4/IPv6 CIDR containment via `inet`).
+pub fn ip_in_cidr(ip: str, cidr: str) -> bool {
+    let clean_ip = strip_host_brackets_and_dot(ip)
+    if clean_ip.contains("/") {
+        return false
     }
-    if h.starts_with(":") {
-        return .Some(0u64)
-    }
-    let colon = h.find(":") catch { NotFound => return .None }
-    let seg = h[0..colon].clone()
-    if seg.is_empty() || seg.len() > 4 {
-        return .None
-    }
-    let acc: u64 = 0
-    for i in 0..seg.len() {
-        let b = seg.byte(i)
-        let d: u64 = if b >= 48 && b <= 57 {
-            (b - 48).to_u64()
-        } else if b >= 97 && b <= 102 {
-            (b - 87).to_u64()
-        } else {
-            return .None
-        }
-        acc = (acc << 4) | d
-    }
-    .Some(acc)
+    let .Some(addr) = inet.parse(clean_ip) else { return false }
+    inet_in_cidr(addr, strip_host_brackets_and_dot(cidr))
+}
+
+/// Return RFC 5952 canonical IP formatting for a valid IPv4 or IPv6 address.
+pub fn canonicalize_ip(ip: str) -> Option<str> {
+    let .Some(addr) = inet.parse(strip_host_brackets_and_dot(ip)) else { return .None }
+    .Some(addr.host())
 }
 
 /// Return true if `host` is a loopback address (`localhost`, `127.0.0.0/8`, `0.0.0.0`,
-/// `::1`, `::ffff:127.0.0.0/8`). RFC 1918 LAN addresses are NOT treated as loopback.
+/// `::1`, `::ffff:127.0.0.0/104`). RFC 1918 LAN addresses are NOT treated as loopback.
 pub fn is_local_host(host: str) -> bool {
     let h = strip_host_brackets_and_dot(host)
-    if h == "localhost" || h == "0.0.0.0" || h == "::1" || h == "0:0:0:0:0:0:0:1" {
+    if h == "localhost" {
         return true
     }
-    if h.starts_with("::ffff:") {
-        let tail = h[7..h.len()].clone()
-        if parse_ipv4_octets(tail) is .Some((a, _, _, _)) {
-            return a == 127u8
-        }
-        return tail == "7f00:1" || tail == "7f00:0001"
+    if h.contains("/") {
+        return false
     }
-    if parse_ipv4_octets(h) is .Some((a, _, _, _)) {
-        return a == 127u8
+    if inet.parse(h) is .Some(addr) {
+        if addr.is_ipv4() {
+            return inet_in_cidr(addr, "127.0.0.0/8") || inet_in_cidr(addr, "0.0.0.0/32")
+        }
+        return inet_in_cidr(addr, "::1/128") || inet_in_cidr(addr, "::ffff:127.0.0.0/104")
     }
     false
 }
@@ -198,38 +196,26 @@ pub fn is_tailscale_host(host: str) -> bool {
     if h.is_empty() {
         return false
     }
-    if parse_ipv4_octets(h) is .Some((a, b, _, _)) {
-        return a == 100u8 && b >= 64u8 && b <= 127u8
-    }
-    if h.contains(":") {
-        return h.starts_with("fd7a:115c:a1e0:")
+    if ip_in_cidr(h, "100.64.0.0/10") || ip_in_cidr(h, "fd7a:115c:a1e0::/48") {
+        return true
     }
     h.ends_with(".ts.net") && h.len() > 7
 }
 
 /// Return true if `host` targets cloud metadata, IPv4 link-local (`169.254.0.0/16`),
-/// IPv6 link-local (`fe80::/10`), or IPv6 ULA (`fc00::/7`).
+/// IPv4-mapped link-local (`::ffff:169.254.0.0/112`), IPv6 link-local (`fe80::/10`),
+/// or IPv6 ULA (`fc00::/7`).
 pub fn is_metadata_or_link_local_host(host: str) -> bool {
     let h = strip_host_brackets_and_dot(host)
     if h == "metadata.google.internal" || h.ends_with(".metadata.google.internal") {
         return true
     }
-    if parse_ipv4_octets(h) is .Some((a, b, _, _)) {
-        return a == 169u8 && b == 254u8
-    }
-    if h.starts_with("::ffff:") {
-        let tail = h[7..h.len()].clone()
-        if parse_ipv4_octets(tail) is .Some((a, b, _, _)) {
-            return a == 169u8 && b == 254u8
-        }
-    }
-    if parse_ipv6_first_hextet(h) is .Some(w0) {
-        if (w0 & 0xFFC0u64) == 0xFE80u64 {
-            return true
-        }
-        if (w0 & 0xFE00u64) == 0xFC00u64 {
-            return true
-        }
+    if ip_in_cidr(h, "169.254.0.0/16")
+        || ip_in_cidr(h, "::ffff:169.254.0.0/112")
+        || ip_in_cidr(h, "fe80::/10")
+        || ip_in_cidr(h, "fc00::/7")
+    {
+        return true
     }
     false
 }
@@ -274,6 +260,12 @@ pub fn is_url_allowed(url: str, allowed_hosts: [str]) -> bool {
     }
     for i in 0..allowed_hosts.len() {
         let e = ascii_lower(allowed_hosts[i].trim())
+        if e.contains("/") {
+            if ip_in_cidr(host, e) {
+                return true
+            }
+            continue
+        }
         let norm = if e.starts_with(".") {
             e[1..e.len()].clone()
         } else {

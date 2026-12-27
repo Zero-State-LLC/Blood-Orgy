@@ -1446,7 +1446,7 @@ pub fn tool_swarm_plan_dag(
 pub fn tool_memory_manage(
     mut c: Coordinator,
     args: str,
-) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
     let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
     let domain = json_str(args, "domain", "default")
     let key = json_str(args, "key", "")
@@ -1468,6 +1468,12 @@ pub fn tool_memory_manage(
         let dom_opt = json_str_opt(args, "domain")
         let removed = c.memory.clear(dom_opt)?
         return "{\"ok\":true,\"action\":\"clear\",\"removed\":$removed}"
+    }
+    if act == "search" {
+        return handle_memory_search(c, args)
+    }
+    if act == "branch_create" || act == "branch_list" || act == "branch_sync" || act == "branch_diff" || act == "branch_merge" {
+        return handle_memory_branch(c, act, args)?
     }
     let dom_opt = json_str_opt(args, "domain")
     let list = c.memory.list(dom_opt)

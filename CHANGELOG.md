@@ -2,6 +2,19 @@
 
 All notable changes to `Blood-Orgy` (formerly `Psycursis-blood`) are documented in this file.
 
+## [10.0.0-alpha.2] - 2026-12-27 — Blood `0.0.25`, Pure `caps: []` Community Packages (`inet`, `bm25`), SIMD `hnsw` & `BloodDB`
+
+### Added
+- **Pinned `adonm/blood-inet` (`Apache-2.0`, `caps: []`, `90bcd21b`):** Integrated into `pkg/psy_domain/policy.blood` with `parse_cidr`, `ip_in_cidr`, `canonicalize_ip`, upgraded IPv4/IPv6 CIDR matching in `is_local_host`/`is_tailscale_host`/`is_metadata_or_link_local_host`, and CIDR entries in `is_url_allowed`.
+- **Pinned `adonm/blood-bm25` (`Apache-2.0`, `caps: []`, `48d41c2d`, transitive `bitmap`):** Added `pkg/psy_domain/hybrid_retrieval.blood` (`HybridDoc`, `ScoredId`, `HybridHit`, `search_bm25`, `embed_text_32d`, `fuse_rrf`).
+- **Pinned `adonm/blood-hnsw` (`Apache-2.0`, `caps: [.Scheduler]`, `7bd304ba`):** Added `pkg/psy_storage/hybrid_memory.blood` (`hybrid_search_memory` fusing BM25 + SIMD cosine HNSW via RRF) and `pkg/psy_coord/coord_memory.blood` (`memory_manage(action="search")`).
+- **`0xkernveil/BloodDB` (`MIT`, `v0.7.0`, `809feab2`) external CLI adapter:** Added `pkg/psy_net/blooddb.blood` (`validate_blooddb_name`, `discover_blooddb`, arg-array subprocess wrappers), `memory_manage` actions (`branch_create`, `branch_list`, `branch_sync`, `branch_diff`, `branch_merge`), honest `blooddb_unavailable` degradation, `"phase2"` in `--doctor` `"ecosystem"`, and `scripts/verify_phase2_ecosystem.py`.
+- **Governance & docs:** Added `ADR-0009`, `Spec 09`, `GLOSSARY.md` terms (`Hybrid Memory Retrieval`, `Versioned Memory Branch`), and `package.lock` blake3 hashes in `THIRD_PARTY_NOTICES.md`.
+
+### Changed
+- **Blood toolchain `0.0.23` → `0.0.25`:** Upgraded local toolchain and CI/release workflows (`ANOMALY_BLOOD_VERSION: "0.0.25"` with verified SHA256s + `blood pkg fetch`); fixed single `view_escapes` `.clone()` in `pkg/psy_coord/coord_platform.blood`.
+- **Version bump:** `10.0.0-alpha.1` → `10.0.0-alpha.2` across `VERSION`, all 9 `package.blood` manifests, and version constants/tests.
+
 ## [10.0.0-alpha.1] - 2026-12-27 — Blood-Orgy Phase 1 In-Place Rename & Ecosystem Discovery
 
 ### Changed

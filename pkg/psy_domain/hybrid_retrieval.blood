@@ -1,0 +1,199 @@
+namespace psy_domain
+
+/// One document indexed by pure lexical BM25 and deterministic embeddings.
+@derive(std.Json)
+pub struct HybridDoc {
+    pub id: str,
+    pub text: str,
+}
+
+/// One ranked result from a single retriever (BM25 or vector similarity).
+@derive(std.Json)
+pub struct ScoredId {
+    pub id: str,
+    pub score: f64,
+}
+
+/// One fused Reciprocal Rank Fusion hit preserving both source ranks (`0` = absent).
+@derive(std.Json)
+pub struct HybridHit {
+    pub id: str,
+    pub rrf_score: f64,
+    pub bm25_rank: u64 = 0u64,
+    pub vec_rank: u64 = 0u64,
+}
+
+/// Run pure Okapi BM25 lexical search over `docs` using `adonm/blood-bm25`.
+pub fn search_bm25(docs: [HybridDoc], query: str, top_k: u64) -> Vec<ScoredId> {
+    let q = query.trim()
+    let out: Vec<ScoredId> = []
+    if docs.len() == 0u64 || q.is_empty() || top_k == 0u64 {
+        return out
+    }
+    let idx = bm25.Index.new()
+    for i in 0..docs.len() {
+        let _ = idx.add_doc(.Text(docs[i].id.clone()), docs[i].text.clone())
+    }
+    let opts = bm25.SearchOptions {
+        top_k,
+        ..bm25.SearchOptions.default()
+    }
+    let hits = idx.search(q, opts)
+    for i in 0..hits.len() {
+        let h = hits[i]
+        out.push(ScoredId {
+            id: h.doc_key.to_display_str(),
+            score: h.score,
+        })
+    }
+    out
+}
+
+priv fn fnv1a_64_str(s: str) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for i in 0..s.len() {
+        h = h ^ s.byte(i).to_u64()
+        h = h.wrapping_mul(1099511628211u64)
+    }
+    h
+}
+
+/// Compute a deterministic L2-normalized 32-dim signed feature-hashing embedding
+/// over `bm25.tokenize` tokens (zero vector on empty/stopword-only input).
+pub fn embed_text_32d(text: str) -> Vec<f32> {
+    let vec: Vec<f32> = Vec.with_capacity(32u64)
+    for _ in 0..32u64 {
+        vec.push(0.0f32)
+    }
+    let tokens = bm25.tokenize(text, bm25.Config.default())
+    if tokens.len() == 0u64 {
+        return vec
+    }
+    for i in 0..tokens.len() {
+        let tok = tokens[i]
+        let h = fnv1a_64_str(tok)
+        let bucket = h % 32u64
+        let sign: f64 = if ((h >> 5u64) & 1u64) == 0u64 { 1.0 } else { -1.0 }
+        let cur = vec[bucket].to_f64() + sign
+        vec[bucket] = cur.to_f32()
+        // Include token bigrams to separate phrasing deterministically.
+        if i + 1u64 < tokens.len() {
+            let bg = "${tok}_${tokens[i + 1u64]}"
+            let hb = fnv1a_64_str(bg)
+            let b2 = hb % 32u64
+            let s2: f64 = if ((hb >> 5u64) & 1u64) == 0u64 { 0.5 } else { -0.5 }
+            vec[b2] = (vec[b2].to_f64() + s2).to_f32()
+        }
+    }
+    let norm_sq = 0.0
+    for i in 0..32u64 {
+        let v = vec[i].to_f64()
+        norm_sq += v * v
+    }
+    if norm_sq <= 0.0 {
+        return vec
+    }
+    let inv_norm = 1.0 / norm_sq.sqrt()
+    for i in 0..32u64 {
+        vec[i] = (vec[i].to_f64() * inv_norm).to_f32()
+    }
+    vec
+}
+
+priv fn hit_precedes(a: HybridHit, b: HybridHit) -> bool {
+    let diff = a.rrf_score - b.rrf_score
+    if diff > 1e-12 {
+        return true
+    }
+    if diff < -1e-12 {
+        return false
+    }
+    a.id < b.id
+}
+
+/// Fuse BM25 and vector hit lists using Reciprocal Rank Fusion (`1 / (k + rank)`),
+/// sorted descending by `rrf_score` with deterministic ascending `id` tie-breaking.
+pub fn fuse_rrf(
+    bm25_hits: [ScoredId],
+    vec_hits: [ScoredId],
+    k: f64,
+    top_k: u64,
+) -> Vec<HybridHit> {
+    let out: Vec<HybridHit> = []
+    if top_k == 0u64 {
+        return out
+    }
+    let k_eff = if k > 0.0 { k } else { 60.0 }
+
+    for i in 0..bm25_hits.len() {
+        let id = bm25_hits[i].id
+        let rank = i + 1u64
+        let contrib = 1.0 / (k_eff + rank.to_f64())
+        let found = false
+        for j in 0..out.len() {
+            if out[j].id == id {
+                if out[j].bm25_rank == 0u64 {
+                    out[j].bm25_rank = rank
+                    out[j].rrf_score += contrib
+                }
+                found = true
+                break
+            }
+        }
+        if !found {
+            out.push(HybridHit {
+                id: id.clone(),
+                rrf_score: contrib,
+                bm25_rank: rank,
+                vec_rank: 0u64,
+            })
+        }
+    }
+
+    for i in 0..vec_hits.len() {
+        let id = vec_hits[i].id
+        let rank = i + 1u64
+        let contrib = 1.0 / (k_eff + rank.to_f64())
+        let found = false
+        for j in 0..out.len() {
+            if out[j].id == id {
+                if out[j].vec_rank == 0u64 {
+                    out[j].vec_rank = rank
+                    out[j].rrf_score += contrib
+                }
+                found = true
+                break
+            }
+        }
+        if !found {
+            out.push(HybridHit {
+                id: id.clone(),
+                rrf_score: contrib,
+                bm25_rank: 0u64,
+                vec_rank: rank,
+            })
+        }
+    }
+
+    // Insertion sort: deterministic and tiny over typical top-K candidate pools.
+    let i: u64 = 1u64
+    while i < out.len() {
+        let key = out[i].clone()
+        let j = i
+        while j > 0u64 && hit_precedes(key, out[j - 1u64]) {
+            out[j] = out[j - 1u64].clone()
+            j = j - 1u64
+        }
+        out[j] = key
+        i = i + 1u64
+    }
+
+    if out.len() <= top_k {
+        return out
+    }
+    let trimmed: Vec<HybridHit> = Vec.with_capacity(top_k)
+    for t in 0..top_k {
+        trimmed.push(out[t].clone())
+    }
+    trimmed
+}

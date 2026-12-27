@@ -1,0 +1,58 @@
+namespace psy_domain
+
+test "pure BM25 lexical search ranks relevant docs first" {
+    let docs: [HybridDoc; 3] = [
+        HybridDoc { id: "d1", text: "click Approve Release button on checkout dashboard" },
+        HybridDoc { id: "d2", text: "fill shipping address postal code form fields" },
+        HybridDoc { id: "d3", text: "unrelated sourdough bread fermentation recipe" },
+    ]
+    let hits = search_bm25(docs, "approve release button", 2u64)
+    assert hits.len() >= 1u64
+    assert hits[0].id == "d1"
+    assert hits[0].score > 0.0
+    assert search_bm25(docs, "", 5u64).len() == 0u64
+    let empty: [HybridDoc; 0] = []
+    assert search_bm25(empty, "approve", 5u64).len() == 0u64
+}
+
+test "embed_text_32d returns deterministic L2-normalized 32-dim vectors" {
+    let z = embed_text_32d("")
+    assert z.len() == 32u64
+    let z_sum = 0.0
+    for i in 0..z.len() {
+        z_sum += z[i].to_f64() * z[i].to_f64()
+    }
+    assert z_sum == 0.0
+
+    let v1 = embed_text_32d("approve release button checkout")
+    let v2 = embed_text_32d("approve release button checkout")
+    let v3 = embed_text_32d("sourdough bread flour oven")
+    assert v1.len() == 32u64
+    let dot_same = 0.0
+    let dot_diff = 0.0
+    for i in 0..32u64 {
+        assert v1[i] == v2[i]
+        dot_same += v1[i].to_f64() * v2[i].to_f64()
+        dot_diff += v1[i].to_f64() * v3[i].to_f64()
+    }
+    assert dot_same > 0.99 && dot_same < 1.01
+    assert dot_same > dot_diff
+}
+
+test "fuse_rrf boosts consensus hits and breaks ties deterministically" {
+    let bm: [ScoredId; 2] = [
+        ScoredId { id: "alpha", score: 2.5 },
+        ScoredId { id: "beta", score: 1.5 },
+    ]
+    let vec: [ScoredId; 2] = [
+        ScoredId { id: "gamma", score: 0.9 },
+        ScoredId { id: "beta", score: 0.8 },
+    ]
+    let fused = fuse_rrf(bm, vec, 60.0, 3u64)
+    assert fused.len() == 3u64
+    assert fused[0].id == "beta"
+    assert fused[0].bm25_rank == 2u64
+    assert fused[0].vec_rank == 2u64
+    assert fused[1].id == "alpha"
+    assert fused[2].id == "gamma"
+}
