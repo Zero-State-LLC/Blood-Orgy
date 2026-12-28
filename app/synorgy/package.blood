@@ -1,7 +1,7 @@
 Package {
-    name: "blood_orgy"
+    name: "synorgy"
     version: "10.0.0"
-    entry: "blood_orgy.main"
+    entry: "synorgy.main"
     caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "psy_types", caps: [] }

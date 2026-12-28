@@ -178,7 +178,7 @@ pub fn run_blood_mcp_call(
         sess.close()
         fail psy_types.PsyError.invalid("blood-mcp arguments must be a JSON object")
     }
-    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"blood-orgy\",\"version\":\"${psy_types.VERSION}\"}}}"
+    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"synorgy\",\"version\":\"${psy_types.VERSION}\"}}}"
     let res = try {
         acp_write_line(mut sess, init_req)?
         let init_resp = acp_wait_response(mut sess, 1u64, wait_ms)?

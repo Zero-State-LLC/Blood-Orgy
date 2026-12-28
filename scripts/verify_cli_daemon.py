@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify native Blood psycursis CLI flags, configs, bench, overlay-probe, and full `do` daemon."""
+"""Verify the native Synorgy CLI flags, configs, bench, overlay-probe, and full `do` daemon."""
 from __future__ import annotations
 
 import argparse
@@ -24,11 +24,13 @@ def main() -> None:
     ap.add_argument("--bin", required=True)
     args = ap.parse_args()
     b = args.bin
+    from verify_synorgy import verify_synorgy
+    verify_synorgy(b)
 
     expected_ver = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
 
     ver = run([b, "--version"]).stdout.strip()
-    assert "blood-orgy" in ver and expected_ver in ver, f"unexpected --version: {ver} (want blood-orgy {expected_ver})"
+    assert ver == f"synorgy {expected_ver}", f"unexpected --version: {ver} (want synorgy {expected_ver})"
 
     doc_raw = run([b, "--doctor"]).stdout
     doc = json.loads(doc_raw)
@@ -41,6 +43,9 @@ def main() -> None:
     try:
         borg_link = Path(alias_dir) / "borg"
         borg_link.symlink_to(Path(b).resolve())
+        old_link = Path(alias_dir) / "blood-orgy"
+        old_link.symlink_to(Path(b).resolve())
+        assert run([str(old_link), "--version"]).stdout.strip() == ver
         borg_ver = run([str(borg_link), "--version"]).stdout.strip()
         assert borg_ver == ver, f"borg alias mismatch: {borg_ver!r} != {ver!r}"
     finally:
@@ -60,7 +65,7 @@ def main() -> None:
     assert "ok" in probe.lower() or "width" in probe.lower(), f"unexpected overlay-probe: {probe}"
 
     tmp = tempfile.mkdtemp(prefix="psy-blood-daemon-")
-    env = {**os.environ, "PSYCURSIS_HOME": tmp, "PSYCURSIS_DAEMON_DIR": tmp}
+    env = {**os.environ, "SYNORGY_HOME": tmp, "SYNORGY_DAEMON_DIR": tmp}
     try:
         run([b, "do", "serve", "--backend", "mock", "--port", "18799"], env=env)
         st = run([b, "do", "status"], env=env).stdout
@@ -78,7 +83,7 @@ def main() -> None:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    print("ok: CLI (blood-orgy --version, borg alias, --doctor ecosystem, --check-capabilities, 9x --print-config, bench, overlay-probe, do serve/status/snap/click/act/webmcp/stop)")
+    print("ok: CLI (synorgy --version, borg alias, --doctor ecosystem, --check-capabilities, 9x --print-config, bench, overlay-probe, do serve/status/snap/click/act/webmcp/stop)")
 
 
 if __name__ == "__main__":

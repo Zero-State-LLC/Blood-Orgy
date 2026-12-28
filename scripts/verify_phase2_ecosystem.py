@@ -52,7 +52,7 @@ def main() -> None:
 
     tmp_dir = tempfile.mkdtemp(prefix="bo-phase2-e2e-")
     try:
-        base_env = {**os.environ, "BLOOD_ORGY_HOME": tmp_dir}
+        base_env = {**os.environ, "SYNORGY_HOME": tmp_dir}
 
         # 1. --doctor ecosystem.phase2
         doc_proc = subprocess.run([b, "--doctor"], capture_output=True, text=True, env=base_env, timeout=20)

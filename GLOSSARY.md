@@ -1,4 +1,4 @@
-# Blood-Orgy (formerly Psycursis)
+# Synorgy (formerly Psycursis)
 
 Capability-isolated multi-cursor computer-use coordination engine and flagship showcase for the Blood language ecosystem, operating browsers, native desktop apps, and headed virtual computers in parallel with verifiable safety and human co-op control.
 

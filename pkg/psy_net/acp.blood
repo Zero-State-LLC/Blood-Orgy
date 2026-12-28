@@ -935,7 +935,7 @@ pub fn run_xade_mcp_check(
         rx_buf: std.bytes.Bytes.new(),
     }
     let wait_ms = if timeout_ms == 0u64 { 30000u64 } else if timeout_ms > 600_000u64 { 600_000u64 } else { timeout_ms }
-    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"blood-orgy\",\"version\":\"${psy_types.VERSION}\"}}}"
+    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"synorgy\",\"version\":\"${psy_types.VERSION}\"}}}"
     let res = try {
         acp_write_line(mut sess, init_req)?
         let init_resp = acp_wait_response(mut sess, 1u64, wait_ms)?

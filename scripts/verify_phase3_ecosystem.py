@@ -116,7 +116,7 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="bo-phase3-e2e-") as tmp_str:
         tmp_dir = Path(tmp_str)
-        base_env = {**os.environ, "BLOOD_ORGY_HOME": str(tmp_dir)}
+        base_env = {**os.environ, "SYNORGY_HOME": str(tmp_dir)}
 
         # 1. --doctor ecosystem.phase3
         doc_proc = subprocess.run([b, "--doctor"], capture_output=True, text=True, env=base_env, timeout=20)

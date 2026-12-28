@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic Swiss-Optical visual benchmark plate generator for Blood-Orgy.
+"""Deterministic Swiss-Optical visual benchmark plate generator for Synorgy.
 
 Generates 4 flat, anti-slop (deslop-ui) 1920x1080 PNG concept art plates via
 headless Chromium from pure HTML/SVG sources:
@@ -1627,7 +1627,7 @@ def plate_04_capability_architecture() -> str:
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>Blood-Orgy Capability Architecture</title>
+<title>Synorgy Capability Architecture</title>
 <style>
 {BASE_CSS}
 body {{
@@ -1757,7 +1757,7 @@ h2 {{
 
   <aside class="sidebar">
     <div>
-      <h1>Blood-Orgy<br/>Capability Architecture</h1>
+      <h1>Synorgy<br/>Capability Architecture</h1>
       <div class="sub">Concentric isolation rings separating pure core logic from host capabilities, agent SDKs, and external adapters.</div>
     </div>
 
@@ -1821,7 +1821,7 @@ PLATES = [
 
 
 def find_chromium() -> str:
-    env_bin = os.environ.get("BLOOD_ORGY_CHROMIUM")
+    env_bin = os.environ.get("SYNORGY_CHROMIUM")
     if env_bin and pathlib.Path(env_bin).exists():
         return env_bin
     cache_root = pathlib.Path.home() / ".cache" / "ms-playwright"
@@ -1843,7 +1843,7 @@ def find_chromium() -> str:
     ):
         if cand and pathlib.Path(cand).exists():
             return str(cand)
-    raise RuntimeError("Chromium binary not found (set BLOOD_ORGY_CHROMIUM or install Playwright Chromium)")
+    raise RuntimeError("Chromium binary not found (set SYNORGY_CHROMIUM or install Playwright Chromium)")
 
 
 def render_plate(chromium: str, html: str, out_png: pathlib.Path, check_swarmsight_labels: bool) -> None:
@@ -1876,7 +1876,7 @@ def render_plate(chromium: str, html: str, out_png: pathlib.Path, check_swarmsig
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Render Blood-Orgy Swiss-Optical visual benchmark plates.")
+    parser = argparse.ArgumentParser(description="Render Synorgy Swiss-Optical visual benchmark plates.")
     parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent / "concept-art")
     parser.add_argument("--copy-dir", type=pathlib.Path, default=None, help="Optional secondary directory to mirror rendered PNGs.")
     args = parser.parse_args()

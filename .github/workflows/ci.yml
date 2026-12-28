@@ -1,4 +1,4 @@
-# CI verification gates and pawl-blood ratchet for Blood-Orgy (formerly Psycursis-blood).
+# CI verification gates and pawl-blood ratchet for Synorgy (formerly Psycursis-blood).
 # The pawl-blood-ratchet job mirrors Zero-State-LLC/pawl-blood's LLVM 18 +
 # pinned jkindrix/blood bootstrap setup.
 name: ci
@@ -255,7 +255,7 @@ jobs:
             throw "blood.exe --version exited with code $LASTEXITCODE"
           }
 
-      - name: Run Blood check, release tests, and build blood-orgy.exe
+      - name: Run Blood check, release tests, and build synorgy.exe
         shell: pwsh
         run: |
           Set-StrictMode -Version Latest
@@ -272,17 +272,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "blood test --release exited with code $LASTEXITCODE"
           }
-          blood build blood_orgy.main --opt 3 -o blood-orgy.exe
+          blood build synorgy.main --opt 3 -o synorgy.exe
           if ($LASTEXITCODE -ne 0) {
             throw "blood build exited with code $LASTEXITCODE"
           }
-          .\blood-orgy.exe --version
+          .\synorgy.exe --version
           if ($LASTEXITCODE -ne 0) {
-            throw "blood-orgy.exe --version exited with code $LASTEXITCODE"
+            throw "synorgy.exe --version exited with code $LASTEXITCODE"
           }
-          .\blood-orgy.exe --doctor
+          .\synorgy.exe --doctor
           if ($LASTEXITCODE -ne 0) {
-            throw "blood-orgy.exe --doctor exited with code $LASTEXITCODE"
+            throw "synorgy.exe --doctor exited with code $LASTEXITCODE"
           }
 
       - name: Run headless-safe Windows UIA smoke test
@@ -290,4 +290,4 @@ jobs:
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
-          & scripts\verify_windows_uia_smoke.ps1 -Bin .\blood-orgy.exe
+          & scripts\verify_windows_uia_smoke.ps1 -Bin .\synorgy.exe

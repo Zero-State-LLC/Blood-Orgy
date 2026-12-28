@@ -1,4 +1,4 @@
-namespace blood_orgy
+namespace synorgy
 
 priv struct CliOpts {
     pub show_version: bool = false,
@@ -55,7 +55,7 @@ priv fn stdout_println(line: str) needs { std.sys.Stdio } {
     payload.push_byte(10u8)
     std.sys.Stdio.write_out(payload.view_of()) catch {
         err => {
-            std.sys.Stdio.eprintln("blood-orgy: stdout write failed: ${err.kind.message()}")
+            std.sys.Stdio.eprintln("synorgy: stdout write failed: ${err.kind.message()}")
         },
     }
 }
@@ -324,8 +324,8 @@ priv fn parse_args(args: Vec<str>) -> CliOpts {
     o
 }
 
-priv fn daemon_dir() -> str needs { std.sys.Env } {
-    if psy_storage.env_with_legacy("BLOOD_ORGY_DAEMON_DIR", "PSYCURSIS_DAEMON_DIR") is .Some(d) {
+priv fn daemon_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    if psy_storage.env_with_legacy("SYNORGY_DAEMON_DIR", "PSYCURSIS_DAEMON_DIR") is .Some(d) {
         return d
     }
     psy_storage.default_state_dir()
@@ -402,7 +402,7 @@ priv fn run_bench_cmd() -> u8 needs { std.sys.Stdio } {
     let enc = psy_vision.encode_rgb_png(small)
     let _ = psy_vision.decode_png_to_rgb(enc.view_of()) catch {
         err => {
-            std.sys.Stdio.eprintln("blood-orgy bench: png roundtrip decode failed: ${err.message}")
+            std.sys.Stdio.eprintln("synorgy bench: png roundtrip decode failed: ${err.message}")
             return 1
         },
     }
@@ -440,7 +440,7 @@ priv fn run_overlay_probe_cmd(dump_ppm: Option<str>) -> u8 needs { std.sys.Stdio
             if ok {
                 wrote_ppm = path.trim()
             } else {
-                std.sys.Stdio.eprintln("blood-orgy overlay-probe: failed writing PPM to $path: $write_err")
+                std.sys.Stdio.eprintln("synorgy overlay-probe: failed writing PPM to $path: $write_err")
                 return 1
             }
         }
@@ -471,7 +471,7 @@ priv fn call_daemon_tool(
     let tok_opt: Option<str> = if st.token.is_empty() { .None } else { .Some(st.token.clone()) }
     let resp = psy_net.http_post_json(url, rpc, tok_opt, 10000) catch {
         e => {
-            std.sys.Stdio.eprintln("blood-orgy do: failed calling daemon: ${e.message}")
+            std.sys.Stdio.eprintln("synorgy do: failed calling daemon: ${e.message}")
             return 1
         },
     }
@@ -481,7 +481,7 @@ priv fn call_daemon_tool(
 
 priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } {
     if opts.sub_args.is_empty() {
-        std.sys.Stdio.eprintln("usage: blood-orgy do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|run|eval|goal|conformance|team|xade-check|blood-check|scan-secrets|sandbox-exec|reel|tui|stop>")
+        std.sys.Stdio.eprintln("usage: synorgy do <serve|status|snap|click|fill|annotate|extract|diff|webmcp|act|run|eval|goal|conformance|team|xade-check|blood-check|scan-secrets|sandbox-exec|reel|tui|stop>")
         return 2
     }
     let action = psy_domain.ascii_lower(opts.sub_args[0].trim())
@@ -606,13 +606,13 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     if action == "auth-mint" {
         let eff_id = mint_id.trim()
         if !psy_domain.validate_principal_id(eff_id) {
-            std.sys.Stdio.eprintln("usage: blood-orgy do auth-mint --id <id> --role <admin|operator|reviewer|observer|agent> [--principals PATH]")
+            std.sys.Stdio.eprintln("usage: synorgy do auth-mint --id <id> --role <admin|operator|reviewer|observer|agent> [--principals PATH]")
             return 2
         }
         let parsed_role = match psy_domain.parse_principal_role(mint_role) {
             .Some(r) => r,
             .None => {
-                std.sys.Stdio.eprintln("blood-orgy do auth-mint: invalid --role '$mint_role' (expected admin, operator, reviewer, observer, or agent)")
+                std.sys.Stdio.eprintln("synorgy do auth-mint: invalid --role '$mint_role' (expected admin, operator, reviewer, observer, or agent)")
                 return 2
             },
         }
@@ -620,14 +620,14 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             mint_principals_path.trim().clone()
         } else if opts.principals_path is .Some(p) && !p.trim().is_empty() {
             p.trim().clone()
-        } else if std.sys.Env.var_non_empty("BLOOD_ORGY_PRINCIPALS_FILE") is .Some(ep) {
+        } else if psy_storage.synorgy_env("PRINCIPALS_FILE") is .Some(ep) {
             ep.trim().clone()
         } else {
             psy_storage.join_path(ddir, "principals.json")
         }
         let rand_hex = psy_storage.random_hex(32) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy do auth-mint: RNG failure: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do auth-mint: RNG failure: ${e.message}")
                 return 2
             },
         }
@@ -636,7 +636,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         let role_tag = psy_domain.principal_role_tag(parsed_role)
         let _ = psy_storage.upsert_principal_hash(eff_path, eff_id, role_tag, digest) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy do auth-mint: failed updating principals store: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do auth-mint: failed updating principals store: ${e.message}")
                 return 2
             },
         }
@@ -648,19 +648,19 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         let prov = if acp_provider.trim().is_empty() { "opencode" } else { acp_provider.trim() }
         let prompt_text = if !acp_prompt.trim().is_empty() { acp_prompt } else { std.text.join(pos, " ") }
         if prompt_text.trim().is_empty() {
-            std.sys.Stdio.eprintln("usage: blood-orgy do team --provider <agy|opencode|grok|copilot|claude|codex> [--provider-bin PATH] [--cwd DIR] [--auto-approve] --prompt TEXT")
+            std.sys.Stdio.eprintln("usage: synorgy do team --provider <agy|opencode|grok|copilot|claude|codex> [--provider-bin PATH] [--cwd DIR] [--auto-approve] --prompt TEXT")
             return 2
         }
         let spec = psy_net.resolve_acp_provider_spec(prov, acp_provider_bin) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy do team: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do team: ${e.message}")
                 return 2
             },
         }
         let self_exe = std.sys.Process.self_path() catch {
             err => {
-                std.sys.Stdio.eprintln("blood-orgy do team: self_path warning: ${err.kind.message()}")
-                "blood-orgy"
+                std.sys.Stdio.eprintln("synorgy do team: self_path warning: ${err.kind.message()}")
+                "synorgy"
             },
         }
         let servers: [psy_net.AcpMcpServerSpec; 1] = [
@@ -673,14 +673,14 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         ]
         let acp_sess = psy_net.AcpSession.spawn(spec, acp_cwd) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy do team: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do team: ${e.message}")
                 return 2
             },
         }
         let hs_res = try acp_sess.handshake(acp_cwd, servers, 15000u64)
         if hs_res is .Err(e) {
             acp_sess.close()
-            std.sys.Stdio.eprintln("blood-orgy do team: handshake failed: ${e.message}")
+            std.sys.Stdio.eprintln("synorgy do team: handshake failed: ${e.message}")
             return 1
         }
         let pol = psy_domain.SecurityPolicy { block_destructive: true, redact_secrets: true }
@@ -692,7 +692,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
                 return if tr.ok { 0 } else { 1 }
             },
             .Err(e) => {
-                std.sys.Stdio.eprintln("blood-orgy do team: prompt failed: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do team: prompt failed: ${e.message}")
                 return 1
             },
         }
@@ -701,7 +701,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     if action == "xade-check" {
         let out_res = psy_net.run_xade_mcp_check(xade_root, pos.view_of(), xade_bin, 30000u64) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy do xade-check: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do xade-check: ${e.message}")
                 return 2
             },
         }
@@ -716,7 +716,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         let args_json = "{\"root\":${std.json.encode(xade_root)}}"
         let out_res = psy_net.run_blood_mcp_call(bmcp_tool, args_json, adapter_bin, 30000u64) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy do blood-check: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do blood-check: ${e.message}")
                 return 2
             },
         }
@@ -740,7 +740,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         if use_external {
             let out_res = psy_net.run_bloodleaks_scan(eff_path, adapter_bin, 30000u64) catch {
                 e => {
-                    std.sys.Stdio.eprintln("blood-orgy do scan-secrets: ${e.message}")
+                    std.sys.Stdio.eprintln("synorgy do scan-secrets: ${e.message}")
                     return 2
                 },
             }
@@ -786,11 +786,11 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         } else {
             let content = std.sys.Fs.read_text(eff_path) catch {
                 std.sys.IoError { kind, .. } => {
-                    std.sys.Stdio.eprintln("blood-orgy do scan-secrets: failed to read '$eff_path': ${kind.message()}")
+                    std.sys.Stdio.eprintln("synorgy do scan-secrets: failed to read '$eff_path': ${kind.message()}")
                     return 2
                 },
                 _ => {
-                    std.sys.Stdio.eprintln("blood-orgy do scan-secrets: failed to decode '$eff_path' as UTF-8")
+                    std.sys.Stdio.eprintln("synorgy do scan-secrets: failed to decode '$eff_path' as UTF-8")
                     return 2
                 },
             }
@@ -818,7 +818,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         }
         let out_res = psy_net.run_bashkit_exec(eff_cmd, adapter_bin, 30000u64) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy do sandbox-exec: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do sandbox-exec: ${e.message}")
                 return 2
             },
         }
@@ -829,11 +829,11 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     if action == "reel" {
         let reel_engine = if engine_arg.trim().is_empty() { "bloodmotion" } else { engine_arg.trim() }
         if !psy_net.validate_reel_engine(reel_engine) {
-            std.sys.Stdio.eprintln("blood-orgy do reel: invalid --engine '$reel_engine' (expected bloodmotion or bloodshot)")
+            std.sys.Stdio.eprintln("synorgy do reel: invalid --engine '$reel_engine' (expected bloodmotion or bloodshot)")
             return 2
         }
         if reel_out.trim().is_empty() {
-            std.sys.Stdio.eprintln("blood-orgy do reel: --out must not be empty")
+            std.sys.Stdio.eprintln("synorgy do reel: --out must not be empty")
             return 2
         }
         let has_explicit_bin = match adapter_bin { .Some(p) => !p.trim().is_empty(), .None => false }
@@ -849,29 +849,29 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         } else {
             let ev_fi_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(reel_events_path.trim())?) } catch { std.sys.IoError { .. } => .None }
             if ev_fi_opt is .Some(efi) && efi.len > 16_777_216u64 {
-                std.sys.Stdio.eprintln("blood-orgy do reel: --events file exceeds 16 MiB limit")
+                std.sys.Stdio.eprintln("synorgy do reel: --events file exceeds 16 MiB limit")
                 return 2
             }
             std.sys.Fs.read_text(reel_events_path.trim()) catch {
                 std.sys.IoError { kind, .. } => {
-                    std.sys.Stdio.eprintln("blood-orgy do reel: failed to read --events '$reel_events_path': ${kind.message()}")
+                    std.sys.Stdio.eprintln("synorgy do reel: failed to read --events '$reel_events_path': ${kind.message()}")
                     return 2
                 },
                 _ => {
-                    std.sys.Stdio.eprintln("blood-orgy do reel: failed to decode --events '$reel_events_path' as UTF-8")
+                    std.sys.Stdio.eprintln("synorgy do reel: failed to decode --events '$reel_events_path' as UTF-8")
                     return 2
                 },
             }
         }
         let html = psy_domain.render_proof_reel_html(reel_title, reel_events)
         if (try psy_storage.atomic_write_text(html_path, html)) is .Err(e) {
-            std.sys.Stdio.eprintln("blood-orgy do reel: failed to write storyboard: ${e.message}")
+            std.sys.Stdio.eprintln("synorgy do reel: failed to write storyboard: ${e.message}")
             return 2
         }
         if will_render {
             let out_res = psy_net.run_proof_reel_render(reel_engine, html_path, reel_out, adapter_bin, 60000u64) catch {
                 e => {
-                    std.sys.Stdio.eprintln("blood-orgy do reel: ${e.message}")
+                    std.sys.Stdio.eprintln("synorgy do reel: ${e.message}")
                     return 2
                 },
             }
@@ -897,7 +897,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
                 return 0
             },
             .None => {
-                std.sys.Stdio.eprintln("blood-orgy do tui: batatui binary not found (install orhun/batatui or set BATATUI_BIN)")
+                std.sys.Stdio.eprintln("synorgy do tui: batatui binary not found (install orhun/batatui or set BATATUI_BIN)")
                 return 2
             },
         }
@@ -906,7 +906,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     if action == "serve" {
         let self_exe = std.sys.Process.self_path() catch {
             err => {
-                std.sys.Stdio.eprintln("blood-orgy do serve: failed to resolve self_path: ${err.kind.message()}")
+                std.sys.Stdio.eprintln("synorgy do serve: failed to resolve self_path: ${err.kind.message()}")
                 return 1
             },
         }
@@ -932,7 +932,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         let eff_tok = if !tok.is_empty() {
             tok.clone()
         } else {
-            match psy_storage.env_with_legacy("BLOOD_ORGY_AUTH_TOKEN", "PSYCURSIS_AUTH_TOKEN") {
+            match psy_storage.env_with_legacy("SYNORGY_AUTH_TOKEN", "PSYCURSIS_AUTH_TOKEN") {
                 .Some(t) => t,
                 .None => "",
             }
@@ -946,12 +946,12 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
                 let v_opt: Option<str> = try std.bytes.to_str(cur_vars[vi].value.clone())
                 let .Some(k) = k_opt else { continue }
                 let .Some(v) = v_opt else { continue }
-                if k.is_empty() || k == "BLOOD_ORGY_AUTH_TOKEN" || k == "PSYCURSIS_AUTH_TOKEN" || v.contains("\0") {
+                if k.is_empty() || k == "SYNORGY_AUTH_TOKEN" || k == "BLOOD_ORGY_AUTH_TOKEN" || k == "PSYCURSIS_AUTH_TOKEN" || v.contains("\0") {
                     continue
                 }
                 child_env.push("$k=$v")
             }
-            child_env.push("BLOOD_ORGY_AUTH_TOKEN=$eff_tok")
+            child_env.push("SYNORGY_AUTH_TOKEN=$eff_tok")
             cmd.env = .Some(child_env)
         }
         if cdp_opt is .Some(cu) {
@@ -970,7 +970,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         }
         let child = std.sys.spawn_io(cmd, sopts) catch {
             err => {
-                std.sys.Stdio.eprintln("blood-orgy do serve: failed spawning daemon: ${err.kind.message()}")
+                std.sys.Stdio.eprintln("synorgy do serve: failed spawning daemon: ${err.kind.message()}")
                 return 1
             },
         }
@@ -981,7 +981,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             .Err(derr) => {
                 let std.sys.IoDetachError { child: det_child, .. } = move derr
                 det_child.abort()
-                std.sys.Stdio.eprintln("blood-orgy do serve: detach failed")
+                std.sys.Stdio.eprintln("synorgy do serve: detach failed")
                 return 1
             },
         }
@@ -998,10 +998,10 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         if !ready {
             std.sys.Process.kill(pid_u32.to_u64(), 15) catch {
                 err => {
-                    std.sys.Stdio.eprintln("blood-orgy do serve: failed stopping unhealthy daemon pid=$pid_u32: errno ${err.code}")
+                    std.sys.Stdio.eprintln("synorgy do serve: failed stopping unhealthy daemon pid=$pid_u32: errno ${err.code}")
                 },
             }
-            std.sys.Stdio.eprintln("blood-orgy do serve: daemon failed health check on http://$host:$port/health")
+            std.sys.Stdio.eprintln("synorgy do serve: daemon failed health check on http://$host:$port/health")
             return 1
         }
         let st = psy_storage.DaemonState {
@@ -1016,10 +1016,10 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
             e => {
                 std.sys.Process.kill(pid_u32.to_u64(), 15) catch {
                     kerr => {
-                        std.sys.Stdio.eprintln("blood-orgy do serve: failed stopping daemon pid=$pid_u32: errno ${kerr.code}")
+                        std.sys.Stdio.eprintln("synorgy do serve: failed stopping daemon pid=$pid_u32: errno ${kerr.code}")
                     },
                 }
-                std.sys.Stdio.eprintln("blood-orgy do serve: failed saving daemon state: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do serve: failed saving daemon state: ${e.message}")
                 return 1
             },
         }
@@ -1037,13 +1037,13 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     if action == "run" || action == "eval" || action == "goal" {
         let exec_mode = psy_coord.parse_execution_mode(opts.mode) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy do $action: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do $action: ${e.message}")
                 return 2
             },
         }
         let gmode = psy_coord.parse_grounder_mode(opts.grounder) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy do $action: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy do $action: ${e.message}")
                 return 2
             },
         }
@@ -1077,7 +1077,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
 
     let state_opt = psy_storage.load_daemon_state(ddir, "default") catch {
         err => {
-            std.sys.Stdio.eprintln("blood-orgy do: failed loading daemon state: ${err.message}")
+            std.sys.Stdio.eprintln("synorgy do: failed loading daemon state: ${err.message}")
             .None
         },
     }
@@ -1105,13 +1105,13 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
                 if st.pid > 0 {
                     std.sys.Process.kill(st.pid, 15) catch {
                         err => {
-                            std.sys.Stdio.eprintln("blood-orgy do stop: failed stopping pid=${st.pid}: errno ${err.code}")
+                            std.sys.Stdio.eprintln("synorgy do stop: failed stopping pid=${st.pid}: errno ${err.code}")
                         },
                     }
                 }
                 let _ = psy_storage.remove_daemon_state(ddir, "default") catch {
                     err => {
-                        std.sys.Stdio.eprintln("blood-orgy do stop: failed removing daemon state: ${err.message}")
+                        std.sys.Stdio.eprintln("synorgy do stop: failed removing daemon state: ${err.message}")
                         false
                     },
                 }
@@ -1128,7 +1128,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
     let st = match state_opt {
         .Some(s) => s,
         .None => {
-            std.sys.Stdio.eprintln("blood-orgy do $action: no running daemon (start with 'blood-orgy do serve')")
+            std.sys.Stdio.eprintln("synorgy do $action: no running daemon (start with 'synorgy do serve')")
             return 1
         },
     }
@@ -1173,7 +1173,7 @@ priv fn run_do_cmd(opts: CliOpts) -> u8 needs { std.sys.Stdio, std.sys.Net, std.
         return call_daemon_tool(st, "cursor_click", args_j)
     }
 
-    std.sys.Stdio.eprintln("blood-orgy do: unknown action '$action'")
+    std.sys.Stdio.eprintln("synorgy do: unknown action '$action'")
     2
 }
 
@@ -1277,7 +1277,7 @@ priv fn run_reflex_bench_cmd() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
         let td0 = std.sys.Clock.now()
         let _ = psy_domain.plan_dag_waves(nodes.view_of()) catch {
             err => {
-                std.sys.Stdio.eprintln("blood-orgy reflex-bench: plan_dag_waves failed: ${err.message}")
+                std.sys.Stdio.eprintln("synorgy reflex-bench: plan_dag_waves failed: ${err.message}")
                 return 1
             },
         }
@@ -1301,41 +1301,41 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     let opts = parse_args(std.os.args())
 
     if opts.unknown_flag is .Some(flag) {
-        std.sys.Stdio.eprintln("blood-orgy: unknown flag '$flag'")
+        std.sys.Stdio.eprintln("synorgy: unknown flag '$flag'")
         return 2
     }
 
     if opts.worker {
-        std.sys.Stdio.eprintln("blood-orgy: flag '--worker' is not implemented in this native build")
+        std.sys.Stdio.eprintln("synorgy: flag '--worker' is not implemented in this native build")
         return 2
     }
     if opts.browsers != 1u64 {
-        std.sys.Stdio.eprintln("blood-orgy: flag '--browsers' is not implemented in this native build")
+        std.sys.Stdio.eprintln("synorgy: flag '--browsers' is not implemented in this native build")
         return 2
     }
     if opts.fleet.is_some() {
-        std.sys.Stdio.eprintln("blood-orgy: flag '--fleet' is not implemented in this native build")
+        std.sys.Stdio.eprintln("synorgy: flag '--fleet' is not implemented in this native build")
         return 2
     }
     if opts.join_url.is_some() {
-        std.sys.Stdio.eprintln("blood-orgy: flag '--join' is not implemented in this native build")
+        std.sys.Stdio.eprintln("synorgy: flag '--join' is not implemented in this native build")
         return 2
     }
     if opts.watch_ag_ui.is_some() {
-        std.sys.Stdio.eprintln("blood-orgy: flag '--watch-ag-ui' is not implemented in this native build")
+        std.sys.Stdio.eprintln("synorgy: flag '--watch-ag-ui' is not implemented in this native build")
         return 2
     }
     if opts.ag_ui_token.is_some() {
-        std.sys.Stdio.eprintln("blood-orgy: flag '--ag-ui-token' is not implemented in this native build")
+        std.sys.Stdio.eprintln("synorgy: flag '--ag-ui-token' is not implemented in this native build")
         return 2
     }
     if opts.watch_pawl.is_some() {
-        std.sys.Stdio.eprintln("blood-orgy: flag '--watch-pawl' is not implemented in this native build")
+        std.sys.Stdio.eprintln("synorgy: flag '--watch-pawl' is not implemented in this native build")
         return 2
     }
 
     if opts.show_version {
-        stdout_println("blood-orgy ${psy_types.VERSION}")
+        stdout_println("synorgy ${psy_types.VERSION}")
         return 0
     }
 
@@ -1368,8 +1368,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     if opts.print_config is .Some(client) {
         let exe = std.sys.Process.self_path() catch {
             err => {
-                std.sys.Stdio.eprintln("blood-orgy: warning: failed to resolve self_path (${err.kind.message()}); using 'blood-orgy'")
-                "blood-orgy"
+                std.sys.Stdio.eprintln("synorgy: warning: failed to resolve self_path (${err.kind.message()}); using 'synorgy'")
+                "synorgy"
             },
         }
         let out = psy_mcp.render_client_config(
@@ -1383,7 +1383,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
             opts.cdp_url,
         ) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy: ${e.message}")
                 return 2
             },
         }
@@ -1402,14 +1402,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     } else {
         psy_types.ToolProfile.parse(opts.tool_profile) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy: ${e.message}")
                 return 2
             },
         }
     }
     let vis_profile = psy_types.VisualProfile.parse(opts.visual_profile) catch {
         err => {
-            std.sys.Stdio.eprintln("blood-orgy: ${err.message}")
+            std.sys.Stdio.eprintln("synorgy: ${err.message}")
             return 2
         },
     }
@@ -1419,7 +1419,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     } else {
         psy_types.BrowserEngine.parse(opts.engine) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy: ${e.message}")
+                std.sys.Stdio.eprintln("synorgy: ${e.message}")
                 return 2
             },
         }
@@ -1432,14 +1432,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
             .Some((ch, url)) => {
                 if !psy_net.wait_for_cdp_ready(url, 5000u64) {
                     ch.abort()
-                    std.sys.Stdio.eprintln("blood-orgy: launched ${engine.as_str()} did not answer on $url within 5s")
+                    std.sys.Stdio.eprintln("synorgy: launched ${engine.as_str()} did not answer on $url within 5s")
                     return 2
                 }
                 cdp_url = .Some(url)
                 .Some(ch)
             },
             .None => {
-                std.sys.Stdio.eprintln("blood-orgy: could not find runnable '${engine.as_str()}' binary (set BLOOD_BROWSER_PATH / CHROME_PATH / LIGHTPANDA_PATH)")
+                std.sys.Stdio.eprintln("synorgy: could not find runnable '${engine.as_str()}' binary (set BLOOD_BROWSER_PATH / CHROME_PATH / LIGHTPANDA_PATH)")
                 return 2
             },
         }
@@ -1463,7 +1463,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     if engine == .Bloodwright && opts.launch_browser {
         psy_coord.attach_bloodwright(mut coord, bw_sub, .None) catch {
             err => {
-                std.sys.Stdio.eprintln("blood-orgy: failed to launch bloodwright ($bw_sub): ${err.message}")
+                std.sys.Stdio.eprintln("synorgy: failed to launch bloodwright ($bw_sub): ${err.message}")
                 coord.close()
                 close_launched(move launched_child)
                 return 2
@@ -1473,25 +1473,25 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
         if psy_net.discover_browser(.Bloodwright).is_some() {
             match try psy_coord.attach_bloodwright(mut coord, bw_sub, .None) {
                 .Ok(_) => {},
-                .Err(err) => std.sys.Stdio.eprintln("blood-orgy: warning: auto-connect bloodwright failed: ${err.message}"),
+                .Err(err) => std.sys.Stdio.eprintln("synorgy: warning: auto-connect bloodwright failed: ${err.message}"),
             }
         }
     }
 
     let xade_mem_opt: Option<str> = match opts.xade_memory {
         .Some(p) => .Some(p),
-        .None => psy_storage.env_with_legacy("BLOOD_ORGY_XADE_MEMORY", "PSYCURSIS_XADE_MEMORY"),
+        .None => psy_storage.env_with_legacy("SYNORGY_XADE_MEMORY", "PSYCURSIS_XADE_MEMORY"),
     }
     if xade_mem_opt is .Some(mp) {
         match try psy_storage.import_markdown_memory(mut coord.memory, mp) {
-            .Ok(n) => std.sys.Stdio.eprintln("blood-orgy: imported $n markdown memory note(s) from $mp"),
-            .Err(e) => std.sys.Stdio.eprintln("blood-orgy: warning: markdown memory import failed ($mp): ${e.message}"),
+            .Ok(n) => std.sys.Stdio.eprintln("synorgy: imported $n markdown memory note(s) from $mp"),
+            .Err(e) => std.sys.Stdio.eprintln("synorgy: warning: markdown memory import failed ($mp): ${e.message}"),
         }
     }
 
     let otlp_ep_opt: Option<str> = match opts.otlp_endpoint {
         .Some(ep) => .Some(ep),
-        .None => match psy_storage.env_with_legacy("BLOOD_ORGY_OTLP_ENDPOINT", "PSYCURSIS_OTLP_ENDPOINT") {
+        .None => match psy_storage.env_with_legacy("SYNORGY_OTLP_ENDPOINT", "PSYCURSIS_OTLP_ENDPOINT") {
             .Some(ep) => .Some(ep),
             .None => std.sys.Env.var_non_empty("OTEL_EXPORTER_OTLP_ENDPOINT"),
         },
@@ -1499,25 +1499,25 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     if otlp_ep_opt is .Some(ep) {
         let otlp_tok: Option<str> = match opts.otlp_bearer_token {
             .Some(t) => .Some(t),
-            .None => psy_storage.env_with_legacy("BLOOD_ORGY_OTLP_BEARER_TOKEN", "PSYCURSIS_OTLP_BEARER_TOKEN"),
+            .None => psy_storage.env_with_legacy("SYNORGY_OTLP_BEARER_TOKEN", "PSYCURSIS_OTLP_BEARER_TOKEN"),
         }
         let otlp_svc = match opts.otlp_service_name {
             .Some(s) => s,
             .None => match std.sys.Env.var_non_empty("OTEL_SERVICE_NAME") {
                 .Some(s) => s,
-                .None => "blood-orgy",
+                .None => "synorgy",
             },
         }
         let otlp_env = match opts.otlp_env {
             .Some(e) => e,
-            .None => match psy_storage.env_with_legacy("BLOOD_ORGY_ENV", "PSYCURSIS_ENV") {
+            .None => match psy_storage.env_with_legacy("SYNORGY_ENV", "PSYCURSIS_ENV") {
                 .Some(e) => e,
                 .None => "local",
             },
         }
         psy_coord.configure_otlp(mut coord, ep, otlp_tok, otlp_svc, otlp_env) catch {
             err => {
-                std.sys.Stdio.eprintln("blood-orgy: invalid --otlp-endpoint: ${err.message}")
+                std.sys.Stdio.eprintln("synorgy: invalid --otlp-endpoint: ${err.message}")
                 coord.close()
                 close_launched(move launched_child)
                 return 2
@@ -1547,20 +1547,20 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
 
     let effective_auth_token: Option<str> = match opts.auth_token {
         .Some(t) => .Some(t),
-        .None => psy_storage.env_with_legacy("BLOOD_ORGY_AUTH_TOKEN", "PSYCURSIS_AUTH_TOKEN"),
+        .None => psy_storage.env_with_legacy("SYNORGY_AUTH_TOKEN", "PSYCURSIS_AUTH_TOKEN"),
     }
     let effective_admin_token: Option<str> = match opts.admin_token {
         .Some(t) => .Some(t),
-        .None => std.sys.Env.var_non_empty("BLOOD_ORGY_ADMIN_TOKEN"),
+        .None => psy_storage.synorgy_env("ADMIN_TOKEN"),
     }
     let effective_principals_path: Option<str> = match opts.principals_path {
         .Some(p) => .Some(p),
-        .None => std.sys.Env.var_non_empty("BLOOD_ORGY_PRINCIPALS_FILE"),
+        .None => psy_storage.synorgy_env("PRINCIPALS_FILE"),
     }
     let loaded_principals: Vec<psy_domain.AuthPrincipalRecord> = match effective_principals_path {
         .Some(p) => psy_storage.load_principals_file(p) catch {
             e => {
-                std.sys.Stdio.eprintln("blood-orgy: failed to load principals file '$p': ${e.message}")
+                std.sys.Stdio.eprintln("synorgy: failed to load principals file '$p': ${e.message}")
                 coord.close()
                 close_launched(move launched_child)
                 return 2
@@ -1584,7 +1584,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
     }
 
     let exit_code: u8 = if opts.guest_agent {
-        std.sys.Stdio.eprintln("blood-orgy: guest-agent mode active on http://${cfg.host}:${cfg.port} (/guest/delta, /guest/act)")
+        std.sys.Stdio.eprintln("synorgy: guest-agent mode active on http://${cfg.host}:${cfg.port} (/guest/delta, /guest/act)")
         psy_mcp.run_http_server(mut coord, cfg)
     } else if opts.transport == "http" {
         psy_mcp.run_http_server(mut coord, cfg)

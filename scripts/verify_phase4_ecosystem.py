@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end Phase 4 GA (v10.0.0) ecosystem verification:
-1. --version prints `blood-orgy 10.0.0`.
+1. --version prints `synorgy 10.0.0`.
 2. --doctor JSON includes ecosystem.phase4 (yamux, raft, all 9 adapters,
    blood_rtc.experimental_unaudited == True) and consistent offline *_BIN override.
 3. Live MCP stdio mesh_dispatch (`raft_elect`, `yamux_loopback`) and trace_control
@@ -66,11 +66,11 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="bo-phase4-e2e-") as tmp_str:
         tmp_dir = Path(tmp_str)
-        base_env = {**os.environ, "BLOOD_ORGY_HOME": str(tmp_dir)}
+        base_env = {**os.environ, "SYNORGY_HOME": str(tmp_dir)}
 
         # 1. --version
         ver_proc = subprocess.run([b, "--version"], capture_output=True, text=True, env=base_env, timeout=15)
-        assert ver_proc.returncode == 0 and ver_proc.stdout.strip() == "blood-orgy 10.0.0", ver_proc.stdout
+        assert ver_proc.returncode == 0 and ver_proc.stdout.strip() == "synorgy 10.0.0", ver_proc.stdout
 
         # 2. --doctor ecosystem.phase4 + consistent offline BLOODLEAKS_BIN override
         off_env = {**base_env, "BLOODLEAKS_BIN": str(tmp_dir / "nonexistent-bloodleaks")}
