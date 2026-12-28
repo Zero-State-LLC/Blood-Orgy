@@ -23,7 +23,7 @@ These projects are invoked as external processes/protocols or CI tooling and are
 | [`Thimorrow/bloodwright`](https://github.com/Thimorrow/bloodwright) | Apache-2.0 | Multi-engine browser automation via NDJSON stdio pipe |
 | [`fahmiirsyadk/devour`](https://github.com/fahmiirsyadk/devour) | MIT | Local OTLP/Prometheus observability collector |
 | [`Zero-State-LLC/pawl-blood`](https://github.com/Zero-State-LLC/pawl-blood) | Apache-2.0 | CI ratchet & protected-file tamper guard |
-| [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) | MIT | `v0.7.0` (`809feab239cf4e5713c80909504f40f3a844f316`) — optional branchable versioned DB CLI adapter (`memory_manage branch_*`) |
+| [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) | MIT | `v0.8.0` (`341635f144fa0049bc76859ac5d7e3eca64678c3`) — optional branchable versioned DB CLI adapter (`memory_manage branch_*`) |
 | [`ribelo/argos`](https://github.com/ribelo/argos) | MIT | `2e6b2188af0c9eba86fdf712c5d9409f7909e9ae` — optional headless Wayland WM & MCP adapter (`bwl` FFI kept external) |
 | [`robzilla1738/blood-computer-use`](https://github.com/robzilla1738/blood-computer-use) | MIT | `235c3af9a2e2d3779826f78eca81b601e44259f5` — optional background macOS app control adapter (ObjC FFI kept external) |
 | [`ryuzcorp/blade`](https://github.com/ryuzcorp/blade) | Apache-2.0 | `1f50511c74fcb0984b67ef1f69b906da46817cde` — optional durable actor runtime adapter (vendored TLS/HTTP kept external) |

@@ -46,6 +46,8 @@ blood bench pkg/psy_vision -k psy_
 
 ## Blood Community Ecosystem
 
+[Component watch](docs/COMPONENTS.md) tracks upstream releases and revisions. [Daily checks](ECOSYSTEM.md#component-updates) propose tested package and BloodDB updates for review.
+
 `Synorgy` composes **6 pinned `package.lock` dependencies**, **22 optional MIT / Apache-2.0 external adapters**, and **2 clean-room protocol-only boundaries** without bloating the `< 8 MiB` single-binary core (`4.57 MiB` measured). Full lockfile hashes and policy rules live in [`ECOSYSTEM.md`](./ECOSYSTEM.md) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
 
 ### Pinned `package.lock` Dependencies (6 Verified)
@@ -62,7 +64,7 @@ blood bench pkg/psy_vision -k psy_
 ### External Ecosystem Adapters (22 MIT / Apache-2.0, Optional Out-of-Process)
 
 - **Wave 0:** [`context-dot-dev/blood-browser`](https://github.com/context-dot-dev/blood-browser) (MIT), [`Thimorrow/bloodwright`](https://github.com/Thimorrow/bloodwright) (Apache-2.0), [`fahmiirsyadk/devour`](https://github.com/fahmiirsyadk/devour) (MIT), [`Zero-State-LLC/pawl-blood`](https://github.com/Zero-State-LLC/pawl-blood) (Apache-2.0)
-- **Phase 2:** [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) (MIT, `v0.7.0`)
+- **Phase 2:** [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) (MIT, `v0.8.0`)
 - **Phase 3:** [`ribelo/argos`](https://github.com/ribelo/argos) (MIT), [`robzilla1738/blood-computer-use`](https://github.com/robzilla1738/blood-computer-use) (MIT), [`ryuzcorp/blade`](https://github.com/ryuzcorp/blade) (Apache-2.0), [`danieljvdm/dracula`](https://github.com/danieljvdm/dracula) (MIT), [`phil65/acp-blood`](https://github.com/phil65/acp-blood) (MIT, ACP schema `507bb6e`), [`jimmystridh/claude-agents-sdk-blood`](https://github.com/jimmystridh/claude-agents-sdk-blood) (MIT), [`jimmystridh/codex-sdk-blood`](https://github.com/jimmystridh/codex-sdk-blood) (Apache-2.0), [`AndreaGriffiths11/blood-mcp`](https://github.com/AndreaGriffiths11/blood-mcp) (MIT, `v0.3.0`)
 - **Phase 4:** [`bikinmotion/bloodmotion`](https://github.com/bikinmotion/bloodmotion) (Apache-2.0), [`anomalyco/bloodshot`](https://github.com/anomalyco/bloodshot) (MIT), [`orhun/batatui`](https://github.com/orhun/batatui) (MIT), [`CapacityLove/blood-rtc`](https://github.com/CapacityLove/blood-rtc) (MIT, *opt-in experimental/unaudited*), [`robzilla1738/blood-transfusion`](https://github.com/robzilla1738/blood-transfusion) (MIT), [`socialitehermit/blood-infer`](https://github.com/socialitehermit/blood-infer) (MIT), [`Traves-Theberge/llama.blood`](https://github.com/Traves-Theberge/llama.blood) (MIT), [`betterleaks/bloodleaks`](https://github.com/betterleaks/bloodleaks) (MIT), [`everruns/bashkit`](https://github.com/everruns/bashkit) (MIT)
 

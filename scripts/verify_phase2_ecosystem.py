@@ -47,7 +47,10 @@ def tool_json(resp: dict) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
+    ap.add_argument("--blooddb", type=Path, help="Require a live round trip with this exact executable")
     args = ap.parse_args()
+    if args.blooddb is not None and not args.blooddb.is_file():
+        ap.error("--blooddb requires an existing executable")
     b = args.bin
 
     tmp_dir = tempfile.mkdtemp(prefix="bo-phase2-e2e-")
@@ -85,7 +88,9 @@ def main() -> None:
         assert off_list.get("ok") is False and off_list.get("error") == "blooddb_unavailable", off_list
 
         # 4. Live BloodDB roundtrip when installed
-        bdb_bin = shutil.which("blooddb") or str(Path.home() / ".local/bin/blooddb")
+        bdb_bin = str(args.blooddb.resolve()) if args.blooddb else (
+            shutil.which("blooddb") or str(Path.home() / ".local/bin/blooddb")
+        )
         if bdb_bin and Path(bdb_bin).is_file():
             live_env = {**base_env, "BLOODDB_BIN": bdb_bin}
             live_resps = rpc_stdio(b, [
@@ -102,6 +107,8 @@ def main() -> None:
                 payload = tool_json(live_resps[rid])
                 assert payload.get("ok") is True, f"step {rid} failed: {payload}"
             print("ok: Phase 2 E2E passed (doctor ecosystem.phase2, BM25+HNSW+RRF search, blooddb_unavailable degradation, live BloodDB sync/branch/diff/dry-run/merge)")
+        elif args.blooddb:
+            raise RuntimeError("Required BloodDB disappeared before the live round trip")
         else:
             print("ok: Phase 2 E2E passed (doctor ecosystem.phase2, BM25+HNSW+RRF search, blooddb_unavailable degradation; live BloodDB skipped)")
     finally:
