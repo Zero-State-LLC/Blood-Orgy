@@ -538,13 +538,20 @@ pub fn detect_display_server_from(
     "unknown"
 }
 
-/// Detect the active Linux display server from `WAYLAND_DISPLAY` / `DISPLAY`.
-///
-/// Returns `"wayland"`, `"x11"`, or `"headless"`.
+priv fn host_os_name() -> str {
+    match std.os.target() {
+        .Windows => "windows",
+        .MacOs => "darwin",
+        .Linux => "linux",
+        .Wasm => "wasm",
+    }
+}
+
+/// A Linux binary under WSL uses the Linux display environment even on a Windows host.
 pub fn detect_display_server() -> str needs { std.sys.Env } {
     let wayland = std.sys.Env.var("WAYLAND_DISPLAY")
     let display = std.sys.Env.var("DISPLAY")
-    detect_display_server_from("linux", wayland, display)
+    detect_display_server_from(host_os_name(), wayland, display)
 }
 
 /// Input parameters for honest 4-tier capability evaluation.
@@ -706,7 +713,7 @@ pub fn detect_host_capabilities(
         .None => .None,
     }
     detect_capabilities(CapabilityProbe {
-        os_name: "linux",
+        os_name: host_os_name(),
         display_server: ds,
         primary_name: primary_name.clone(),
         primary_available,

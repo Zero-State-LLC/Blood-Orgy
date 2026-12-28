@@ -387,7 +387,9 @@ test "NocaLiteBackend 20-action chunking, 25s state_id cache, and redaction" {
 test "adapter honest availability and clean fallbacks" {
     provide { std.sys.Host } {
         let ds = detect_display_server()
-        assert ds == "wayland" || ds == "x11" || ds == "headless"
+        if std.os.target() is .Windows { assert ds == "win32" }
+        if std.os.target() is .MacOs { assert ds == "quartz" }
+        if std.os.target() is .Linux { assert ds == "wayland" || ds == "x11" || ds == "headless" }
 
         let mpx = LinuxMpxBackend.default()
         let mpx_st = mpx.status_result()
@@ -418,6 +420,9 @@ test "adapter honest availability and clean fallbacks" {
             "mock", true, false, false, false, false, "pointer", .None, .Switched, 64
         )
         assert host_cap.display_server == ds
+        if std.os.target() is .Windows { assert host_cap.os == "windows" }
+        if std.os.target() is .MacOs { assert host_cap.os == "darwin" }
+        if std.os.target() is .Linux { assert host_cap.os == "linux" }
         assert host_cap.parallel_drag_mode == "serialized_fallback"
     }
 }
