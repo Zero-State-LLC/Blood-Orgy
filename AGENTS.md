@@ -1,6 +1,6 @@
-# AGENTS.md — Blood-Orgy (formerly Psycursis-blood)
+# AGENTS.md — Synorgy (formerly Psycursis-blood)
 
-Rules and commands for AI agents working in `Blood-Orgy`. `VERSION` is the single source of truth for the release number.
+Rules and commands for AI agents working in `Synorgy`. `VERSION` is the single source of truth for the release number.
 
 ## Hard Invariants
 
@@ -21,7 +21,7 @@ blood pkg fetch
 blood check
 blood test --release
 blood lint
-blood build blood_orgy.main --opt 3 -o /tmp/blood-orgy-release
+blood build synorgy.main --opt 3 -o /tmp/synorgy-release
 
 # Looper & pawl-blood gates
 node ~/.gemini/config/plugins/looper/skills/looper/scripts/looper.mjs status

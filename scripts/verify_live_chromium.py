@@ -123,7 +123,7 @@ def main() -> None:
         proc = subprocess.Popen(
             [args.bin, "--backend", "cdp", "--cdp-url", f"http://127.0.0.1:{cdp_port}"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            env={**os.environ, "PSYCURSIS_HOME": tmp_dir},
+            env={**os.environ, "SYNORGY_HOME": tmp_dir},
         )
         rid = 1
         init = rpc_call(proc, rid, "initialize", {"protocolVersion": "2025-11-25"})

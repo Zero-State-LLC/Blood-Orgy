@@ -131,7 +131,7 @@ def main() -> None:
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}) + "\n"
             + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "memory_manage", "arguments": {"action": "list"}}}) + "\n"
         )
-        mem_res = run([b, "--backend", "mock", "--xade-memory", str(mem_file)], env={**os.environ, "PSYCURSIS_HOME": tmp_dir}, input_text=rpc_in)
+        mem_res = run([b, "--backend", "mock", "--xade-memory", str(mem_file)], env={**os.environ, "SYNORGY_HOME": tmp_dir}, input_text=rpc_in)
         assert "xade:deploy" in mem_res.stdout and "smoke-port" in mem_res.stdout, mem_res.stdout
 
         # 3. Live ACP `do team` round-trip with destructive permission block
@@ -146,7 +146,7 @@ def main() -> None:
             "--cwd", tmp_dir,
             "--auto-approve",
             "--prompt", "Inspect README and report",
-        ], env={**os.environ, "PSYCURSIS_HOME": tmp_dir}).stdout)
+        ], env={**os.environ, "SYNORGY_HOME": tmp_dir}).stdout)
         assert team_out["ok"] is True and team_out["session_id"] == "acp-sess-42", team_out
         assert team_out["permissions_allowed"] == 1 and team_out["permissions_denied"] == 1, team_out
         assert "Plan ready." in team_out["text"] and "Done." in team_out["text"], team_out
@@ -167,7 +167,7 @@ def main() -> None:
             "--root", tmp_dir,
             "--xade-bin", str(mock_xade),
             "README.md",
-        ], env={**os.environ, "PSYCURSIS_HOME": tmp_dir}).stdout)
+        ], env={**os.environ, "SYNORGY_HOME": tmp_dir}).stdout)
         assert "README.md" in check_out["result"]["content"][0]["text"], check_out
         assert "--mcp-tools" in check_out["result"]["content"][0]["text"], check_out
 

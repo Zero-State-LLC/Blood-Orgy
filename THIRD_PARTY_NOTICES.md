@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-`Blood-Orgy` is licensed under the Apache License 2.0 (see [LICENSE](./LICENSE) and [NOTICE](./NOTICE)).
+`Synorgy` is licensed under the Apache License 2.0 (see [LICENSE](./LICENSE) and [NOTICE](./NOTICE)).
 
 ## Pinned Blood Package Dependencies (`package.lock`)
 
@@ -15,7 +15,7 @@
 
 ## Integrated External Tools (Wave 0, Phase 2, Phase 3 & Phase 4 Adapters)
 
-These projects are invoked as external processes/protocols or CI tooling and are **not** statically linked into the `Blood-Orgy` core binary:
+These projects are invoked as external processes/protocols or CI tooling and are **not** statically linked into the `Synorgy` core binary:
 
 | Project | License | Pinned Ref / Role |
 |---|---|---|

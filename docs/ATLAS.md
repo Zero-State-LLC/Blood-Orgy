@@ -1,6 +1,6 @@
-# BLOOD-ORGY ATLAS (formerly PSYCURSIS-BLOOD)
+# SYNORGY ATLAS (formerly PSYCURSIS-BLOOD)
 
-Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Blood-Orgy** (`v10.0.0` GA, shipping `ADR-0007..0011` / Spec 07..11 + Tailscale parity). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/main/docs/ATLAS.md).
+Architecture, capability-isolation, and ecosystem atlas for **Zero-State-LLC/Synorgy** (`v10.0.0` GA, shipping `ADR-0007..0011` / Spec 07..11 + Tailscale parity). Companion Python+Rust atlas: [`Psycursis/docs/ATLAS.md`](https://github.com/Zero-State-LLC/Psycursis/blob/main/docs/ATLAS.md).
 
 ## Identity
 
@@ -21,7 +21,7 @@ flowchart TB
   BACKENDS["pkg/psy_backends\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nMock, MPX, MultiTouch, CUA, NOCA, WindowsUIA, universal_surface"]
   COORD["pkg/psy_coord\ncaps: [Net, Fs, Process, Env, Clock, Random, Scheduler]\nCoordinator, coord_cdp/swarm/platform/actors/memory/phase4/reflex"]
   MCP["pkg/psy_mcp\ncaps: [Net, Fs, Process, Env, Stdio, Clock, Random, Scheduler]\ncatalog (75, protected), mcp (reflex), http_auth, http/stdio"]
-  APP["app/blood_orgy\nmain.blood: blood-orgy / borg CLI, do auth-mint|team|blood-check|\nscan-secrets|sandbox-exec|reel|tui|run|eval|goal|conformance"]
+  APP["app/synorgy\nmain.blood: synorgy / borg CLI, do auth-mint|team|blood-check|\nscan-secrets|sandbox-exec|reel|tui|run|eval|goal|conformance"]
 
   TYPES --> VISION
   TYPES --> DOMAIN
@@ -65,13 +65,13 @@ flowchart TB
 | `pkg/psy_backends/` (`+ universal_surface.blood`) | `backends/{mock,mpx_x11,multitouch,cua_driver,noca_lite,windows_desktop,universal_surface}.py` | `g5_net.sh`, `do conformance` | PASS (`16/16` replay fixtures, honest live probes) |
 | `pkg/psy_coord/` (`+ coord_reflex.blood`, `coord_bloodwright.blood`) | `coordinator.py`, `coord_{cdp,swarm,platform,reflex}.py` | `g6_mcp_parity.sh`, `g7_live_chromium.sh` | PASS (`159` Chromium E2E green) |
 | `pkg/psy_mcp/` (`catalog.blood` protected, `mcp.blood` `reflex_profile`) | `mcp_schemas.py`, `mcp_server.py`, `http_transport.py`, `harness.py` | `g6_mcp_parity.sh` | PASS (`15/35/47/75` + `cua:12`, `reflex:5`) |
-| `app/blood_orgy/main.blood` (`do auth-mint\|team\|blood-check\|scan-secrets\|sandbox-exec\|reel\|tui\|run\|eval\|goal\|conformance`, `reflex-bench`) | `cli.py`, `cli_daemon.py`, `cli_reflex.py`, `examples/reflex_benchmark.py` | `g8_cli_daemon.sh`, `g9_quality.sh` | PASS (`4,793,568 B` / `4.57 MiB` `-O3`, `220/220` release tests, `0` lint warnings) |
+| `app/synorgy/main.blood` (`do auth-mint\|team\|blood-check\|scan-secrets\|sandbox-exec\|reel\|tui\|run\|eval\|goal\|conformance`, `reflex-bench`) | `cli.py`, `cli_daemon.py`, `cli_reflex.py`, `examples/reflex_benchmark.py` | `g8_cli_daemon.sh`, `g9_quality.sh` | PASS (`4,793,568 B` / `4.57 MiB` `-O3`, `220/220` release tests, `0` lint warnings) |
 | `pawl.toml` / `PAWL_DEBT.md` | `pawl.toml` / `PAWL_DEBT.md` | `g10_pawl_blood.sh` | PASS locally & CI (`0/0/3/75/245414`) |
 
 ## Security Caveats & Open Upstream Tracking
 
-- **Pre-alpha `std.crypto` & missing `std.sys.Net` TLS ([Issue #8](https://github.com/Zero-State-LLC/Blood-Orgy/issues/8)):** Blood's `std.crypto` is documented upstream as early pre-alpha/unaudited, and `std.sys.Net` does not link TLS (`https://` / `wss://` return `PsyError.unsupported`). `--doctor` reports both explicitly in `tls_crypto_readiness`.
-- **Artifact confinement:** `confine_artifact_path` rejects symlinks and escapes outside `BLOOD_ORGY_HOME` (legacy fallback `PSYCURSIS_HOME`, default `~/.blood-orgy`). `scripts/verify_live_chromium.py` isolates test output via a temp directory.
+- **Pre-alpha `std.crypto` & missing `std.sys.Net` TLS ([Issue #8](https://github.com/Zero-State-LLC/Synorgy/issues/8)):** Blood's `std.crypto` is documented upstream as early pre-alpha/unaudited, and `std.sys.Net` does not link TLS (`https://` / `wss://` return `PsyError.unsupported`). `--doctor` reports both explicitly in `tls_crypto_readiness`.
+- **Artifact confinement:** `confine_artifact_path` rejects symlinks and escapes outside `SYNORGY_HOME` (legacy fallbacks `BLOOD_ORGY_HOME` and `PSYCURSIS_HOME`, default `~/.synorgy`). `scripts/verify_live_chromium.py` isolates test output via a temp directory.
 - **Binary size budget:** `< 8,388,608 B` (`8 MiB`) — measured **`4,793,568 B`** (`4.57 MiB`, `3,595,040 B` headroom).
 
 ## Navigation Map

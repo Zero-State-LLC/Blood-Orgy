@@ -12,7 +12,7 @@ pub fn render_client_config(
     cdp_url: Option<str>,
 ) -> str fails { psy_types.PsyError } {
     let key = psy_domain.ascii_lower(client.trim())
-    let exe = if exe_path.trim().is_empty() { "blood-orgy" } else { exe_path.trim() }
+    let exe = if exe_path.trim().is_empty() { "synorgy" } else { exe_path.trim() }
     let be = if backend.trim().is_empty() { "auto" } else { backend.trim() }
     let prof = if tool_profile.trim().is_empty() { "full" } else { tool_profile.trim() }
     let h_raw = if host.trim().is_empty() { "127.0.0.1" } else { host.trim() }
@@ -103,7 +103,7 @@ pub fn run_doctor_with_cfg(
     }
     let caps = psy_coord.capabilities_now(coord)
     let self_ok = init_ok && list_ok && n_core == 15 && n_browser == 35 && n_qa == 47 && n_cua == 12 && n_reflex == 5 && n_full >= 75 && n_res == 14 && n_prompts == 5
-    let tls_crypto = "{\"tls_client\":\"pending_upstream_std_sys_net\",\"crypto_provider\":\"embedded_pure_blood_pending_upstream_std_crypto\",\"pbkdf2_iterations\":${psy_storage.DEFAULT_PBKDF2_ITERS},\"tracking_issue\":\"https://github.com/Zero-State-LLC/Blood-Orgy/issues/8\"}"
+    let tls_crypto = "{\"tls_client\":\"pending_upstream_std_sys_net\",\"crypto_provider\":\"embedded_pure_blood_pending_upstream_std_crypto\",\"pbkdf2_iterations\":${psy_storage.DEFAULT_PBKDF2_ITERS},\"tracking_issue\":\"https://github.com/Zero-State-LLC/Synorgy/issues/8\"}"
     let bb_path = match psy_net.discover_browser(.BloodBrowser) {
         .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
         .None => "null",

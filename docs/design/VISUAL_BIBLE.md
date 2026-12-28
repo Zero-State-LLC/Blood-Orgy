@@ -1,6 +1,6 @@
-# Blood-Orgy Visual & Motion Bible
+# Synorgy Visual & Motion Bible
 
-**North Star:** *Swiss-Optical Instrument.* Every pixel on Swarmsight and every diagram in Blood-Orgy behaves like a precision optical metrology tool — flat calibrated surfaces, single-pixel hairlines, legible tabular typography, and motion that only exists to explain a physical state change.
+**North Star:** *Swiss-Optical Instrument.* Every pixel on Swarmsight and every diagram in Synorgy behaves like a precision optical metrology tool — flat calibrated surfaces, single-pixel hairlines, legible tabular typography, and motion that only exists to explain a physical state change.
 
 > [!IMPORTANT]
 > Swarmsight UI surfaces (`render_watch_html()`, `assets/decks/*.html`, `assets/overlay/*.js`, and concept-art benchmark Plates 1–2) must contain **zero** occurrences of `"Mission Control"` or `"Blood"`. Keep those terms strictly in backend, CLI, and architecture documentation (such as Plate 4).

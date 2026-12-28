@@ -604,7 +604,7 @@ pub fn NocaLiteBackend.name(noca: NocaLiteBackend) -> str {
     psy_types.BackendTier.NocaLite.as_str()
 }
 
-/// Discover the `noca` CLI binary from explicit override, `BLOOD_ORGY_NOCA_BIN`,
+/// Discover the `noca` CLI binary from explicit override, `SYNORGY_NOCA_BIN`,
 /// `PSYCURSIS_NOCA_BIN`, `PATH`, or `$HOME/.local/bin/noca`.
 pub fn NocaLiteBackend.discover_binary(
     noca: NocaLiteBackend,
@@ -614,7 +614,7 @@ pub fn NocaLiteBackend.discover_binary(
             return .Some(b.trim())
         }
     }
-    if psy_storage.env_with_legacy("BLOOD_ORGY_NOCA_BIN", "PSYCURSIS_NOCA_BIN") is .Some(eb) {
+    if psy_storage.env_with_legacy("SYNORGY_NOCA_BIN", "PSYCURSIS_NOCA_BIN") is .Some(eb) {
         if fs_exists_quiet(eb.trim()) {
             return .Some(eb.trim())
         }

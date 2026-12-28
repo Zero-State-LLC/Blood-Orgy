@@ -9,6 +9,8 @@ build/
 *.profdata
 *.profraw
 /psycursis
+/synorgy
+/synorgy.exe
 /blood-orgy
 /borg
 .trail/cache/

@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-  Deterministic, headless-safe Windows UI Automation smoke test for Blood-Orgy.
+  Deterministic, headless-safe Windows UI Automation smoke test for Synorgy.
 
 .DESCRIPTION
   Runs cleanly on windows-latest GitHub Actions runners without requiring an
   interactive desktop session:
-    1. Verifies blood-orgy.exe --version, --doctor, and --check-capabilities exit 0
+    1. Verifies synorgy.exe --version, --doctor, and --check-capabilities exit 0
        and emit valid JSON (reporting desktop_windows / Windows host capability status).
     2. Verifies Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes loads cleanly.
     3. Exercises [System.Windows.Automation.AutomationElement]::RootElement read without throwing.
@@ -15,7 +15,7 @@
        (read mode + destructive safety guard) and asserts non-crashing structured JSON.
 #>
 param(
-    [string]$Bin = ".\blood-orgy.exe"
+    [string]$Bin = ".\synorgy.exe"
 )
 
 Set-StrictMode -Version Latest
@@ -40,7 +40,7 @@ Write-Host "PowerShell edition: $($PSVersionTable.PSEdition) $($PSVersionTable.P
 # ---------------------------------------------------------------------------
 $versionOut = (& $resolvedBin --version | Out-String).Trim()
 Assert-True ($LASTEXITCODE -eq 0) "--version exited with code $LASTEXITCODE"
-Assert-True ($versionOut -match '^blood-orgy\s+\d+\.\d+\.\d+') "unexpected --version output: $versionOut"
+Assert-True ($versionOut -match '^synorgy\s+\d+\.\d+\.\d+') "unexpected --version output: $versionOut"
 Write-Host "ok: --version => $versionOut"
 
 $doctorRaw = (& $resolvedBin --doctor | Out-String).Trim()

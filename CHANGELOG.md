@@ -1,6 +1,11 @@
 # Changelog
 
-All notable changes to `Blood-Orgy` (formerly `Psycursis-blood`) are documented in this file.
+All notable changes to `Synorgy` are documented here.
+
+## Unreleased
+
+- Renamed Blood-Orgy to Synorgy. Build `synorgy.main` and run `synorgy`. The operator console remains Swarmsight.
+- Added `SYNORGY_*` configuration with fallback to existing settings. Existing state directories remain in place.
 
 ## [10.0.0] - 2026-12-27 — Blood-Orgy GA: Pure Raft/Yamux, Proof Reels, TUI, Local GGUF & Security Sandbox
 

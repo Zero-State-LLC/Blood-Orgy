@@ -2,13 +2,13 @@
   "allow_private_addresses": true,
   "scrape": [
     {
-      "name": "blood-orgy",
+      "name": "synorgy",
       "url": "http://127.0.0.1:8790/metrics"
     }
   ],
   "checks": [
     {
-      "name": "blood-orgy-health",
+      "name": "synorgy-health",
       "url": "http://127.0.0.1:8790/health",
       "every_seconds": 30,
       "fail_after": 3
@@ -16,14 +16,14 @@
   ],
   "alerts": [
     {
-      "name": "blood-orgy-errors",
-      "service": "blood-orgy",
+      "name": "synorgy-errors",
+      "service": "synorgy",
       "severity": "error",
       "at_least": 5
     },
     {
-      "name": "blood-orgy-slow-p95",
-      "service": "blood-orgy",
+      "name": "synorgy-slow-p95",
+      "service": "synorgy",
       "requests": "p95_ms",
       "above": 1000
     }

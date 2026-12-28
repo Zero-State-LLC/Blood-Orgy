@@ -17,7 +17,7 @@ done
 
 # 3. Verify VERSION matches all package.blood manifests and psy_types.VERSION
 VER="$(tr -d '[:space:]' < VERSION)"
-for mf in pkg/*/package.blood app/blood_orgy/package.blood; do
+for mf in pkg/*/package.blood app/synorgy/package.blood; do
     grep -Fq "version: \"$VER\"" "$mf" || {
         echo "FAIL: $mf version out of sync with VERSION ($VER)" >&2
         exit 1

@@ -1,6 +1,6 @@
-# Architecture — Blood-Orgy (v10.0.0)
+# Architecture — Synorgy (v10.0.0)
 
-`Blood-Orgy` (evolved in-place from `Psycursis-blood`) is a single **9-member capability-isolated Blood `0.0.25` workspace** compiling to one **`4.57 MiB` (`4,793,568 B`)** native executable (`-O3`, `< 8 MiB` budget) with **6 verified `package.lock` dependencies** (`inet`, `bm25`, transitive `bitmap`, `hnsw`, `raft`, `yamux`) and zero required runtime dependencies. See [`docs/ATLAS.md`](./ATLAS.md), [`ECOSYSTEM.md`](../ECOSYSTEM.md), and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+`Synorgy` (evolved in-place from `Psycursis-blood`) is a single **9-member capability-isolated Blood `0.0.25` workspace** compiling to one **`4.57 MiB` (`4,793,568 B`)** native executable (`-O3`, `< 8 MiB` budget) with **6 verified `package.lock` dependencies** (`inet`, `bm25`, transitive `bitmap`, `hnsw`, `raft`, `yamux`) and zero required runtime dependencies. See [`docs/ATLAS.md`](./ATLAS.md), [`ECOSYSTEM.md`](../ECOSYSTEM.md), and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 ## Capability-Isolated Dependency DAG
 
@@ -14,7 +14,7 @@ psy_types (caps: [])
                     └── psy_backends   caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]
                           └── psy_coord    caps: [.Net, .Fs, .Process, .Env, .Clock, .Random, .Scheduler]
                                 └── psy_mcp    caps: [.Net, .Fs, .Process, .Env, .Stdio, .Clock, .Random, .Scheduler]
-                                      └── app/blood_orgy (entry: blood_orgy.main / borg)
+                                      └── app/synorgy (entry: synorgy.main / borg)
 ```
 
 Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `package.blood` — enforced at compile time by Blood and checked by `G1-workspace-and-types`.

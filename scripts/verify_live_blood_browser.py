@@ -139,7 +139,7 @@ def verify_blood_browser(binary: str, web_port: int, tmp_dir: str) -> None:
             "--cdp-port", str(cdp_port),
         ],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        env={**os.environ, "PSYCURSIS_HOME": tmp_dir},
+        env={**os.environ, "SYNORGY_HOME": tmp_dir},
     )
     try:
         rid = 1
@@ -228,7 +228,7 @@ def verify_bloodwright_pipe(binary: str, tmp_dir: str) -> None:
     bw_bin.write_text(MOCK_BLOODWRIGHT_SCRIPT, encoding="utf-8")
     bw_bin.chmod(bw_bin.stat().st_mode | stat.S_IXUSR)
 
-    env = {**os.environ, "PSYCURSIS_HOME": tmp_dir, "BLOODWRIGHT_PATH": str(bw_bin)}
+    env = {**os.environ, "SYNORGY_HOME": tmp_dir, "BLOODWRIGHT_PATH": str(bw_bin)}
     proc = subprocess.Popen(
         [binary, "--engine", "bloodwright:firefox", "--launch-browser"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

@@ -1,8 +1,8 @@
-# Blood-Orgy Ecosystem Showcase
+# Synorgy Ecosystem Showcase
 
-**Blood-Orgy** (`v10.0.0` GA, evolved in-place from `Psycursis-blood`) composes permissively licensed (`MIT` / `Apache-2.0`) open-source Blood community projects behind compile-time `caps: []` boundaries and optional **Ecosystem Adapters**. See [`docs/design/VISUAL_BIBLE.md`](./docs/design/VISUAL_BIBLE.md) for the Swiss-Optical visual/motion standard and concept art benchmark plates.
+**Synorgy** (`v10.0.0` GA, evolved in-place from `Psycursis-blood`) composes permissively licensed (`MIT` / `Apache-2.0`) open-source Blood community projects behind compile-time `caps: []` boundaries and optional **Ecosystem Adapters**. See [`docs/design/VISUAL_BIBLE.md`](./docs/design/VISUAL_BIBLE.md) for the Swiss-Optical visual/motion standard and concept art benchmark plates.
 
-Run `./blood-orgy --doctor` to inspect locally detected Wave 0 tools and optional adapters under the `"ecosystem"` JSON key.
+Run `./synorgy --doctor` to inspect locally detected Wave 0 tools and optional adapters under the `"ecosystem"` JSON key.
 
 ## Wave 0 — Integrated Baseline
 

@@ -4,13 +4,13 @@ namespace psy_storage
 pub const STORAGE_READY: bool = true
 
 /// Pure precedence resolver for the state directory:
-/// `BLOOD_ORGY_HOME` -> `PSYCURSIS_HOME` -> `$HOME/.blood-orgy` -> `.blood-orgy`.
+/// `SYNORGY_HOME` -> `PSYCURSIS_HOME` -> `$HOME/.synorgy` -> `.synorgy`.
 pub fn resolve_state_dir(
-    blood_orgy_home: Option<str>,
+    synorgy_home: Option<str>,
     psycursis_home: Option<str>,
     home: Option<str>,
 ) -> str {
-    if blood_orgy_home is .Some(dir) {
+    if synorgy_home is .Some(dir) {
         if !dir.is_empty() {
             return dir.clone()
         }
@@ -22,24 +22,45 @@ pub fn resolve_state_dir(
     }
     if home is .Some(h) {
         if !h.is_empty() {
-            return std.path.join(h, ".blood-orgy")
+            return std.path.join(h, ".synorgy")
         }
     }
-    ".blood-orgy"
+    ".synorgy"
 }
 
-/// Read `primary` env var if non-empty, otherwise fall back to `legacy`.
+/// Prefer the current prefix, then the previous release's equivalent.
+pub fn synorgy_env(suffix: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("SYNORGY_$suffix") {
+        .Some(value) => .Some(value),
+        .None => std.sys.Env.var_non_empty("BLOOD_ORGY_$suffix"),
+    }
+}
+
+/// Keep the older Psycursis fallback only for settings that already had it.
 pub fn env_with_legacy(primary: str, legacy: str) -> Option<str> needs { std.sys.Env } {
-    match std.sys.Env.var_non_empty(primary) {
+    let current = if primary.starts_with("SYNORGY_") {
+        synorgy_env(primary[8..primary.len()])
+    } else { std.sys.Env.var_non_empty(primary) }
+    match current {
         .Some(v) => .Some(v),
         .None => std.sys.Env.var_non_empty(legacy),
     }
 }
 
-/// Resolve the default Blood-Orgy state directory from `BLOOD_ORGY_HOME`,
-/// falling back to `PSYCURSIS_HOME`, `$HOME/.blood-orgy`, `$USERPROFILE/.blood-orgy`,
-/// `$LOCALAPPDATA/blood-orgy`, and finally `.blood-orgy`.
-pub fn default_state_dir() -> str needs { std.sys.Env } {
+/// Reuse an existing pre-rename directory without moving or copying it.
+fn state_path_on_disk(home: Option<str>) -> str needs { std.sys.Fs } {
+    let current = resolve_state_dir(.None, .None, home)
+    let old = match home {
+        .Some(dir) => std.path.join(dir, ".blood-orgy"),
+        .None => ".blood-orgy",
+    }
+    if std.sys.Fs.exists(current) catch { std.sys.IoError { .. } => true } { return current }
+    if std.sys.Fs.exists(old) catch { std.sys.IoError { .. } => false } { return old }
+    current
+}
+
+pub fn default_state_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    if env_with_legacy("SYNORGY_HOME", "PSYCURSIS_HOME") is .Some(dir) { return dir }
     let home: Option<str> = match std.sys.Env.var_non_empty("HOME") {
         .Some(h) => .Some(h),
         .None => match std.sys.Env.var_non_empty("USERPROFILE") {
@@ -47,11 +68,7 @@ pub fn default_state_dir() -> str needs { std.sys.Env } {
             .None => std.sys.Env.var_non_empty("LOCALAPPDATA"),
         },
     }
-    resolve_state_dir(
-        std.sys.Env.var_non_empty("BLOOD_ORGY_HOME"),
-        std.sys.Env.var_non_empty("PSYCURSIS_HOME"),
-        home,
-    )
+    state_path_on_disk(home)
 }
 
 /// Join two path segments using standard platform path joining.
