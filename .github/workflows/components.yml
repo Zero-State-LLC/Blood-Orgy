@@ -1,0 +1,137 @@
+name: Component updates
+
+on:
+  schedule:
+    - cron: '19 7 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/components.yml'
+      - 'scripts/*component*'
+      - 'scripts/blooddb-linux.json'
+      - 'scripts/verify_phase2_ecosystem.py'
+      - 'pkg/**/package.blood'
+      - 'pkg/psy_net/ecosystem.blood'
+      - 'package.lock'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'ECOSYSTEM.md'
+      - 'docs/COMPONENTS.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: components-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      patch: ${{ steps.diff.outputs.patch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check metadata and updater behavior
+        run: python3 -B scripts/test_component_updates.py
+      - name: Use the same Linux compiler and checksum as CI
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^  ANOMALY_BLOOD_VERSION:/ {print $2}' .github/workflows/ci.yml)
+          digest=$(awk -F'"' '/^  ANOMALY_BLOOD_SHA256:/ {print $2}' .github/workflows/ci.yml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$digest" =~ ^[0-9a-f]{64}$ ]]
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" -o compiler.tgz
+          echo "$digest  compiler.tgz" | sha256sum -c -
+          mkdir compiler
+          tar -xzf compiler.tgz -C compiler
+          echo "$RUNNER_TEMP/compiler" >> "$GITHUB_PATH"
+      - name: Check upstream projects and resolve eligible upgrades
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$(date -u +%u)" == 1 ]]; then
+            args+=(--snapshot)
+          fi
+          python3 -B scripts/component_updates.py prepare "${args[@]}"
+      - name: Record the proposed changes before running candidate code
+        id: diff
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          git diff --check
+          if ! git diff --quiet; then
+            echo "patch=$(git diff --no-ext-diff | base64 -w0)" >> "$GITHUB_OUTPUT"
+            git diff --stat >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build and test the candidate without write access
+        shell: bash
+        run: |
+          python3 -B scripts/component_updates.py check
+          # Fresh runners need local provenance receipts before Blood can use --frozen.
+          cp package.lock "$RUNNER_TEMP/proposed.lock"
+          blood pkg fetch
+          cmp "$RUNNER_TEMP/proposed.lock" package.lock
+          blood pkg fetch --frozen
+          blood check
+          blood test --release
+          bin="$RUNNER_TEMP/synorgy"
+          blood build synorgy.main --opt 3 -o "$bin"
+          test "$(wc -c < "$bin")" -lt 8388608
+          bash scripts/verify_components.sh "$bin"
+
+  propose:
+    if: >-
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      needs.verify.outputs.patch != ''
+    needs: verify
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Open a review PR without changing main or an existing branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH: ${{ needs.verify.outputs.patch }}
+        shell: bash
+        run: |
+          printf '%s' "$PATCH" | base64 -d > "$RUNNER_TEMP/update.patch"
+          git apply --index --whitespace=error "$RUNNER_TEMP/update.patch"
+          kind=watch
+          while IFS= read -r file; do
+            case "$file" in
+              docs/COMPONENTS.md) ;;
+              pkg/psy_domain/package.blood|pkg/psy_storage/package.blood|pkg/psy_net/ecosystem.blood|package.lock|scripts/blooddb-linux.json|README.md|ECOSYSTEM.md|THIRD_PARTY_NOTICES.md) kind=packages ;;
+              *) echo "Unexpected update path" >&2; exit 1 ;;
+            esac
+          done < <(git diff --cached --name-only)
+          git diff --cached --exit-code --diff-filter=ACDRTUXB
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          prefix="automation/components-$kind-"
+          existing=$(gh pr list --state open --base main --limit 100 --json headRefName,isCrossRepository --jq \
+            "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"$prefix\")))] | length")
+          if [[ "$existing" != 0 ]]; then
+            echo "A $kind proposal is already open. Preserving review work." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          branch="$prefix$(sha256sum "$RUNNER_TEMP/update.patch" | cut -c1-16)"
+          prior=$(gh pr list --state all --head "$branch" --json number --jq length)
+          if [[ "$prior" != 0 ]]; then exit 0; fi
+          title="Refresh upstream compatibility snapshot"
+          if [[ "$kind" == packages ]]; then title="Update pinned Synorgy components"; fi
+          if [[ -z "$(git ls-remote origin "refs/heads/$branch")" ]]; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "$title"
+            git push origin "HEAD:refs/heads/$branch"
+          else
+            git fetch origin "refs/heads/$branch"
+            test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git write-tree)"
+          fi
+          gh pr create --base main --head "$branch" --title "$title" \
+            --body "Prepared by [component checks]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Review the diff, approve any pending CI runs and wait for all repository checks. External observations do not certify compatibility."
