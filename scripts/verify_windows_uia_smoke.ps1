@@ -62,11 +62,10 @@ foreach ($field in @('os', 'display_server', 'max_cursors', 'available_tiers', '
 $hasDesktopWindowsCap = ($caps.PSObject.Properties.Name -contains 'desktop_windows') -or
     ($caps.available_tiers -contains 'windows_desktop_uia') -or
     (($caps.notes -join ' ') -match 'Win32|desktop_windows|UIAutomation')
-if ($hasDesktopWindowsCap) {
-    Write-Host "ok: --check-capabilities includes desktop_windows / Win32 capability info"
-} else {
-    Write-Host "note: --check-capabilities valid JSON (os=$($caps.os), display_server=$($caps.display_server), parallel_drag_mode=$($caps.parallel_drag_mode)); desktop_windows/win32 field is not yet emitted by detect_host_capabilities"
-}
+Assert-True ($caps.os -eq 'windows' -and $caps.display_server -eq 'win32') "unexpected Windows capabilities $capsRaw"
+Assert-True ($doctor.capabilities.os -eq 'windows' -and $doctor.capabilities.display_server -eq 'win32') "unexpected --doctor host"
+Assert-True $hasDesktopWindowsCap "missing Win32 capability notes"
+Write-Host "ok: --doctor and --check-capabilities identify Windows and Win32"
 
 # ---------------------------------------------------------------------------
 # 2. Verify UIAutomationClient and UIAutomationTypes load cleanly
