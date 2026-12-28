@@ -72,6 +72,10 @@ jobs:
         shell: bash
         run: |
           python3 -B scripts/component_updates.py check
+          # Fresh runners need local provenance receipts before Blood can use --frozen.
+          cp package.lock "$RUNNER_TEMP/proposed.lock"
+          blood pkg fetch
+          cmp "$RUNNER_TEMP/proposed.lock" package.lock
           blood pkg fetch --frozen
           blood check
           blood test --release
