@@ -50,7 +50,7 @@ From a clean checkout, run `python3 scripts/component_updates.py check` and `pyt
 
 ### Phase 4 (`v10.0.0` GA) — Pure `yamux`/`raft`, Proof Reels, TUI, Local GGUF & Security Sandbox (**Integrated**)
 - [`AnonJon/blood-yamux`](https://github.com/AnonJon/blood-yamux) (MIT, `core`, `caps: []`, `341199cc`) — Pure HashiCorp-compatible stream multiplexing (`pkg/psy_domain/mesh_consensus.blood`, `mesh_dispatch yamux_loopback`)
-- [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (MIT, `core`, `caps: []`, `3b460e93`) — Pure deterministic Raft lease quorum with wire serialization (`simulate_raft_lease_election`, `mesh_dispatch raft_elect`)
+- [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (MIT, `core`, `caps: []`, `2de70569`) — Pure deterministic Raft lease quorum with wire serialization (`simulate_raft_lease_election`, `mesh_dispatch raft_elect`)
 - [`bikinmotion/bloodmotion`](https://github.com/bikinmotion/bloodmotion) (Apache-2.0, `ab5c14a7`) / [`anomalyco/bloodshot`](https://github.com/anomalyco/bloodshot) (MIT, `476b3f0d`) — Proof reel video renderers fed by pure Swiss-Optical storyboard HTML (`do reel`, `trace_control export_reel_html`)
 - [`orhun/batatui`](https://github.com/orhun/batatui) (MIT, `148b86ce`) — Native terminal UI companion adapter (`do tui`)
 - [`CapacityLove/blood-rtc`](https://github.com/CapacityLove/blood-rtc) (MIT, `aae69f6f`) — **Experimental / unaudited** WebRTC adapter (opt-in external only; `experimental_unaudited: true` in `--doctor`)
