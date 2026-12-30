@@ -36,7 +36,7 @@ Lock {
       name: "raft"
       url: "https://github.com/AnonJon/blood-raft.git"
       version: "0.2.0"
-      commit: "3b460e93e25a41509f4935d1b3924e8d1c649d50"
+      commit: "2de70569652158bcdc1c55fd11ed5f23081852b2"
       hash: "blake3:ac8a21a00917af205d516a18d18698393c5b76769aadbdd4e32ada3431c9aff9"
       path: "core"
     }

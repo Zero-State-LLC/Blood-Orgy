@@ -10,7 +10,7 @@
 | `bm25` | [`adonm/blood-bm25`](https://github.com/adonm/blood-bm25) | Apache-2.0 | `[]` | `48d41c2d009e4bb7f59224abda11af0fd1e08025` | `blake3:66f85887ccd9da43d9ce7b7ef195646235276c103635dfa0e996f02245fbeea7` |
 | `bitmap` | [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, transitive via `bm25`) | Apache-2.0 / MIT | `[]` | `427981f4d5a53da52eaa1f70b75170bd23c2de46` (`v0.0.25`) | `blake3:7600e5606309f59dd59fa4f678a80b28fc21673d99acbc166e5b32b54bf465ba` |
 | `hnsw` | [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) | Apache-2.0 | `[.Scheduler]` | `7bd304ba85d385d1e160ff39ef82299d65bdde99` | `blake3:c46462f73e5fe5ae6dba7095fee3bde5936a8044ea770775889b18a9be74e8ed` |
-| `raft` | [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (`core`) | MIT | `[]` | `3b460e93e25a41509f4935d1b3924e8d1c649d50` (`v0.2.0`) | `blake3:ac8a21a00917af205d516a18d18698393c5b76769aadbdd4e32ada3431c9aff9` |
+| `raft` | [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (`core`) | MIT | `[]` | `2de70569652158bcdc1c55fd11ed5f23081852b2` (`v0.2.0`) | `blake3:ac8a21a00917af205d516a18d18698393c5b76769aadbdd4e32ada3431c9aff9` |
 | `yamux` | [`AnonJon/blood-yamux`](https://github.com/AnonJon/blood-yamux) (`core`) | MIT | `[]` | `341199ccc72225107a70cfd34cde9787ba595cb0` (`v0.1.0`) | `blake3:40137f696246cf18633f978968d8fefb58860383cfde5270ef68710469b2f4e9` |
 
 ## Integrated External Tools (Wave 0, Phase 2, Phase 3 & Phase 4 Adapters)

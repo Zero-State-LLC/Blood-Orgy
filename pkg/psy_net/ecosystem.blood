@@ -37,7 +37,7 @@ pub fn discover_ecosystem_json() -> str needs { std.sys.Env, std.sys.Fs } {
     let agent_provs = "[\"agy\",\"opencode\",\"grok\",\"copilot\",\"claude\",\"codex\"]"
     let phase3 = "{\"argos\":$p3_argos,\"blood_computer_use\":$p3_bcu,\"blade\":$p3_blade,\"dracula\":$p3_dracula,\"blood_mcp\":$p3_bmcp,\"agent_providers\":$agent_provs,\"acp_schema_rev\":\"507bb6e\"}"
 
-    let phase4 = "{\"yamux\":{\"rev\":\"341199cc\",\"caps\":\"[]\",\"license\":\"MIT\"},\"raft\":{\"rev\":\"3b460e93\",\"caps\":\"[]\",\"license\":\"MIT\"},\"bloodmotion\":$bmot,\"bloodshot\":$bshot,\"batatui\":$bat,\"blood_rtc\":{\"bin\":$brtc,\"experimental_unaudited\":true},\"blood_transfusion\":$btr,\"blood_infer\":$binfer,\"llama_blood\":$lblood,\"bloodleaks\":$bleak,\"bashkit\":$bkit}"
+    let phase4 = "{\"yamux\":{\"rev\":\"341199cc\",\"caps\":\"[]\",\"license\":\"MIT\"},\"raft\":{\"rev\":\"2de70569\",\"caps\":\"[]\",\"license\":\"MIT\"},\"bloodmotion\":$bmot,\"bloodshot\":$bshot,\"batatui\":$bat,\"blood_rtc\":{\"bin\":$brtc,\"experimental_unaudited\":true},\"blood_transfusion\":$btr,\"blood_infer\":$binfer,\"llama_blood\":$lblood,\"bloodleaks\":$bleak,\"bashkit\":$bkit}"
 
     let planned = "[\"adonm/blood-inet\",\"adonm/blood-hnsw\",\"adonm/blood-bm25\",\"0xkernveil/BloodDB\"]"
     let policy = "MIT/Apache-2.0 only; zero MITNC-1.0/GPL/unlicensed vendoring"

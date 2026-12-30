@@ -7,6 +7,6 @@ Package {
         Dep { name: "inet", caps: [], source: .Git { url: "https://github.com/adonm/blood-inet.git", rev: "90bcd21bba2a2b78d6f15814ec408ef609c370a9" } }
         Dep { name: "bm25", caps: [], source: .Git { url: "https://github.com/adonm/blood-bm25.git", rev: "48d41c2d009e4bb7f59224abda11af0fd1e08025" } }
         Dep { name: "yamux", caps: [], source: .Git { url: "https://github.com/AnonJon/blood-yamux.git", rev: "341199ccc72225107a70cfd34cde9787ba595cb0", path: "core" } }
-        Dep { name: "raft", caps: [], source: .Git { url: "https://github.com/AnonJon/blood-raft.git", rev: "3b460e93e25a41509f4935d1b3924e8d1c649d50", path: "core" } }
+        Dep { name: "raft", caps: [], source: .Git { url: "https://github.com/AnonJon/blood-raft.git", rev: "2de70569652158bcdc1c55fd11ed5f23081852b2", path: "core" } }
     ]
 }
