@@ -1,0 +1,111 @@
+namespace psy_domain
+
+/// A reason why acting tools are held. Each has its own release event, so
+/// lifting one never lifts another.
+@derive(Copy, Eq, Show, std.Json)
+pub enum ControlHold {
+    Operator
+    Cage
+    Escalation
+}
+
+pub fn ControlHold.as_str(h: ControlHold) -> str {
+    match h {
+        .Operator => "operator",
+        .Cage => "cage",
+        .Escalation => "escalation",
+    }
+}
+
+/// A cursor waiting for a decision on `goal`.
+pub struct CursorEscalation {
+    pub cursor_id: str,
+    pub goal: str,
+}
+
+/// Whether the swarm may act. "Paused" is not stored: it is true while any hold remains.
+///
+/// | Event                | Operator | Cage                            | Escalation          |
+/// |----------------------|----------|---------------------------------|---------------------|
+/// | `pause_by_operator`  | set      |                                 |                     |
+/// | `engage_cage`        |          | set                             |                     |
+/// | `escalate_cursor`    |          |                                 | added for cursor    |
+/// | `resolve_cursor`     |          | lifted once no escalation is left | lifted for cursor |
+/// | `drop_cursors`       |          |                                 | all lifted          |
+/// | `resume_by_operator` | lifted   | lifted                          | all lifted          |
+pub struct ControlState {
+    priv operator_paused: bool,
+    priv caged: bool,
+    priv escalations: Vec<CursorEscalation>,
+}
+
+pub fn ControlState.new() -> ControlState {
+    ControlState { operator_paused: false, caged: false, escalations: [] }
+}
+
+pub fn ControlState.is_caged(s: ControlState) -> bool {
+    s.caged
+}
+
+pub fn ControlState.escalation_count(s: ControlState) -> u64 {
+    s.escalations.len()
+}
+
+/// The hold to report first. The operator outranks the cage, which outranks an escalation.
+pub fn ControlState.strongest_hold(s: ControlState) -> Option<ControlHold> {
+    if s.operator_paused { return .Some(.Operator) }
+    if s.caged { return .Some(.Cage) }
+    if s.escalations.len() > 0u64 { return .Some(.Escalation) }
+    .None
+}
+
+pub fn ControlState.is_held(s: ControlState) -> bool {
+    s.strongest_hold().is_some()
+}
+
+/// Current holds as a JSON array, strongest first.
+pub fn ControlState.holds_json(s: ControlState) -> str {
+    let parts: Vec<str> = []
+    if s.operator_paused { parts.push("\"${ControlHold.Operator.as_str()}\"") }
+    if s.caged { parts.push("\"${ControlHold.Cage.as_str()}\"") }
+    if s.escalations.len() > 0u64 { parts.push("\"${ControlHold.Escalation.as_str()}\"") }
+    "[${std.text.join(parts, ",")}]"
+}
+
+pub fn ControlState.pause_by_operator(mut s: ControlState) {
+    s.operator_paused = true
+}
+
+pub fn ControlState.engage_cage(mut s: ControlState) {
+    s.caged = true
+}
+
+pub fn ControlState.escalate_cursor(mut s: ControlState, cursor_id: str, goal: str) {
+    s.escalations.push(CursorEscalation { cursor_id: cursor_id.clone(), goal: goal.clone() })
+}
+
+/// Settle one cursor's escalations. An operator pause is never affected.
+pub fn ControlState.resolve_cursor(mut s: ControlState, cursor_id: str) {
+    let kept: Vec<CursorEscalation> = []
+    for i in 0..s.escalations.len() {
+        if s.escalations[i].cursor_id != cursor_id {
+            kept.push(s.escalations[i].clone())
+        }
+    }
+    s.escalations = kept
+    if s.escalations.len() == 0u64 {
+        s.caged = false
+    }
+}
+
+/// The cursors are gone, so nothing is left to decide for them.
+pub fn ControlState.drop_cursors(mut s: ControlState) {
+    s.escalations = []
+}
+
+/// The operator has the last word: this lifts every hold.
+pub fn ControlState.resume_by_operator(mut s: ControlState) {
+    s.operator_paused = false
+    s.caged = false
+    s.escalations = []
+}

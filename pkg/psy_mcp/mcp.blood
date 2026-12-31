@@ -166,7 +166,7 @@ pub fn tool_result_err(err_code: str, message: str) -> str {
 }
 
 priv fn json_has_non_null_field(json: str, key: str) -> bool {
-    let raw_opt = psy_coord.json_field_raw(json, key)
+    let raw_opt = psy_domain.json_field_raw(json, key)
     match raw_opt {
         .Some(raw) => {
             let t = raw.trim()
@@ -194,38 +194,38 @@ priv fn validate_required_args(spec: ToolSpec, args_json: str) -> Option<str> {
 /// Normalize well-known argument aliases before validation and dispatch
 /// without mutating `catalog.blood` or `psy_coord`.
 priv fn normalize_tool_args(tool_name: str, args_json: str) -> str {
-    let args = psy_coord.normalize_json_obj(args_json)
+    let args = psy_domain.normalize_json_obj(args_json)
     if tool_name == "swarm_plan_dag" && !json_has_non_null_field(args, "nodes") && json_has_non_null_field(args, "tasks") {
-        let raw_tasks = psy_coord.json_raw_array(args, "tasks")
+        let raw_tasks = psy_domain.json_raw_array(args, "tasks")
         let node_parts: Vec<str> = []
         for i in 0..raw_tasks.len() {
             let tj = raw_tasks[i]
-            let id = psy_coord.json_str(tj, "id", "n${i + 1}")
-            let label = psy_coord.json_str(tj, "label", id)
+            let id = psy_domain.json_str(tj, "id", "n${i + 1}")
+            let label = psy_domain.json_str(tj, "label", id)
             let deps = if json_has_non_null_field(tj, "depends_on") {
-                psy_coord.json_str_array(tj, "depends_on")
+                psy_domain.json_str_array(tj, "depends_on")
             } else {
-                psy_coord.json_str_array(tj, "deps")
+                psy_domain.json_str_array(tj, "deps")
             }
-            node_parts.push("{\"id\":\"${psy_domain.escape_json_str(id)}\",\"label\":\"${psy_domain.escape_json_str(label)}\",\"depends_on\":${psy_coord.encode_str_array(deps)}}")
+            node_parts.push("{\"id\":\"${psy_domain.escape_json_str(id)}\",\"label\":\"${psy_domain.escape_json_str(label)}\",\"depends_on\":${psy_domain.encode_str_array(deps)}}")
         }
         let title = if json_has_non_null_field(args, "title") {
-            psy_coord.json_str(args, "title", "Swarm DAG")
+            psy_domain.json_str(args, "title", "Swarm DAG")
         } else {
-            psy_coord.json_str(args, "objective", "Swarm DAG")
+            psy_domain.json_str(args, "objective", "Swarm DAG")
         }
-        let do_sketch = psy_coord.json_bool(args, "sketch", true)
+        let do_sketch = psy_domain.json_bool(args, "sketch", true)
         return "{\"title\":\"${psy_domain.escape_json_str(title)}\",\"sketch\":$do_sketch,\"nodes\":[${std.text.join(node_parts, ",")}]}"
     }
     if tool_name == "cursor_trajectory_plan" && !json_has_non_null_field(args, "x") && json_has_non_null_field(args, "to_x") {
-        let cid = psy_coord.json_str(args, "cursor_id", "c1")
-        let tx = psy_coord.json_f64(args, "to_x", 0.0)
-        let ty = psy_coord.json_f64(args, "to_y", 0.0)
-        let steps = psy_coord.json_u64(args, "steps", 16)
-        let dur = psy_coord.json_u64(args, "duration_ms", 180)
-        let avoid = psy_coord.json_bool(args, "avoid_human_bubble", true)
-        let style = psy_coord.json_str(args, "style", "min_jerk")
-        let apply = psy_coord.json_bool(args, "apply", false)
+        let cid = psy_domain.json_str(args, "cursor_id", "c1")
+        let tx = psy_domain.json_f64(args, "to_x", 0.0)
+        let ty = psy_domain.json_f64(args, "to_y", 0.0)
+        let steps = psy_domain.json_u64(args, "steps", 16)
+        let dur = psy_domain.json_u64(args, "duration_ms", 180)
+        let avoid = psy_domain.json_bool(args, "avoid_human_bubble", true)
+        let style = psy_domain.json_str(args, "style", "min_jerk")
+        let apply = psy_domain.json_bool(args, "apply", false)
         return "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"x\":$tx,\"y\":$ty,\"steps\":$steps,\"duration_ms\":$dur,\"avoid_human_bubble\":$avoid,\"style\":\"${psy_domain.escape_json_str(style)}\",\"apply\":$apply}"
     }
     args
@@ -253,8 +253,8 @@ pub fn handle_rpc_message(
         return .Some(rpc_error("null", -32600, "invalid request: expected JSON object"))
     }
 
-    let id_raw_opt = psy_coord.json_field_raw(trimmed, "id")
-    let method_opt = psy_coord.json_str_opt(trimmed, "method")
+    let id_raw_opt = psy_domain.json_field_raw(trimmed, "id")
+    let method_opt = psy_domain.json_str_opt(trimmed, "method")
     let method = match method_opt {
         .Some(m) => m,
         .None => {
@@ -281,13 +281,13 @@ pub fn handle_rpc_message(
         .None => return .None,
     }
 
-    let params_raw = match psy_coord.json_field_raw(trimmed, "params") {
-        .Some(p) => psy_coord.normalize_json_obj(p),
+    let params_raw = match psy_domain.json_field_raw(trimmed, "params") {
+        .Some(p) => psy_domain.normalize_json_obj(p),
         .None => "{}",
     }
 
     if method == "initialize" {
-        let req_proto = psy_coord.json_str(params_raw, "protocolVersion", "2025-11-25")
+        let req_proto = psy_domain.json_str(params_raw, "protocolVersion", "2025-11-25")
         let proto = negotiate_protocol(req_proto)
         let result = "{\"protocolVersion\":\"$proto\",\"capabilities\":{\"tools\":{},\"resources\":{},\"prompts\":{}},\"serverInfo\":{\"name\":\"psycursis\",\"version\":\"${psy_types.VERSION}\"}}"
         return .Some(rpc_ok(id_raw, result))
@@ -311,7 +311,7 @@ pub fn handle_rpc_message(
     }
 
     if method == "tools/call" {
-        let tool_name = psy_coord.json_str(params_raw, "name", "")
+        let tool_name = psy_domain.json_str(params_raw, "name", "")
         if tool_name.is_empty() {
             return .Some(rpc_error(id_raw, -32602, "invalid params: missing tool name"))
         }
@@ -323,8 +323,8 @@ pub fn handle_rpc_message(
         if !cfg_allows_tool(cfg, spec.name, spec.profile) {
             return .Some(rpc_ok(id_raw, tool_result_err("permission_denied", "tool '$tool_name' is not enabled in profile '${cfg_profile_label(cfg)}'")))
         }
-        let raw_args = match psy_coord.json_field_raw(params_raw, "arguments") {
-            .Some(a) => psy_coord.normalize_json_obj(a),
+        let raw_args = match psy_domain.json_field_raw(params_raw, "arguments") {
+            .Some(a) => psy_domain.normalize_json_obj(a),
             .None => "{}",
         }
         let norm_args = normalize_tool_args(tool_name, raw_args)
@@ -348,7 +348,7 @@ pub fn handle_rpc_message(
     }
 
     if method == "resources/read" {
-        let uri = psy_coord.json_str(params_raw, "uri", "")
+        let uri = psy_domain.json_str(params_raw, "uri", "")
         if uri.is_empty() {
             return .Some(rpc_error(id_raw, -32602, "invalid params: missing resource uri"))
         }
@@ -373,12 +373,12 @@ pub fn handle_rpc_message(
     }
 
     if method == "prompts/get" {
-        let pname = psy_coord.json_str(params_raw, "name", "")
+        let pname = psy_domain.json_str(params_raw, "name", "")
         if pname.is_empty() {
             return .Some(rpc_error(id_raw, -32602, "invalid params: missing prompt name"))
         }
-        let pargs = match psy_coord.json_field_raw(params_raw, "arguments") {
-            .Some(a) => psy_coord.normalize_json_obj(a),
+        let pargs = match psy_domain.json_field_raw(params_raw, "arguments") {
+            .Some(a) => psy_domain.normalize_json_obj(a),
             .None => "{}",
         }
         let res = try render_prompt_json(pname, pargs)

@@ -1,0 +1,202 @@
+namespace psy_domain
+
+// Lenient readers for one field of a JSON arguments object, with a fallback when it is absent.
+
+pub fn raw_bytes_to_str(bytes: [u8]) -> str {
+    match try std.text.from_utf8_slice(bytes) {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+}
+
+pub fn normalize_json_obj(s: str) -> str {
+    let t = s.trim()
+    if t.is_empty() { "{}" } else { t }
+}
+
+pub fn json_field_raw(json: str, key: str) -> Option<str> {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object {
+        return .None
+    }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    match fopt {
+        .Some(fc) => {
+            let rb = fc.raw() catch { std.json.Bad { .. } => return .None }
+            .Some(raw_bytes_to_str(rb))
+        },
+        .None => .None,
+    }
+}
+
+pub fn json_str_opt(json: str, key: str) -> Option<str> {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object {
+        return .None
+    }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return .None }
+            if fk == .Null {
+                .None
+            } else if fk == .Str {
+                .Some(fc.as_str() catch { std.json.Bad { .. } => return .None })
+            } else {
+                let rb = fc.raw() catch { std.json.Bad { .. } => return .None }
+                .Some(raw_bytes_to_str(rb))
+            }
+        },
+        .None => .None,
+    }
+}
+
+pub fn json_str(json: str, key: str, fallback: str) -> str {
+    match json_str_opt(json, key) {
+        .Some(s) => s,
+        .None => fallback.clone(),
+    }
+}
+
+pub fn json_i64(json: str, key: str, fallback: i64) -> i64 {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return fallback }
+    if kind != .Object { return fallback }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return fallback }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return fallback }
+            if fk != .Number { return fallback }
+            fc.as_i64() catch {
+                std.json.Bad { .. } => (fc.as_f64() catch { std.json.Bad { .. } => return fallback }).to_i64()
+            }
+        },
+        .None => fallback,
+    }
+}
+
+pub fn json_u64(json: str, key: str, fallback: u64) -> u64 {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return fallback }
+    if kind != .Object { return fallback }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return fallback }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return fallback }
+            if fk != .Number { return fallback }
+            fc.as_u64() catch {
+                std.json.Bad { .. } => {
+                    let fv = fc.as_f64() catch { std.json.Bad { .. } => return fallback }
+                    if fv < 0.0 { 0 } else { fv.to_u64() }
+                }
+            }
+        },
+        .None => fallback,
+    }
+}
+
+pub fn json_f64_opt(json: str, key: str) -> Option<f64> {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object { return .None }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return .None }
+            if fk != .Number { return .None }
+            .Some(fc.as_f64() catch { std.json.Bad { .. } => return .None })
+        },
+        .None => .None,
+    }
+}
+
+pub fn json_f64(json: str, key: str, fallback: f64) -> f64 {
+    match json_f64_opt(json, key) {
+        .Some(v) => v,
+        .None => fallback,
+    }
+}
+
+pub fn json_bool_opt(json: str, key: str) -> Option<bool> {
+    let t = normalize_json_obj(json)
+    let bytes = std.bytes.of_str(t)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if kind != .Object { return .None }
+    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
+    match fopt {
+        .Some(fc) => {
+            let fk = fc.kind() catch { std.json.Bad { .. } => return .None }
+            if fk != .Bool { return .None }
+            .Some(fc.as_bool() catch { std.json.Bad { .. } => return .None })
+        },
+        .None => .None,
+    }
+}
+
+pub fn json_bool(json: str, key: str, fallback: bool) -> bool {
+    match json_bool_opt(json, key) {
+        .Some(b) => b,
+        .None => fallback,
+    }
+}
+
+pub fn json_str_array(json: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let raw_opt = json_field_raw(json, key)
+    let .Some(raw) = raw_opt else { return out }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return out }
+    if kind != .Array { return out }
+    while true {
+        let next = cur.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(el) = next else { break }
+        let ek = el.kind() catch { std.json.Bad { .. } => continue }
+        if ek == .Str {
+            let s = el.as_str() catch { std.json.Bad { .. } => continue }
+            out.push(s)
+        } else {
+            let rb = el.raw() catch { std.json.Bad { .. } => continue }
+            out.push(raw_bytes_to_str(rb))
+        }
+    }
+    out
+}
+
+pub fn json_raw_array(json: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let raw_opt = json_field_raw(json, key)
+    let .Some(raw) = raw_opt else { return out }
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let kind = cur.kind() catch { std.json.Bad { .. } => return out }
+    if kind != .Array { return out }
+    while true {
+        let next = cur.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(el) = next else { break }
+        let rb = el.raw() catch { std.json.Bad { .. } => continue }
+        out.push(raw_bytes_to_str(rb))
+    }
+    out
+}
+
+pub fn encode_str_array(items: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..items.len() {
+        parts.push("\"${psy_domain.escape_json_str(items[i])}\"")
+    }
+    "[${std.text.join(parts, ",")}]"
+}

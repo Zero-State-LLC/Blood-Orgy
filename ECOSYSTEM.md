@@ -32,11 +32,11 @@ From a clean checkout, run `python3 scripts/component_updates.py check` and `pyt
 ## Roadmap — Verified MIT / Apache-2.0 Community Projects (Phases 2–4)
 
 ### Phase 2 (`v10.0.0-alpha.2`) — Pure `caps: []`, SIMD `hnsw` & Versioned Memory (**Integrated**)
-- [`adonm/blood-inet`](https://github.com/adonm/blood-inet) (Apache-2.0, `caps: []`, `90bcd21b`) — IPv4/IPv6 CIDR parsing, RFC 5952 formatting & SSRF allowlists (`pkg/psy_domain/policy.blood`)
-- [`adonm/blood-bm25`](https://github.com/adonm/blood-bm25) (Apache-2.0, `caps: []`, `48d41c2d`) — BM25 full-text search & tokenization (`pkg/psy_domain/hybrid_retrieval.blood`)
-- [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, Apache-2.0 / MIT, `caps: []`, `427981f4`, `v0.0.25`) — Transitive bitmap dependency via `bm25` (plus Blood `0.0.25` toolchain)
-- [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) (Apache-2.0, `caps: [.Scheduler]`, `7bd304ba`) — SIMD `f32x8` cosine vector index fused via RRF (`pkg/psy_storage/hybrid_memory.blood`)
-- [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) (MIT, `v0.8.0`, `341635f1`) — External CLI **Ecosystem Adapter** for branchable, 3-way mergeable memory (`pkg/psy_net/blooddb.blood`, `memory_manage branch_*`)
+- [`adonm/blood-inet`](https://github.com/adonm/blood-inet) (Apache-2.0, `caps: []`, `7ef0e226`) — IPv4/IPv6 CIDR parsing, RFC 5952 formatting & SSRF allowlists (`pkg/psy_domain/policy.blood`)
+- [`adonm/blood-bm25`](https://github.com/adonm/blood-bm25) (Apache-2.0, `caps: []`, `dcaea5c0`) — BM25 full-text search & tokenization (`pkg/psy_domain/hybrid_retrieval.blood`)
+- [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, Apache-2.0 / MIT, `caps: []`, `c3b7430d`, `v0.0.28`) — Transitive bitmap dependency via `bm25` (plus Blood `0.0.28` toolchain)
+- [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) (Apache-2.0, `caps: [.Scheduler]`, `aceadcfa`) — SIMD `f32x8` cosine vector index fused via RRF (`pkg/psy_storage/hybrid_memory.blood`)
+- [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) (MIT, `v0.9.0`, `cf041c6a`) — External CLI **Ecosystem Adapter** for branchable, 3-way mergeable memory (`pkg/psy_net/blooddb.blood`, `memory_manage branch_*`)
 
 ### Phase 3 (`v10.0.0-beta.1`) — Surfaces, Durable Actors, All-6 SDKs, `blood-mcp` & Visual/Motion Bible (**Integrated**)
 - [`ribelo/argos`](https://github.com/ribelo/argos) (MIT, `2e6b2188`) — Headless virtual Wayland WM & MCP server adapter (`pkg/psy_net/phase3_adapters.blood`, `universal_surface.blood`)
@@ -50,7 +50,7 @@ From a clean checkout, run `python3 scripts/component_updates.py check` and `pyt
 
 ### Phase 4 (`v10.0.0` GA) — Pure `yamux`/`raft`, Proof Reels, TUI, Local GGUF & Security Sandbox (**Integrated**)
 - [`AnonJon/blood-yamux`](https://github.com/AnonJon/blood-yamux) (MIT, `core`, `caps: []`, `341199cc`) — Pure HashiCorp-compatible stream multiplexing (`pkg/psy_domain/mesh_consensus.blood`, `mesh_dispatch yamux_loopback`)
-- [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (MIT, `core`, `caps: []`, `3b460e93`) — Pure deterministic Raft lease quorum with wire serialization (`simulate_raft_lease_election`, `mesh_dispatch raft_elect`)
+- [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (MIT, `core`, `caps: []`, `2de70569`) — Pure deterministic Raft lease quorum with wire serialization (`simulate_raft_lease_election`, `mesh_dispatch raft_elect`)
 - [`bikinmotion/bloodmotion`](https://github.com/bikinmotion/bloodmotion) (Apache-2.0, `ab5c14a7`) / [`anomalyco/bloodshot`](https://github.com/anomalyco/bloodshot) (MIT, `476b3f0d`) — Proof reel video renderers fed by pure Swiss-Optical storyboard HTML (`do reel`, `trace_control export_reel_html`)
 - [`orhun/batatui`](https://github.com/orhun/batatui) (MIT, `148b86ce`) — Native terminal UI companion adapter (`do tui`)
 - [`CapacityLove/blood-rtc`](https://github.com/CapacityLove/blood-rtc) (MIT, `aae69f6f`) — **Experimental / unaudited** WebRTC adapter (opt-in external only; `experimental_unaudited: true` in `--doctor`)

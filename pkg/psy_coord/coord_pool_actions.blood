@@ -4,7 +4,7 @@ pub fn tool_pool_init(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let raw_count = json_u64(args, "count", 5)
+    let raw_count = psy_domain.json_u64(args, "count", 5)
     let count = if raw_count < psy_types.MIN_CURSORS {
         psy_types.MIN_CURSORS
     } else if raw_count > psy_types.MAX_CURSORS {
@@ -12,29 +12,29 @@ pub fn tool_pool_init(
     } else {
         raw_count
     }
-    if json_str_opt(args, "conflict_policy") is .Some(cp_str) {
+    if psy_domain.json_str_opt(args, "conflict_policy") is .Some(cp_str) {
         c.conflict_policy = psy_types.ConflictPolicy.parse(cp_str)?
     }
-    if json_bool_opt(args, "enforce_leases") is .Some(el) {
-        c.enforce_leases = el
+    if psy_domain.json_bool_opt(args, "enforce_leases") is .Some(el) {
+        c.leases.enforced = el
     }
-    if json_str_opt(args, "label_prefix") is .Some(lp) {
+    if psy_domain.json_str_opt(args, "label_prefix") is .Some(lp) {
         if !lp.is_empty() {
             c.label_prefix = lp
         }
     }
-    if json_str_opt(args, "cdp_mode") is .Some(cm) {
+    if psy_domain.json_str_opt(args, "cdp_mode") is .Some(cm) {
         if !cm.trim().is_empty() {
             c.cdp_mode = cm.trim()
         }
     }
-    if json_bool_opt(args, "enable_multitouch") is .Some(mt) {
+    if psy_domain.json_bool_opt(args, "enable_multitouch") is .Some(mt) {
         c.touch_backend.enabled = mt
     }
-    if json_field_raw(args, "allowed_hosts") is .Some(_) {
-        c.policy.allowed_hosts = json_str_array(args, "allowed_hosts")
+    if psy_domain.json_field_raw(args, "allowed_hosts") is .Some(_) {
+        c.policy.allowed_hosts = psy_domain.json_str_array(args, "allowed_hosts")
     }
-    if json_str_opt(args, "cdp_url") is .Some(u) {
+    if psy_domain.json_str_opt(args, "cdp_url") is .Some(u) {
         let trimmed = u.trim()
         if !trimmed.is_empty() {
             c.cdp_url = .Some(trimmed.clone())
@@ -45,7 +45,7 @@ pub fn tool_pool_init(
     c.target = parse_target_override(c, args)
 
     c.cursors = []
-    c.leases = []
+    c.leases.clear()
     c.mock_backend.reset()
     for i in 0..count {
         let slot = psy_types.CursorSlot.new(i, "psycursis", c.label_prefix)
@@ -54,7 +54,7 @@ pub fn tool_pool_init(
     }
 
     // Apply optional panes map { "c1": "left", ... }
-    if json_field_raw(args, "panes") is .Some(panes_raw) {
+    if psy_domain.json_field_raw(args, "panes") is .Some(panes_raw) {
         let bytes = std.bytes.of_str(panes_raw)
         let cur = std.json.Cursor.new(bytes.view_of())
         let pk = cur.kind() catch { std.json.Bad { .. } => .Null }
@@ -83,7 +83,7 @@ pub fn tool_pool_init(
         let _ = ensure_cdp_connected(mut c)
     }
     c.pool_active = true
-    emit_event(mut c, "pool_init", .None, "{\"count\":$count,\"enforce_leases\":${c.enforce_leases}}")
+    emit_event(mut c, "pool_init", .None, "{\"count\":$count,\"enforce_leases\":${c.leases.enforced}}")
     status_json(mut c)
 }
 
@@ -110,11 +110,10 @@ pub fn tool_pool_close(mut c: Coordinator) -> str needs { std.sys.Net, std.sys.R
     let closed_cursors = c.cursors.len()
     let closed_leases = c.leases.len()
     c.cursors = []
-    c.leases = []
+    c.leases.clear()
     c.pool_active = false
     c.overlay_injected = false
-    c.paused = false
-    c.escalations = []
+    c.control.drop_cursors()
     c.mock_backend.reset()
     let _ = c.mpx_backend.build_cleanup_commands()
     emit_event(mut c, "pool_close", .None, "{\"closed_cursors\":$closed_cursors,\"closed_leases\":$closed_leases}")
@@ -125,11 +124,11 @@ pub fn tool_cursor_move(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let cid = json_str(args, "cursor_id", "c1")
+    let cid = psy_domain.json_str(args, "cursor_id", "c1")
     let slot = ensure_cursor_slot(mut c, cid)
-    let x = json_f64(args, "x", 0.0)
-    let y = json_f64(args, "y", 0.0)
-    let owner = json_str_opt(args, "owner")
+    let x = psy_domain.json_f64(args, "x", 0.0)
+    let y = psy_domain.json_f64(args, "y", 0.0)
+    let owner = psy_domain.json_str_opt(args, "owner")
     check_lease_access(mut c, slot.cursor_id, owner, .Some(x), .Some(y))?
     let target = parse_target_override(c, args)
 
@@ -173,20 +172,20 @@ pub fn tool_cursor_click(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
-    let cid = json_str(args, "cursor_id", "c1")
+    let cid = psy_domain.json_str(args, "cursor_id", "c1")
     let slot = ensure_cursor_slot(mut c, cid)
-    let owner = json_str_opt(args, "owner")
-    let x_opt = json_f64_opt(args, "x")
-    let y_opt = json_f64_opt(args, "y")
-    let ref_opt = json_str_opt(args, "ref")
-    let sel_opt = json_str_opt(args, "selector")
-    let tok_opt = json_str_opt(args, "element_token")
-    let intent_opt = json_str_opt(args, "intent")
-    let button = json_str(args, "button", "left")
-    let raw_clicks = json_u64(args, "clicks", 1)
+    let owner = psy_domain.json_str_opt(args, "owner")
+    let x_opt = psy_domain.json_f64_opt(args, "x")
+    let y_opt = psy_domain.json_f64_opt(args, "y")
+    let ref_opt = psy_domain.json_str_opt(args, "ref")
+    let sel_opt = psy_domain.json_str_opt(args, "selector")
+    let tok_opt = psy_domain.json_str_opt(args, "element_token")
+    let intent_opt = psy_domain.json_str_opt(args, "intent")
+    let button = psy_domain.json_str(args, "button", "left")
+    let raw_clicks = psy_domain.json_u64(args, "clicks", 1)
     let clicks = if raw_clicks == 0 { 1 } else if raw_clicks > 10 { 10 } else { raw_clicks }
-    let verify_visual = json_bool(args, "verify_visual", false)
-    let allow_destr = json_bool(args, "allow_destructive", false)
+    let verify_visual = psy_domain.json_bool(args, "verify_visual", false)
+    let allow_destr = psy_domain.json_bool(args, "allow_destructive", false)
 
     // Policy check on explicit label/selector/ref/intent/element_token
     if tok_opt is .Some(t) {
@@ -204,7 +203,7 @@ pub fn tool_cursor_click(
     check_lease_access(mut c, slot.cursor_id, owner, x_opt, y_opt)?
 
     let target = parse_target_override(c, args)
-    let before_snap = if json_field_raw(args, "expect").is_some() {
+    let before_snap = if psy_domain.json_field_raw(args, "expect").is_some() {
         capture_page_state_snapshot(mut c)
     } else {
         psy_domain.PageStateSnapshot {}
@@ -360,16 +359,16 @@ pub fn tool_cursor_drag(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let cid = json_str(args, "cursor_id", "c1")
+    let cid = psy_domain.json_str(args, "cursor_id", "c1")
     let slot = ensure_cursor_slot(mut c, cid)
-    let from_x = json_f64(args, "from_x", 0.0)
-    let from_y = json_f64(args, "from_y", 0.0)
-    let to_x = json_f64(args, "to_x", 0.0)
-    let to_y = json_f64(args, "to_y", 0.0)
-    let steps = json_u64(args, "steps", c.tuning.drag_steps)
-    let duration_ms = json_u64(args, "duration_ms", c.tuning.drag_duration_ms)
-    let button = json_str(args, "button", "left")
-    let owner = json_str_opt(args, "owner")
+    let from_x = psy_domain.json_f64(args, "from_x", 0.0)
+    let from_y = psy_domain.json_f64(args, "from_y", 0.0)
+    let to_x = psy_domain.json_f64(args, "to_x", 0.0)
+    let to_y = psy_domain.json_f64(args, "to_y", 0.0)
+    let steps = psy_domain.json_u64(args, "steps", c.tuning.drag_steps)
+    let duration_ms = psy_domain.json_u64(args, "duration_ms", c.tuning.drag_duration_ms)
+    let button = psy_domain.json_str(args, "button", "left")
+    let owner = psy_domain.json_str_opt(args, "owner")
     check_lease_access(mut c, slot.cursor_id, owner, .Some(from_x), .Some(from_y))?
     check_lease_access(mut c, slot.cursor_id, owner, .Some(to_x), .Some(to_y))?
 
@@ -409,13 +408,13 @@ pub fn tool_cursor_scroll(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let cid = json_str(args, "cursor_id", "c1")
+    let cid = psy_domain.json_str(args, "cursor_id", "c1")
     let slot = ensure_cursor_slot(mut c, cid)
-    let x = json_f64(args, "x", 0.0)
-    let y = json_f64(args, "y", 0.0)
-    let dx = json_f64(args, "dx", 0.0)
-    let dy = json_f64(args, "dy", 0.0)
-    let owner = json_str_opt(args, "owner")
+    let x = psy_domain.json_f64(args, "x", 0.0)
+    let y = psy_domain.json_f64(args, "y", 0.0)
+    let dx = psy_domain.json_f64(args, "dx", 0.0)
+    let dy = psy_domain.json_f64(args, "dy", 0.0)
+    let owner = psy_domain.json_str_opt(args, "owner")
     check_lease_access(mut c, slot.cursor_id, owner, .Some(x), .Some(y))?
     let target = parse_target_override(c, args)
 
@@ -453,20 +452,20 @@ pub fn tool_cursor_type(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
-    let cid = json_str(args, "cursor_id", "c1")
+    let cid = psy_domain.json_str(args, "cursor_id", "c1")
     let slot = ensure_cursor_slot(mut c, cid)
-    let text = json_str(args, "text", "")
-    let owner = json_str_opt(args, "owner")
-    let ref_opt: Option<str> = match json_str_opt(args, "ref") {
+    let text = psy_domain.json_str(args, "text", "")
+    let owner = psy_domain.json_str_opt(args, "owner")
+    let ref_opt: Option<str> = match psy_domain.json_str_opt(args, "ref") {
         .Some(r) => .Some(r),
-        .None => json_str_opt(args, "selector"),
+        .None => psy_domain.json_str_opt(args, "selector"),
     }
-    let tok_opt = json_str_opt(args, "element_token")
-    let x_opt = json_f64_opt(args, "x")
-    let y_opt = json_f64_opt(args, "y")
+    let tok_opt = psy_domain.json_str_opt(args, "element_token")
+    let x_opt = psy_domain.json_f64_opt(args, "x")
+    let y_opt = psy_domain.json_f64_opt(args, "y")
     check_lease_access(mut c, slot.cursor_id, owner, x_opt, y_opt)?
     let target = parse_target_override(c, args)
-    let before_snap = if json_field_raw(args, "expect").is_some() {
+    let before_snap = if psy_domain.json_field_raw(args, "expect").is_some() {
         capture_page_state_snapshot(mut c)
     } else {
         psy_domain.PageStateSnapshot {}
@@ -522,7 +521,7 @@ pub fn tool_cursor_type(
 }
 
 priv fn desktop_store_dir(item: str, state_dir: str) -> str needs { std.sys.Fs } fails { psy_types.PsyError } {
-    if json_str_opt(item, "store_dir") is .Some(sd) {
+    if psy_domain.json_str_opt(item, "store_dir") is .Some(sd) {
         if !sd.trim().is_empty() {
             return confine_artifact_path(state_dir, sd.trim())?
         }
@@ -569,13 +568,13 @@ priv fn handle_desktop_sort_action(
     item: str,
     state_dir: str,
 ) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let mode = psy_domain.ascii_lower(json_str(item, "mode", json_str(item, "op", "scan")))
+    let mode = psy_domain.ascii_lower(psy_domain.json_str(item, "mode", psy_domain.json_str(item, "op", "scan")))
     let store = desktop_store_dir(item, state_dir)?
     let plans_dir = psy_storage.join_path(store, "plans")
     let journal_dir = psy_storage.join_path(store, "journal")
 
     if mode == "scan" {
-        let root = json_str(item, "folder", json_str(item, "root", json_str(item, "path", "")))
+        let root = psy_domain.json_str(item, "folder", psy_domain.json_str(item, "root", psy_domain.json_str(item, "path", "")))
         if root.trim().is_empty() {
             fail psy_types.PsyError.invalid("desktop_sort scan requires 'folder' or 'root'")
         }
@@ -586,16 +585,16 @@ priv fn handle_desktop_sort_action(
     }
 
     if mode == "plan" {
-        let root = json_str(item, "folder", json_str(item, "root", json_str(item, "path", "")))
+        let root = psy_domain.json_str(item, "folder", psy_domain.json_str(item, "root", psy_domain.json_str(item, "path", "")))
         if root.trim().is_empty() {
             fail psy_types.PsyError.invalid("desktop_sort plan requires 'folder' or 'root'")
         }
         let items = scan_desktop_folder_fs(root.trim())?
-        let keep = json_str_array(item, "keep")
-        let include_folders = json_bool(item, "include_folders", false)
-        let min_group = json_u64(item, "min_group", 2)
+        let keep = psy_domain.json_str_array(item, "keep")
+        let include_folders = psy_domain.json_bool(item, "include_folders", false)
+        let min_group = psy_domain.json_u64(item, "min_group", 2)
         let assigns: Vec<psy_domain.DesktopSortAssign> = []
-        if json_field_raw(item, "assign") is .Some(araw) {
+        if psy_domain.json_field_raw(item, "assign") is .Some(araw) {
             let ab = std.bytes.of_str(araw)
             let acur = std.json.Cursor.new(ab.view_of())
             if (acur.kind() catch { std.json.Bad { .. } => .Null }) == .Object {
@@ -620,7 +619,7 @@ priv fn handle_desktop_sort_action(
     }
 
     if mode == "apply" {
-        let plan_id = json_str(item, "plan_id", "")
+        let plan_id = psy_domain.json_str(item, "plan_id", "")
         if plan_id.trim().is_empty() {
             fail psy_types.PsyError.invalid("desktop_sort apply requires 'plan_id'")
         }
@@ -723,7 +722,7 @@ priv fn handle_desktop_sort_action(
     }
 
     if mode == "undo" {
-        let sort_id = json_str(item, "sort_id", "")
+        let sort_id = psy_domain.json_str(item, "sort_id", "")
         let chosen_id = sort_id.trim()
         if chosen_id.is_empty() {
             let jentries = std.sys.Fs.list(journal_dir) catch {
@@ -844,45 +843,45 @@ priv fn handle_desktop_sort_action(
 }
 
 priv fn handle_desktop_windows_action(item: str, state_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
-    let mode = json_str(item, "mode", "run")
-    let windows = json_str_array(item, "windows")
-    let controls = json_str_array(item, "controls")
-    let raw_tiles = json_raw_array(item, "tiles")
+    let mode = psy_domain.json_str(item, "mode", "run")
+    let windows = psy_domain.json_str_array(item, "windows")
+    let controls = psy_domain.json_str_array(item, "controls")
+    let raw_tiles = psy_domain.json_raw_array(item, "tiles")
     let tiles: Vec<psy_backends.DesktopWindowsTileRect> = []
     for ti in 0..raw_tiles.len() {
         let tj = raw_tiles[ti]
         tiles.push(psy_backends.DesktopWindowsTileRect {
-            window: json_str(tj, "window", ""),
-            x: json_i64(tj, "x", 0),
-            y: json_i64(tj, "y", 0),
-            width: json_i64(tj, "width", 800),
-            height: json_i64(tj, "height", 600),
+            window: psy_domain.json_str(tj, "window", ""),
+            x: psy_domain.json_i64(tj, "x", 0),
+            y: psy_domain.json_i64(tj, "y", 0),
+            width: psy_domain.json_i64(tj, "width", 800),
+            height: psy_domain.json_i64(tj, "height", 600),
         })
     }
-    let raw_lanes = json_raw_array(item, "lanes")
+    let raw_lanes = psy_domain.json_raw_array(item, "lanes")
     let lanes: Vec<psy_domain.DesktopWindowLane> = []
     for li in 0..raw_lanes.len() {
         let lj = raw_lanes[li]
-        let win = json_str(lj, "window", "")
-        let raw_steps = json_raw_array(lj, "steps")
+        let win = psy_domain.json_str(lj, "window", "")
+        let raw_steps = psy_domain.json_raw_array(lj, "steps")
         let steps: Vec<psy_domain.DesktopLaneStep> = []
         for si in 0..raw_steps.len() {
             let sj = raw_steps[si]
-            let kind = json_str(sj, "kind", "")
-            let text = json_str(sj, "text", "")
+            let kind = psy_domain.json_str(sj, "kind", "")
+            let text = psy_domain.json_str(sj, "text", "")
             if kind.is_empty() {
-                if json_str_opt(sj, "press") is .Some(v) { kind = "press"; text = v }
-                else if json_str_opt(sj, "write") is .Some(v) { kind = "write"; text = v }
-                else if json_str_opt(sj, "read") is .Some(v) { kind = "read"; text = v }
-                else if json_str_opt(sj, "wait_for") is .Some(v) { kind = "wait_for"; text = v }
-                else if json_str_opt(sj, "wait_gone") is .Some(v) { kind = "wait_gone"; text = v }
+                if psy_domain.json_str_opt(sj, "press") is .Some(v) { kind = "press"; text = v }
+                else if psy_domain.json_str_opt(sj, "write") is .Some(v) { kind = "write"; text = v }
+                else if psy_domain.json_str_opt(sj, "read") is .Some(v) { kind = "read"; text = v }
+                else if psy_domain.json_str_opt(sj, "wait_for") is .Some(v) { kind = "wait_for"; text = v }
+                else if psy_domain.json_str_opt(sj, "wait_gone") is .Some(v) { kind = "wait_gone"; text = v }
             }
             steps.push(psy_domain.DesktopLaneStep {
                 kind,
                 text,
-                into: json_str(sj, "into", ""),
-                save_as: json_str(sj, "as", json_str(sj, "save_as", "")),
-                timeout_s: json_f64(sj, "timeout_s", 30.0),
+                into: psy_domain.json_str(sj, "into", ""),
+                save_as: psy_domain.json_str(sj, "as", psy_domain.json_str(sj, "save_as", "")),
+                timeout_s: psy_domain.json_f64(sj, "timeout_s", 30.0),
             })
         }
         lanes.push(psy_domain.DesktopWindowLane { window: win, steps })
@@ -893,11 +892,11 @@ priv fn handle_desktop_windows_action(item: str, state_dir: str) -> str needs { 
         lanes,
         controls,
         tiles,
-        duration_ms: json_u64(item, "duration_ms", 1000),
-        poll_ms: json_u64(item, "poll_ms", 250),
-        allow_destructive: json_bool(item, "allow_destructive", false),
-        allow_modal: json_bool(item, "allow_modal", false),
-        include_offscreen: json_bool(item, "include_offscreen", false),
+        duration_ms: psy_domain.json_u64(item, "duration_ms", 1000),
+        poll_ms: psy_domain.json_u64(item, "poll_ms", 250),
+        allow_destructive: psy_domain.json_bool(item, "allow_destructive", false),
+        allow_modal: psy_domain.json_bool(item, "allow_modal", false),
+        include_offscreen: psy_domain.json_bool(item, "include_offscreen", false),
         state_dir: state_dir.clone(),
     }
     let adapter = psy_backends.WindowsDesktopUiaAdapter.default()
@@ -908,11 +907,11 @@ pub fn tool_cursor_batch(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let actions = json_raw_array(args, "actions")
-    let observe = json_bool(args, "observe", false)
-    let batch_mode = psy_domain.ascii_lower(json_str(args, "mode", ""))
+    let actions = psy_domain.json_raw_array(args, "actions")
+    let observe = psy_domain.json_bool(args, "observe", false)
+    let batch_mode = psy_domain.ascii_lower(psy_domain.json_str(args, "mode", ""))
     let is_tx = batch_mode == "tx"
-    let tx_on_fail = json_str(args, "on_fail", "abort")
+    let tx_on_fail = psy_domain.json_str(args, "on_fail", "abort")
     let tx_policy = "abort"
     if is_tx {
         match psy_domain.validate_tx_batch(actions.len(), tx_on_fail) {
@@ -929,7 +928,7 @@ pub fn tool_cursor_batch(
     let all_moves = !is_tx && actions.len() >= 2u64
     if all_moves {
         for i in 0..actions.len() {
-            if psy_domain.ascii_lower(json_str(actions[i], "action", "")) != "move" {
+            if psy_domain.ascii_lower(psy_domain.json_str(actions[i], "action", "")) != "move" {
                 all_moves = false
                 break
             }
@@ -942,11 +941,11 @@ pub fn tool_cursor_batch(
         let can_pipeline = true
         for i in 0..actions.len() {
             let item = actions[i]
-            let cid = json_str(item, "cursor_id", "c1")
+            let cid = psy_domain.json_str(item, "cursor_id", "c1")
             let slot = ensure_cursor_slot(mut c, cid)
-            let x = json_f64(item, "x", 0.0)
-            let y = json_f64(item, "y", 0.0)
-            let owner = json_str_opt(item, "owner")
+            let x = psy_domain.json_f64(item, "x", 0.0)
+            let y = psy_domain.json_f64(item, "y", 0.0)
+            let owner = psy_domain.json_str_opt(item, "owner")
             let lres = try check_lease_access(mut c, slot.cursor_id, owner, .Some(x), .Some(y))
             if lres is .Err(_) {
                 can_pipeline = false
@@ -1021,7 +1020,7 @@ pub fn tool_cursor_batch(
 
     for i in 0..actions.len() {
         let item = actions[i]
-        let act = psy_domain.ascii_lower(json_str(item, "action", ""))
+        let act = psy_domain.ascii_lower(psy_domain.json_str(item, "action", ""))
         let r = try {
             if act == "move" {
                 tool_cursor_move(mut c, item)?
@@ -1038,12 +1037,12 @@ pub fn tool_cursor_batch(
             } else if act == "desktop_windows" {
                 handle_desktop_windows_action(item, c.state_dir)?
             } else if act == "webmcp_call" {
-                let tname = json_str(item, "tool_name", "")
-                let targs = match json_field_raw(item, "arguments") {
+                let tname = psy_domain.json_str(item, "tool_name", "")
+                let targs = match psy_domain.json_field_raw(item, "arguments") {
                     .Some(a) => a,
                     .None => "{}",
                 }
-                let allow_destr = json_bool(item, "allow_destructive", false)
+                let allow_destr = psy_domain.json_bool(item, "allow_destructive", false)
                 let wm_tool = psy_domain.WebMcpTool { name: tname.clone() }
                 if c.policy.block_destructive && !allow_destr && psy_domain.is_webmcp_destructive(wm_tool, targs) {
                     fail psy_types.PsyError.policy("WebMCP tool '$tname' blocked by SecurityPolicy.block_destructive")
@@ -1068,7 +1067,7 @@ pub fn tool_cursor_batch(
         }
         match r {
             .Ok(ok_json) => {
-                if json_bool_opt(ok_json, "ok") == .Some(false) {
+                if psy_domain.json_bool_opt(ok_json, "ok") == .Some(false) {
                     errors = errors + 1
                 }
                 results.push(ok_json)
@@ -1104,22 +1103,22 @@ pub fn tool_cursor_parallel_drag(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    let raw_drags = json_raw_array(args, "drags")
+    let raw_drags = psy_domain.json_raw_array(args, "drags")
     let target = parse_target_override(c, args)
-    let preferred = json_str(args, "preferred_tier", "auto")
+    let preferred = psy_domain.json_str(args, "preferred_tier", "auto")
     let slots: Vec<psy_types.CursorSlot> = []
     let specs: Vec<psy_types.DragSpec> = []
     for i in 0..raw_drags.len() {
         let dj = raw_drags[i]
-        let cid = json_str(dj, "cursor_id", "c${i + 1}")
+        let cid = psy_domain.json_str(dj, "cursor_id", "c${i + 1}")
         let slot = ensure_cursor_slot(mut c, cid)
-        let fx = json_f64(dj, "from_x", 0.0)
-        let fy = json_f64(dj, "from_y", 0.0)
-        let tx = json_f64(dj, "to_x", 0.0)
-        let ty = json_f64(dj, "to_y", 0.0)
-        let steps = json_u64(dj, "steps", c.tuning.drag_steps)
-        let dur = json_u64(dj, "duration_ms", c.tuning.drag_duration_ms)
-        let btn = json_str(dj, "button", "left")
+        let fx = psy_domain.json_f64(dj, "from_x", 0.0)
+        let fy = psy_domain.json_f64(dj, "from_y", 0.0)
+        let tx = psy_domain.json_f64(dj, "to_x", 0.0)
+        let ty = psy_domain.json_f64(dj, "to_y", 0.0)
+        let steps = psy_domain.json_u64(dj, "steps", c.tuning.drag_steps)
+        let dur = psy_domain.json_u64(dj, "duration_ms", c.tuning.drag_duration_ms)
+        let btn = psy_domain.json_str(dj, "button", "left")
         specs.push(psy_types.DragSpec { cursor_id: slot.cursor_id.clone(), from_x: fx, from_y: fy, to_x: tx, to_y: ty, steps, duration_ms: dur, button: btn })
         slots.push(slot)
     }
@@ -1221,15 +1220,15 @@ pub fn tool_window_state(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
-    let cid = json_str(args, "cursor_id", "c1")
+    let cid = psy_domain.json_str(args, "cursor_id", "c1")
     let slot = ensure_cursor_slot(mut c, cid)
     let target = parse_target_override(c, args)
-    let inc_shot = json_bool(args, "include_screenshot", false)
-    let tree_fmt = json_str(args, "tree_format", "elements")
-    let since_opt = json_str_opt(args, "since")
-    let want_spatial = json_bool(args, "spatial", false)
-    let want_foveated = psy_domain.ascii_lower(json_str(args, "vision", "")) == "foveated"
-    let spatial_wid = json_str(args, "window_id", "0")
+    let inc_shot = psy_domain.json_bool(args, "include_screenshot", false)
+    let tree_fmt = psy_domain.json_str(args, "tree_format", "elements")
+    let since_opt = psy_domain.json_str_opt(args, "since")
+    let want_spatial = psy_domain.json_bool(args, "spatial", false)
+    let want_foveated = psy_domain.ascii_lower(psy_domain.json_str(args, "vision", "")) == "foveated"
+    let spatial_wid = psy_domain.json_str(args, "window_id", "0")
 
     if c.cdp_session.is_some() {
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
@@ -1266,11 +1265,11 @@ pub fn tool_cursor_lease(
     args: str,
 ) -> str needs { std.sys.Clock } fails { psy_types.PsyError } {
     prune_expired_leases(mut c)
-    let owner = json_str(args, "owner", "").trim()
+    let owner = psy_domain.json_str(args, "owner", "").trim()
     if owner.is_empty() {
         fail psy_types.PsyError.invalid("cursor_lease requires non-empty 'owner'")
     }
-    let cid_req = json_str_opt(args, "cursor_id")
+    let cid_req = psy_domain.json_str_opt(args, "cursor_id")
     let chosen_id = ""
     match cid_req {
         .Some(id) => {
@@ -1281,14 +1280,7 @@ pub fn tool_cursor_lease(
             // Find first unleased cursor
             for i in 0..c.cursors.len() {
                 let candidate = c.cursors[i].cursor_id.clone()
-                let taken = for j in 0..c.leases.len() {
-                    if c.leases[j].cursor_id == candidate {
-                        break true
-                    }
-                } else {
-                    false
-                }
-                if !taken {
+                if c.leases.holder(candidate).is_none() {
                     chosen_id = candidate.clone()
                     break
                 }
@@ -1298,14 +1290,9 @@ pub fn tool_cursor_lease(
             }
         },
     }
-    // Check if already leased by a different owner
-    for i in 0..c.leases.len() {
-        if c.leases[i].cursor_id == chosen_id && c.leases[i].owner != owner {
-            fail psy_types.PsyError.lease("cursor '$chosen_id' is already leased by '${c.leases[i].owner}'")
-        }
-    }
-    let pane_opt = json_str_opt(args, "pane")
-    let bounds_opt: Option<psy_types.RegionBounds> = match json_field_raw(args, "bounds") {
+    c.leases.check_available(chosen_id, owner)?
+    let pane_opt = psy_domain.json_str_opt(args, "pane")
+    let bounds_opt: Option<psy_types.RegionBounds> = match psy_domain.json_field_raw(args, "bounds") {
         .Some(braw) => parse_region_bounds(braw),
         .None => .None,
     }
@@ -1327,15 +1314,7 @@ pub fn tool_cursor_lease(
         acquired_at_ms: now_ms,
         expires_at_ms: expires_opt,
     }
-    // Replace existing lease by same owner if present
-    let kept: Vec<psy_types.CursorLease> = []
-    for i in 0..c.leases.len() {
-        if c.leases[i].cursor_id != chosen_id {
-            kept.push(c.leases[i].clone())
-        }
-    }
-    kept.push(lease.clone())
-    c.leases = kept
+    c.leases.grant(lease)?
     if find_cursor_idx(c, chosen_id) is .Some(idx) {
         let next = c.cursors[idx].clone()
         next.owner = .Some(owner.clone())
@@ -1354,61 +1333,37 @@ pub fn tool_cursor_lease(
 }
 
 pub fn tool_cursor_release(mut c: Coordinator, args: str) -> str needs { std.sys.Clock } {
-    let cid_opt = json_str_opt(args, "cursor_id")
-    let owner_opt = json_str_opt(args, "owner")
-    let kept: Vec<psy_types.CursorLease> = []
+    let cid_opt = psy_domain.json_str_opt(args, "cursor_id")
+    let owner_opt = psy_domain.json_str_opt(args, "owner")
+    let freed = c.leases.release(cid_opt, owner_opt)
     let released: Vec<str> = []
-    let released_bounds: Vec<(str, psy_types.RegionBounds)> = []
-    for i in 0..c.leases.len() {
-        let l = c.leases[i]
-        let match_c = match cid_opt {
-            .Some(cid) => l.cursor_id == cid,
-            .None => true,
+    for i in 0..freed.len() {
+        let cid = freed[i].cursor_id.clone()
+        if freed[i].bounds is .Some(b) {
+            let seal = psy_domain.ParcelSeal.new(cid.clone(), b, 1u64)
+            let payload = psy_domain.release_parcel(move seal)
+            emit_event(mut c, "parcel.release", .Some(cid.clone()), payload)
         }
-        let match_o = match owner_opt {
-            .Some(o) => l.owner == o,
-            .None => true,
-        }
-        if match_c && match_o && (cid_opt.is_some() || owner_opt.is_some()) {
-            released.push(l.cursor_id.clone())
-            if l.bounds is .Some(b) {
-                released_bounds.push((l.cursor_id.clone(), b))
-            }
-        } else {
-            kept.push(l.clone())
-        }
+        clear_cursor_owner(mut c, cid)
+        released.push(cid)
     }
-    for i in 0..released_bounds.len() {
-        let (cid, b) = released_bounds[i]
-        let seal = psy_domain.ParcelSeal.new(cid.clone(), b, 1u64)
-        let payload = psy_domain.release_parcel(move seal)
-        emit_event(mut c, "parcel.release", .Some(cid.clone()), payload)
-    }
-    c.leases = kept
-    for i in 0..released.len() {
-        if find_cursor_idx(c, released[i]) is .Some(idx) {
-            let next = c.cursors[idx].clone()
-            next.owner = .None
-            let _ = std.mem.replace(mut c.cursors[idx], next)
-        }
-    }
-    emit_event(mut c, "cursor_release", .None, "{\"released\":${encode_str_array(released)}}")
-    "{\"ok\":true,\"released_count\":${released.len()},\"released\":${encode_str_array(released)}}"
+    emit_event(mut c, "cursor_release", .None, "{\"released\":${psy_domain.encode_str_array(released)}}")
+    "{\"ok\":true,\"released_count\":${released.len()},\"released\":${psy_domain.encode_str_array(released)}}"
 }
 
 pub fn tool_cursor_trajectory_plan(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let cid = json_str(args, "cursor_id", "c1")
+    let cid = psy_domain.json_str(args, "cursor_id", "c1")
     let slot = ensure_cursor_slot(mut c, cid)
-    let to_x = json_f64(args, "x", 0.0)
-    let to_y = json_f64(args, "y", 0.0)
-    let steps = json_u64(args, "steps", 16)
-    let duration_ms = json_u64(args, "duration_ms", 180)
-    let avoid = json_bool(args, "avoid_human_bubble", true)
-    let style = psy_domain.ascii_lower(json_str(args, "style", "min_jerk"))
-    let apply = json_bool(args, "apply", false)
+    let to_x = psy_domain.json_f64(args, "x", 0.0)
+    let to_y = psy_domain.json_f64(args, "y", 0.0)
+    let steps = psy_domain.json_u64(args, "steps", 16)
+    let duration_ms = psy_domain.json_u64(args, "duration_ms", 180)
+    let avoid = psy_domain.json_bool(args, "avoid_human_bubble", true)
+    let style = psy_domain.ascii_lower(psy_domain.json_str(args, "style", "min_jerk"))
+    let apply = psy_domain.json_bool(args, "apply", false)
 
     let shield: Option<(f64, f64, f64)> = if avoid && c.human_bubble.active {
         .Some((c.human_bubble.x, c.human_bubble.y, c.human_bubble.radius))

@@ -5,6 +5,6 @@ Package {
     deps: [
         Dep { name: "psy_types", caps: [] }
         Dep { name: "psy_domain", caps: [] }
-        Dep { name: "hnsw", caps: [.Scheduler], source: .Git { url: "https://github.com/adonm/blood-hnsw.git", rev: "7bd304ba85d385d1e160ff39ef82299d65bdde99" } }
+        Dep { name: "hnsw", caps: [.Scheduler], source: .Git { url: "https://github.com/adonm/blood-hnsw.git", rev: "aceadcfaf4a5d582563a25ef18674978c893a7dc" } }
     ]
 }

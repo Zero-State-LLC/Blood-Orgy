@@ -6,13 +6,13 @@ pub fn handle_mesh_phase4_action(
     args: str,
 ) -> Option<Result<str, psy_types.PsyError>> {
     if act == "raft_elect" {
-        let cluster_size = json_u64(args, "cluster_size", 3u64)
-        let lease_cmd = json_str(args, "lease_cmd", "lease:default")
+        let cluster_size = psy_domain.json_u64(args, "cluster_size", 3u64)
+        let lease_cmd = psy_domain.json_str(args, "lease_cmd", "lease:default")
         let res = try { psy_domain.simulate_raft_lease_election(cluster_size, lease_cmd)? }
         return .Some(res)
     }
     if act == "yamux_loopback" {
-        let payloads = json_str_array(args, "payloads")
+        let payloads = psy_domain.json_str_array(args, "payloads")
         let res = try { psy_domain.yamux_loopback_roundtrip(payloads)? }
         return .Some(res)
     }
@@ -26,7 +26,7 @@ pub fn handle_trace_phase4_action(
     args: str,
 ) -> Option<Result<str, psy_types.PsyError>> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if act == "scan_secrets" {
-        let text = match json_str_opt(args, "text") {
+        let text = match psy_domain.json_str_opt(args, "text") {
             .Some(t) => t,
             .None => c.trace.export_jsonl(),
         }
@@ -39,12 +39,12 @@ pub fn handle_trace_phase4_action(
         return .Some(.Ok("{\"ok\":true,\"action\":\"scan_secrets\",\"engine\":\"builtin_pure\",\"clean\":$clean,\"finding_count\":${findings.len()},\"findings\":[${std.text.join(enc_parts, ",")}]}" ))
     }
     if act == "export_reel_html" {
-        let title = json_str(args, "title", "Swarmsight Proof Reel")
-        let rel_path = json_str(args, "path", "reel.html")
+        let title = psy_domain.json_str(args, "title", "Swarmsight Proof Reel")
+        let rel_path = psy_domain.json_str(args, "path", "reel.html")
         let safe_path = confine_artifact_path(c.state_dir, rel_path) catch {
             e => return .Some(.Err(e)),
         }
-        let events_json = match json_str_opt(args, "events_json") {
+        let events_json = match psy_domain.json_str_opt(args, "events_json") {
             .Some(ev) => ev,
             .None => c.trace.export_jsonl(),
         }

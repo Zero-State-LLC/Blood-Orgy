@@ -1,6 +1,6 @@
 # Architecture — Synorgy (v10.0.0)
 
-`Synorgy` (evolved in-place from `Psycursis-blood`) is a single **9-member capability-isolated Blood `0.0.25` workspace** compiling to one **`4.57 MiB` (`4,793,568 B`)** native executable (`-O3`, `< 8 MiB` budget) with **6 verified `package.lock` dependencies** (`inet`, `bm25`, transitive `bitmap`, `hnsw`, `raft`, `yamux`) and zero required runtime dependencies. See [`docs/ATLAS.md`](./ATLAS.md), [`ECOSYSTEM.md`](../ECOSYSTEM.md), and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+`Synorgy` (evolved in-place from `Psycursis-blood`) is a single **9-member capability-isolated Blood `0.0.28` workspace** compiling to one **`4.57 MiB` (`4,793,568 B`)** native executable (`-O3`, `< 8 MiB` budget) with **6 verified `package.lock` dependencies** (`inet`, `bm25`, transitive `bitmap`, `hnsw`, `raft`, `yamux`) and zero required runtime dependencies. See [`docs/ATLAS.md`](./ATLAS.md), [`ECOSYSTEM.md`](../ECOSYSTEM.md), and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 ## Capability-Isolated Dependency DAG
 

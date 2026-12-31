@@ -378,10 +378,10 @@ test "cursor_batch desktop_sort scan/plan/apply/undo/clear and desktop_windows b
 
             let plan_j = tool_cursor_batch(mut c, "{\"actions\":[{\"action\":\"desktop_sort\",\"mode\":\"plan\",\"folder\":\"${psy_domain.escape_json_str(desk)}\",\"store_dir\":\"${psy_domain.escape_json_str(store)}\"}]}")
             assert plan_j.contains("\"plan_id\":\"")
-            let plan_arr = json_raw_array(plan_j, "results")
+            let plan_arr = psy_domain.json_raw_array(plan_j, "results")
             assert plan_arr.len() == 1
-            let plan_obj = json_field_raw(plan_arr[0], "plan") ?? "{}"
-            let plan_id = json_str(plan_obj, "plan_id", "")
+            let plan_obj = psy_domain.json_field_raw(plan_arr[0], "plan") ?? "{}"
+            let plan_id = psy_domain.json_str(plan_obj, "plan_id", "")
             assert plan_id.len() == 12
 
             let apply_j = tool_cursor_batch(mut c, "{\"actions\":[{\"action\":\"desktop_sort\",\"mode\":\"apply\",\"plan_id\":\"$plan_id\",\"store_dir\":\"${psy_domain.escape_json_str(store)}\"}]}")

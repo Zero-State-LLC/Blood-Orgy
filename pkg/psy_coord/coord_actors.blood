@@ -50,12 +50,12 @@ pub fn handle_fleet_actor_action(
     args: str,
 ) -> Option<Result<str, psy_types.PsyError>> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if act == "actor_checkpoint" {
-        let aid = json_str(args, "actor_id", "")
-        let rid = json_str(args, "room_id", "default")
-        let step_idx = json_u64(args, "step_index", 0u64)
-        let state_j = json_str(args, "state_json", "{}")
-        let pending = json_str(args, "pending_tool", "")
-        let leases = json_str_array(args, "lease_ids")
+        let aid = psy_domain.json_str(args, "actor_id", "")
+        let rid = psy_domain.json_str(args, "room_id", "default")
+        let step_idx = psy_domain.json_u64(args, "step_index", 0u64)
+        let state_j = psy_domain.json_str(args, "state_json", "{}")
+        let pending = psy_domain.json_str(args, "pending_tool", "")
+        let leases = psy_domain.json_str_array(args, "lease_ids")
         let ckpt = psy_domain.create_actor_checkpoint(aid, rid, step_idx, state_j, pending, leases) catch {
             e => return .Some(.Err(e)),
         }
@@ -86,9 +86,9 @@ pub fn handle_fleet_actor_action(
     }
 
     if act == "actor_approve" {
-        let aid = json_str(args, "actor_id", "").trim()
-        let dec = json_str(args, "decision", "approve")
-        let rev = json_str(args, "reviewer", "").trim()
+        let aid = psy_domain.json_str(args, "actor_id", "").trim()
+        let dec = psy_domain.json_str(args, "decision", "approve")
+        let rev = psy_domain.json_str(args, "reviewer", "").trim()
         if rev.is_empty() || psy_domain.ascii_lower(rev) == psy_domain.ascii_lower(aid) {
             return .Some(.Err(psy_types.PsyError.policy("actor_approve requires a non-empty reviewer distinct from actor_id '$aid'")))
         }
@@ -110,7 +110,7 @@ pub fn handle_fleet_actor_action(
     }
 
     if act == "actor_resume" {
-        let aid = json_str(args, "actor_id", "").trim()
+        let aid = psy_domain.json_str(args, "actor_id", "").trim()
         let store = load_actor_store(c) catch {
             e => return .Some(.Err(e)),
         }

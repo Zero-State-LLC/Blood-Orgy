@@ -1,0 +1,112 @@
+namespace psy_coord
+
+/// What a tool does to the world outside the coordinator.
+@derive(Copy, Eq, Show)
+pub enum ToolEffect {
+    /// Reads, plans or keeps the coordinator's own notes.
+    Observe
+    /// Changes a page, a cursor, a file, a setting or another machine.
+    Act
+    /// Settles a hold or gives something up, so it must work while held.
+    Control
+}
+
+priv fn names_tool(names: [str], name: str) -> bool {
+    for i in 0..names.len() {
+        if names[i] == name { return true }
+    }
+    false
+}
+
+/// The effect declared for `name`, or `.None` for a tool nobody has classified.
+/// Tools whose effect depends on their arguments are declared by the most they can do.
+pub fn declared_tool_effect(name: str) -> Option<ToolEffect> {
+    let control = ["swarm_resume", "pool_close", "cursor_release", "coop_set_human_bubble"]
+    if names_tool(control, name) { return .Some(.Control) }
+
+    let observe = [
+        "pool_status", "pool_capabilities", "window_state", "cursor_lease",
+        "cdp_list_tabs", "cdp_snapshot", "cdp_wait_for", "cdp_extract", "cdp_screenshot",
+        "cdp_wait_download", "cdp_network_capture", "cdp_a11y_audit", "cdp_layout_audit",
+        "cdp_perf_audit", "host_bridge_status", "course_benchmark", "swarm_command",
+        "ghost_compare", "blackboard_sketch", "swarm_matrix", "mission_control_status",
+        "native_engine_status", "vision_diff_hotspots", "vision_predict_intercept",
+        "vision_ssim_diff", "vision_watch", "swarm_plan_dag", "overlay_render_frame",
+    ]
+    if names_tool(observe, name) { return .Some(.Observe) }
+
+    let act = [
+        "pool_init", "cursor_move", "cursor_click", "cursor_drag", "cursor_scroll",
+        "cursor_type", "cursor_batch", "cursor_parallel_drag", "cursor_trajectory_plan",
+        "cdp_new_tab", "cdp_close_tab", "cdp_attach_tabs", "cdp_navigate", "cdp_press_key",
+        "cdp_select_option", "fill_form_parallel", "cdp_context_manage", "cdp_session_vault",
+        "cdp_upload_files", "cdp_network_mock", "cdp_network_fault", "cdp_locate_healed",
+        "cdp_state_checkpoint", "cdp_hotfix_preview", "cdp_windows", "swarm_step",
+        "swarm_run", "tuning_set", "policy_set", "trace_control", "swarm_fork",
+        "swarm_relay", "qa_race_test", "qa_chaos_swarm", "reflex_manage", "portal_teleport",
+        "mesh_dispatch", "fleet_manage", "playbook_manage", "swarm_physics_plan",
+        "vision_locate_template", "memory_manage", "trace_compile_playbook",
+    ]
+    if names_tool(act, name) { return .Some(.Act) }
+    .None
+}
+
+/// Whether this call to an acting tool only looks. Anything not listed here counts as acting.
+priv fn call_only_observes(name: str, args: str) -> bool {
+    if name == "vision_locate_template" { return !psy_domain.json_bool(args, "click", false) }
+    if name == "cursor_trajectory_plan" || name == "swarm_physics_plan" {
+        return !psy_domain.json_bool(args, "apply", false)
+    }
+    if name == "cdp_locate_healed" {
+        return psy_domain.ascii_lower(psy_domain.json_str(args, "action", "locate")) == "locate"
+    }
+    if name == "trace_control" {
+        let action = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "status"))
+        if action == "export_proof" { return psy_domain.json_str(args, "path", "").trim().is_empty() }
+        return names_tool(["status", "verify_receipts", "receipts", "scan_secrets"], action)
+    }
+    let action = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "list"))
+    if name == "cdp_state_checkpoint" {
+        return names_tool(["list", "list_profiles", "save", "restore", "clone"], action)
+    }
+    if name == "cdp_session_vault" { return names_tool(["list", "load"], action) }
+    if name == "cdp_context_manage" || name == "cdp_network_mock" || name == "cdp_network_fault" {
+        return action == "list"
+    }
+    false
+}
+
+/// The effect of one call. An unclassified tool counts as acting.
+pub fn tool_effect(name: str, args: str) -> ToolEffect {
+    let declared = declared_tool_effect(name) ?? .Act
+    if declared == .Act && call_only_observes(name, args) { return .Observe }
+    declared
+}
+
+/// Refuse acting tools while any hold is on.
+priv fn enforce_control_gate(c: Coordinator, name: str, args: str) fails { psy_types.PsyError } {
+    let .Some(hold) = c.control.strongest_hold() else { return }
+    if tool_effect(name, args) != .Act { return }
+    fail psy_types.PsyError.policy(match hold {
+        .Operator => "operator_paused: mutating tool '$name' blocked while the operator has paused the swarm; only the operator can resume it",
+        .Cage => "pawl_caged: mutating tool '$name' blocked while the firewall cage is engaged; call swarm_resume to clear",
+        .Escalation => "escalation_pending: mutating tool '$name' blocked while a cursor waits for a decision; call swarm_resume for that cursor",
+    })
+}
+
+pub fn operator_pause(mut c: Coordinator) needs { std.sys.Clock } {
+    c.control.pause_by_operator()
+    emit_event(mut c, "control_pause", .None, "{\"paused\":true}")
+}
+
+/// Lift every hold. Returns the holds that were on, as a JSON array.
+pub fn operator_resume(mut c: Coordinator) -> str needs { std.sys.Clock } {
+    let released = c.control.holds_json()
+    c.control.resume_by_operator()
+    for i in 0..c.cursors.len() {
+        let id = c.cursors[i].cursor_id.clone()
+        set_cursor_paused(mut c, id, false)
+    }
+    emit_event(mut c, "control_resume", .None, "{\"paused\":false,\"released\":$released}")
+    released
+}

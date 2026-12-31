@@ -2,10 +2,10 @@ namespace psy_coord
 
 /// Handle `memory_manage(action="search")` via pure BM25 + SIMD HNSW + RRF fusion.
 pub fn handle_memory_search(c: Coordinator, args: str) -> str {
-    let query = json_str(args, "query", "")
-    let top_k = json_u64(args, "top_k", 10u64)
+    let query = psy_domain.json_str(args, "query", "")
+    let top_k = psy_domain.json_u64(args, "top_k", 10u64)
     let k_eff = if top_k == 0u64 { 10u64 } else if top_k > 100u64 { 100u64 } else { top_k }
-    let dom_opt = json_str_opt(args, "domain")
+    let dom_opt = psy_domain.json_str_opt(args, "domain")
     let entries = c.memory.list(dom_opt)
     let hits = psy_storage.hybrid_search_memory(entries, query, .None, k_eff)
     let parts: Vec<str> = []
@@ -63,11 +63,11 @@ pub fn handle_memory_branch(
     args: str,
 ) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { psy_types.PsyError } {
     // Validate caller-supplied branch names before checking binary availability.
-    let branch = json_str(args, "branch", "")
-    let to_ref = json_str(args, "to", "")
-    let from_ref = json_str(args, "from", "")
-    let source = json_str(args, "source", "")
-    let target = json_str(args, "target", "")
+    let branch = psy_domain.json_str(args, "branch", "")
+    let to_ref = psy_domain.json_str(args, "to", "")
+    let from_ref = psy_domain.json_str(args, "from", "")
+    let source = psy_domain.json_str(args, "source", "")
+    let target = psy_domain.json_str(args, "target", "")
     if act == "branch_create" {
         if !psy_net.validate_blooddb_name(branch) {
             fail psy_types.PsyError.invalid("invalid BloodDB branch name '$branch'")
@@ -115,7 +115,7 @@ pub fn handle_memory_branch(
     }
     if act == "branch_sync" {
         let br_opt: Option<str> = if branch.is_empty() { .None } else { .Some(branch.clone()) }
-        let dom_opt = json_str_opt(args, "domain")
+        let dom_opt = psy_domain.json_str_opt(args, "domain")
         let entries = c.memory.list(dom_opt)
         let synced: u64 = 0u64
         for i in 0..entries.len() {
@@ -134,7 +134,7 @@ pub fn handle_memory_branch(
     if act == "branch_diff" {
         let f = if from_ref.is_empty() { "main" } else { from_ref }
         let t = if !to_ref.is_empty() { to_ref } else if !branch.is_empty() { branch } else { source }
-        let values = json_bool(args, "values", true)
+        let values = psy_domain.json_bool(args, "values", true)
         let out = psy_net.blooddb_diff(bin, db_path, f, t, values)?
         let ok = out.exit_code == 0 && !out.timed_out
         return "{\"ok\":$ok,\"action\":\"branch_diff\",\"from\":\"${psy_domain.escape_json_str(f)}\",\"to\":\"${psy_domain.escape_json_str(t)}\",\"stdout\":\"${psy_domain.escape_json_str(out.stdout.trim())}\",\"stderr\":\"${psy_domain.escape_json_str(out.stderr.trim())}\"}"
@@ -142,8 +142,8 @@ pub fn handle_memory_branch(
     if act == "branch_merge" {
         let s = if source.is_empty() { branch } else { source }
         let tgt_opt: Option<str> = if target.is_empty() { .None } else { .Some(target) }
-        let dry_run = json_bool(args, "dry_run", false)
-        let json_fields = json_bool(args, "json_fields", false)
+        let dry_run = psy_domain.json_bool(args, "dry_run", false)
+        let json_fields = psy_domain.json_bool(args, "json_fields", false)
         let out = psy_net.blooddb_merge(bin, db_path, s, tgt_opt, dry_run, json_fields)?
         let ok = out.exit_code == 0 && !out.timed_out
         return "{\"ok\":$ok,\"action\":\"branch_merge\",\"source\":\"${psy_domain.escape_json_str(s)}\",\"dry_run\":$dry_run,\"json_fields\":$json_fields,\"stdout\":\"${psy_domain.escape_json_str(out.stdout.trim())}\",\"stderr\":\"${psy_domain.escape_json_str(out.stderr.trim())}\"}"

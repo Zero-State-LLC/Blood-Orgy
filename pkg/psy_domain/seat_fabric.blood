@@ -132,6 +132,18 @@ priv fn sf_clone_snapshot(s: SeatSnapshot) -> SeatSnapshot {
 pub const MAX_SEATS: u64 = 1024u64
 pub const MAX_SNAPSHOTS: u64 = 4096u64
 
+/// Make room for one more Seat. A full fabric gives up its oldest retired Seat first.
+priv fn sf_reserve_seat_slot(mut fabric: SeatFabricState) -> Result<(), str> {
+    if fabric.seats.len() < MAX_SEATS { return .Ok(()) }
+    for i in 0..fabric.seats.len() {
+        if fabric.seats[i].state == .Retired {
+            let _ = fabric.seats.remove(i) catch { std.NotFound { .. } => break }
+            return .Ok(())
+        }
+    }
+    .Err("seat_limit_reached")
+}
+
 /// Provision a new `VirtualSeat` in the `Ready` state.
 pub fn provision_seat(
     mut fabric: SeatFabricState,
@@ -145,12 +157,10 @@ pub fn provision_seat(
     if id.is_empty() {
         return .Err("empty_seat_id")
     }
-    if fabric.seats.len() >= MAX_SEATS {
-        return .Err("seat_limit_reached")
-    }
     if sf_seat_index(fabric, id) is .Some(_) {
         return .Err("duplicate_seat_id:${id}")
     }
+    if sf_reserve_seat_slot(mut fabric) is .Err(e) { return .Err(e) }
     fabric.next_seat_seq = fabric.next_seat_seq + 1u64
     let seat = VirtualSeat {
         seat_id: id,
@@ -230,6 +240,7 @@ pub fn fork_seat(
     if sf_seat_index(fabric, id) is .Some(_) {
         return .Err("duplicate_seat_id:${id}")
     }
+    if sf_reserve_seat_slot(mut fabric) is .Err(e) { return .Err(e) }
     let snap = sf_clone_snapshot(fabric.snapshots[sidx])
     fabric.next_seat_seq = fabric.next_seat_seq + 1u64
     let forked = VirtualSeat {
@@ -302,9 +313,6 @@ pub fn retire_seat(
     mut fabric: SeatFabricState,
     seat_id: str,
 ) -> Result<VirtualSeat, str> {
-    if fabric.snapshots.len() >= MAX_SNAPSHOTS {
-        return .Err("snapshot_limit_reached")
-    }
     let idx = match sf_seat_index(fabric, seat_id.trim()) {
         .Some(i) => i,
         .None => return .Err("unknown_seat:${seat_id}"),

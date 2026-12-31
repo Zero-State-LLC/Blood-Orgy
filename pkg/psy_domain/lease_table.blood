@@ -1,0 +1,116 @@
+namespace psy_domain
+
+/// Which agent holds which cursor, and until when. A cursor has at most one lease.
+///
+/// | Event                 | Free cursor | Held by the same agent | Held by another agent  |
+/// |-----------------------|-------------|------------------------|------------------------|
+/// | `grant`               | held        | lease replaced         | refused                |
+/// | `release` (matching)  |             | free                   | free                   |
+/// | `expire` (past expiry)|             | free                   | free                   |
+/// | `clear`               |             | free                   | free                   |
+pub struct LeaseTable {
+    /// When false, leases are recorded but `check_access` lets every agent through.
+    pub enforced: bool,
+    priv leases: Vec<psy_types.CursorLease>,
+}
+
+pub fn LeaseTable.new() -> LeaseTable {
+    LeaseTable { enforced: false, leases: [] }
+}
+
+pub fn LeaseTable.len(t: LeaseTable) -> u64 {
+    t.leases.len()
+}
+
+/// Every lease in grant order. Call `expire` first to leave out stale ones.
+pub fn LeaseTable.all(t: LeaseTable) -> Vec<psy_types.CursorLease> {
+    t.leases.clone()
+}
+
+pub fn LeaseTable.holder(t: LeaseTable, cursor_id: str) -> Option<str> {
+    for i in 0..t.leases.len() {
+        if t.leases[i].cursor_id == cursor_id { return .Some(t.leases[i].owner.clone()) }
+    }
+    .None
+}
+
+/// Fails with `LeaseConflict` when another agent holds the cursor.
+pub fn LeaseTable.check_available(t: LeaseTable, cursor_id: str, owner: str) fails { psy_types.PsyError } {
+    if t.holder(cursor_id) is .Some(current) {
+        if current != owner {
+            fail psy_types.PsyError.lease("cursor '$cursor_id' is already leased by '$current'")
+        }
+    }
+}
+
+/// Record a lease, replacing the same agent's earlier lease on that cursor.
+pub fn LeaseTable.grant(mut t: LeaseTable, lease: psy_types.CursorLease) fails { psy_types.PsyError } {
+    t.check_available(lease.cursor_id, lease.owner)?
+    let kept: Vec<psy_types.CursorLease> = []
+    for i in 0..t.leases.len() {
+        if t.leases[i].cursor_id != lease.cursor_id { kept.push(t.leases[i].clone()) }
+    }
+    kept.push(lease.clone())
+    t.leases = kept
+}
+
+/// Free the leases that match every given filter, and return them. No filter frees nothing.
+pub fn LeaseTable.release(mut t: LeaseTable, cursor_id: Option<str>, owner: Option<str>) -> Vec<psy_types.CursorLease> {
+    let kept: Vec<psy_types.CursorLease> = []
+    let freed: Vec<psy_types.CursorLease> = []
+    for i in 0..t.leases.len() {
+        let l = t.leases[i].clone()
+        let cursor_matches = match cursor_id {
+            .Some(id) => l.cursor_id == id,
+            .None => owner.is_some(),
+        }
+        let owner_matches = match owner {
+            .Some(o) => l.owner == o,
+            .None => true,
+        }
+        if cursor_matches && owner_matches { freed.push(l) } else { kept.push(l) }
+    }
+    t.leases = kept
+    freed
+}
+
+/// Free every lease past its expiry and return the cursors it held.
+pub fn LeaseTable.expire(mut t: LeaseTable, now_ms: i64) -> Vec<str> {
+    let kept: Vec<psy_types.CursorLease> = []
+    let freed: Vec<str> = []
+    for i in 0..t.leases.len() {
+        let l = t.leases[i].clone()
+        if l.is_expired(now_ms) { freed.push(l.cursor_id) } else { kept.push(l) }
+    }
+    t.leases = kept
+    freed
+}
+
+pub fn LeaseTable.clear(mut t: LeaseTable) {
+    t.leases = []
+}
+
+/// Fails unless `owner` may act with this cursor, and at `point` when the lease has bounds.
+pub fn LeaseTable.check_access(
+    t: LeaseTable,
+    cursor_id: str,
+    owner: str,
+    point: Option<psy_types.Point2D>,
+) fails { psy_types.PsyError } {
+    if !t.enforced { return }
+    for i in 0..t.leases.len() {
+        let l = t.leases[i]
+        if l.cursor_id != cursor_id { continue }
+        if owner.is_empty() || owner != l.owner {
+            fail psy_types.PsyError.lease("cursor '$cursor_id' is leased by '${l.owner}' (got '$owner')")
+        }
+        if l.bounds is .Some(b) {
+            if point is .Some(p) {
+                if !b.contains(p.x, p.y) {
+                    fail psy_types.PsyError.permission("coordinates (${p.x},${p.y}) fall outside lease bounds for cursor '$cursor_id'")
+                }
+            }
+        }
+        return
+    }
+}

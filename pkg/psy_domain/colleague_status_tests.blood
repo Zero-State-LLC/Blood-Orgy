@@ -1,0 +1,31 @@
+namespace psy_domain
+
+priv fn waiting_colleague() -> ColleagueSeat {
+    let c = new_colleague("c", "n", "r", "s", "p", "m", 1)
+    post_colleague_inbox(c, "q1", "escalation", "need approval", 2)
+}
+
+test "a new task does not hide an open escalation" {
+    let tasked = assign_colleague_task(waiting_colleague(), "next job", 3)?
+    assert tasked.status == .WaitingHuman && tasked.current_task == "next job"
+    assert resolve_colleague_inbox(tasked, "q1", 4).status == .Working
+}
+
+test "leaving a call returns to waiting when a question came in during it" {
+    let c = new_colleague("c", "n", "r", "s", "p", "m", 1)
+    let in_call = colleague_join_call(c, "call-1", 2)?
+    let asked = post_colleague_inbox(in_call, "q1", "question", "which one?", 3)
+    assert asked.status == .InCall
+    let left = colleague_leave_call(asked, 4)
+    assert left.status == .WaitingHuman && left.active_call_id.is_none()
+    assert resolve_colleague_inbox(left, "q1", 5).status == .Idle
+}
+
+test "a full inbox drops notes before open escalations" {
+    let c = waiting_colleague()
+    for i in 0..(MAX_INBOX_ITEMS + 5u64) {
+        c = post_colleague_inbox(c, "n$i", "note", "fyi", 3)
+    }
+    assert c.inbox.len() == MAX_INBOX_ITEMS
+    assert c.inbox[0].item_id == "q1" && c.status == .WaitingHuman
+}

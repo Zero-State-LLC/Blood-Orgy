@@ -195,7 +195,7 @@ pub fn run_starlark_cartridge(
                         taint_blocked = true
                         trap_code = "taint_blocked"
                         result_str = dec.reason.clone()
-                        coord.platform.pawl_caged = true
+                        coord.control.engage_cage()
                         emit_event(mut coord, "taint_block", .Some(active_cursor.clone()), "{\"sink\":\"${psy_domain.escape_json_str(sink)}\",\"reason\":\"${psy_domain.escape_json_str(dec.reason)}\"}")
                         ok = false
                         break

@@ -6,8 +6,7 @@ pub const COORD_READY: bool = true
 /// CDP WebSocket session, domain subsystems, persistent stores, and native backends.
 pub linear struct Coordinator {
     pub cursors: Vec<psy_types.CursorSlot>,
-    pub leases: Vec<psy_types.CursorLease>,
-    pub enforce_leases: bool,
+    pub leases: psy_domain.LeaseTable,
     pub conflict_policy: psy_types.ConflictPolicy,
     pub target: psy_types.TargetWindow,
     pub tuning: psy_types.SwarmTuning,
@@ -41,8 +40,7 @@ pub linear struct Coordinator {
     pub latest_dag_json: str,
     pub watchers_json: str,
     pub checkpoints: Map<str, str>,
-    pub paused: bool,
-    pub escalations: Vec<str>,
+    pub control: psy_domain.ControlState,
     pub state_dir: str,
     pub tool_calls: u64,
     pub backend_pref: str,
@@ -121,8 +119,7 @@ pub fn Coordinator.new(
     )
     Coordinator {
         cursors: [],
-        leases: [],
-        enforce_leases: false,
+        leases: psy_domain.LeaseTable.new(),
         conflict_policy: .Switched,
         target,
         tuning: psy_types.SwarmTuning {},
@@ -156,8 +153,7 @@ pub fn Coordinator.new(
         latest_dag_json: "{\"waves\":[],\"total_nodes\":0}",
         watchers_json: "{\"watchers\":[]}",
         checkpoints: Map.new(),
-        paused: false,
-        escalations: [],
+        control: psy_domain.ControlState.new(),
         state_dir: dir,
         tool_calls: 0,
         backend_pref: clean_backend,
@@ -208,210 +204,11 @@ pub fn Coordinator.close(move c: Coordinator) needs { std.sys.Net, std.sys.Rando
 // JSON parsing & encoding helpers
 // ---------------------------------------------------------------------------
 
-pub fn raw_bytes_to_str(bytes: [u8]) -> str {
-    match try std.text.from_utf8_slice(bytes) {
-        .Ok(s) => s,
-        .Err(_) => "",
-    }
-}
-
-pub fn encode_str_array(items: Vec<str>) -> str {
-    let parts: Vec<str> = []
-    for i in 0..items.len() {
-        parts.push("\"${psy_domain.escape_json_str(items[i])}\"")
-    }
-    "[${std.text.join(parts, ",")}]"
-}
-
-pub fn normalize_json_obj(s: str) -> str {
-    let t = s.trim()
-    if t.is_empty() { "{}" } else { t }
-}
-
-pub fn json_field_raw(json: str, key: str) -> Option<str> {
-    let t = normalize_json_obj(json)
-    let bytes = std.bytes.of_str(t)
-    let cur = std.json.Cursor.new(bytes.view_of())
-    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
-    if kind != .Object {
-        return .None
-    }
-    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
-    match fopt {
-        .Some(fc) => {
-            let rb = fc.raw() catch { std.json.Bad { .. } => return .None }
-            .Some(raw_bytes_to_str(rb))
-        },
-        .None => .None,
-    }
-}
-
-pub fn json_str_opt(json: str, key: str) -> Option<str> {
-    let t = normalize_json_obj(json)
-    let bytes = std.bytes.of_str(t)
-    let cur = std.json.Cursor.new(bytes.view_of())
-    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
-    if kind != .Object {
-        return .None
-    }
-    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
-    match fopt {
-        .Some(fc) => {
-            let fk = fc.kind() catch { std.json.Bad { .. } => return .None }
-            if fk == .Null {
-                .None
-            } else if fk == .Str {
-                .Some(fc.as_str() catch { std.json.Bad { .. } => return .None })
-            } else {
-                let rb = fc.raw() catch { std.json.Bad { .. } => return .None }
-                .Some(raw_bytes_to_str(rb))
-            }
-        },
-        .None => .None,
-    }
-}
-
-pub fn json_str(json: str, key: str, fallback: str) -> str {
-    match json_str_opt(json, key) {
-        .Some(s) => s,
-        .None => fallback.clone(),
-    }
-}
-
-pub fn json_i64(json: str, key: str, fallback: i64) -> i64 {
-    let t = normalize_json_obj(json)
-    let bytes = std.bytes.of_str(t)
-    let cur = std.json.Cursor.new(bytes.view_of())
-    let kind = cur.kind() catch { std.json.Bad { .. } => return fallback }
-    if kind != .Object { return fallback }
-    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return fallback }
-    match fopt {
-        .Some(fc) => {
-            let fk = fc.kind() catch { std.json.Bad { .. } => return fallback }
-            if fk != .Number { return fallback }
-            fc.as_i64() catch {
-                std.json.Bad { .. } => (fc.as_f64() catch { std.json.Bad { .. } => return fallback }).to_i64()
-            }
-        },
-        .None => fallback,
-    }
-}
-
-pub fn json_u64(json: str, key: str, fallback: u64) -> u64 {
-    let t = normalize_json_obj(json)
-    let bytes = std.bytes.of_str(t)
-    let cur = std.json.Cursor.new(bytes.view_of())
-    let kind = cur.kind() catch { std.json.Bad { .. } => return fallback }
-    if kind != .Object { return fallback }
-    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return fallback }
-    match fopt {
-        .Some(fc) => {
-            let fk = fc.kind() catch { std.json.Bad { .. } => return fallback }
-            if fk != .Number { return fallback }
-            fc.as_u64() catch {
-                std.json.Bad { .. } => {
-                    let fv = fc.as_f64() catch { std.json.Bad { .. } => return fallback }
-                    if fv < 0.0 { 0 } else { fv.to_u64() }
-                }
-            }
-        },
-        .None => fallback,
-    }
-}
-
-pub fn json_f64_opt(json: str, key: str) -> Option<f64> {
-    let t = normalize_json_obj(json)
-    let bytes = std.bytes.of_str(t)
-    let cur = std.json.Cursor.new(bytes.view_of())
-    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
-    if kind != .Object { return .None }
-    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
-    match fopt {
-        .Some(fc) => {
-            let fk = fc.kind() catch { std.json.Bad { .. } => return .None }
-            if fk != .Number { return .None }
-            .Some(fc.as_f64() catch { std.json.Bad { .. } => return .None })
-        },
-        .None => .None,
-    }
-}
-
-pub fn json_f64(json: str, key: str, fallback: f64) -> f64 {
-    match json_f64_opt(json, key) {
-        .Some(v) => v,
-        .None => fallback,
-    }
-}
-
-pub fn json_bool_opt(json: str, key: str) -> Option<bool> {
-    let t = normalize_json_obj(json)
-    let bytes = std.bytes.of_str(t)
-    let cur = std.json.Cursor.new(bytes.view_of())
-    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
-    if kind != .Object { return .None }
-    let fopt = cur.opt_field(key) catch { std.json.Bad { .. } => return .None }
-    match fopt {
-        .Some(fc) => {
-            let fk = fc.kind() catch { std.json.Bad { .. } => return .None }
-            if fk != .Bool { return .None }
-            .Some(fc.as_bool() catch { std.json.Bad { .. } => return .None })
-        },
-        .None => .None,
-    }
-}
-
-pub fn json_bool(json: str, key: str, fallback: bool) -> bool {
-    match json_bool_opt(json, key) {
-        .Some(b) => b,
-        .None => fallback,
-    }
-}
-
-pub fn json_str_array(json: str, key: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let raw_opt = json_field_raw(json, key)
-    let .Some(raw) = raw_opt else { return out }
-    let bytes = std.bytes.of_str(raw)
-    let cur = std.json.Cursor.new(bytes.view_of())
-    let kind = cur.kind() catch { std.json.Bad { .. } => return out }
-    if kind != .Array { return out }
-    while true {
-        let next = cur.next_elem() catch { std.json.Bad { .. } => break }
-        let .Some(el) = next else { break }
-        let ek = el.kind() catch { std.json.Bad { .. } => continue }
-        if ek == .Str {
-            let s = el.as_str() catch { std.json.Bad { .. } => continue }
-            out.push(s)
-        } else {
-            let rb = el.raw() catch { std.json.Bad { .. } => continue }
-            out.push(raw_bytes_to_str(rb))
-        }
-    }
-    out
-}
-
-pub fn json_raw_array(json: str, key: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let raw_opt = json_field_raw(json, key)
-    let .Some(raw) = raw_opt else { return out }
-    let bytes = std.bytes.of_str(raw)
-    let cur = std.json.Cursor.new(bytes.view_of())
-    let kind = cur.kind() catch { std.json.Bad { .. } => return out }
-    if kind != .Array { return out }
-    while true {
-        let next = cur.next_elem() catch { std.json.Bad { .. } => break }
-        let .Some(el) = next else { break }
-        let rb = el.raw() catch { std.json.Bad { .. } => continue }
-        out.push(raw_bytes_to_str(rb))
-    }
-    out
-}
-
 pub fn parse_region_bounds(raw_json: str) -> Option<psy_types.RegionBounds> {
-    let x_opt = json_f64_opt(raw_json, "x")
-    let y_opt = json_f64_opt(raw_json, "y")
-    let w_opt = json_f64_opt(raw_json, "width")
-    let h_opt = json_f64_opt(raw_json, "height")
+    let x_opt = psy_domain.json_f64_opt(raw_json, "x")
+    let y_opt = psy_domain.json_f64_opt(raw_json, "y")
+    let w_opt = psy_domain.json_f64_opt(raw_json, "width")
+    let h_opt = psy_domain.json_f64_opt(raw_json, "height")
     if x_opt is .Some(x) && y_opt is .Some(y) && w_opt is .Some(w) && h_opt is .Some(h) {
         .Some(psy_types.RegionBounds.new(x, y, w, h))
     } else {
@@ -420,21 +217,21 @@ pub fn parse_region_bounds(raw_json: str) -> Option<psy_types.RegionBounds> {
 }
 
 pub fn parse_target_override(c: Coordinator, args_json: str) -> psy_types.TargetWindow {
-    match json_field_raw(args_json, "target") {
+    match psy_domain.json_field_raw(args_json, "target") {
         .Some(tjson) => {
-            let pid_opt: Option<i64> = match json_field_raw(tjson, "pid") {
-                .Some(_) => .Some(json_i64(tjson, "pid", 0)),
+            let pid_opt: Option<i64> = match psy_domain.json_field_raw(tjson, "pid") {
+                .Some(_) => .Some(psy_domain.json_i64(tjson, "pid", 0)),
                 .None => c.target.pid,
             }
-            let wid_opt: Option<i64> = match json_field_raw(tjson, "window_id") {
-                .Some(_) => .Some(json_i64(tjson, "window_id", 0)),
+            let wid_opt: Option<i64> = match psy_domain.json_field_raw(tjson, "window_id") {
+                .Some(_) => .Some(psy_domain.json_i64(tjson, "window_id", 0)),
                 .None => c.target.window_id,
             }
-            let app_opt: Option<str> = match json_str_opt(tjson, "app") {
+            let app_opt: Option<str> = match psy_domain.json_str_opt(tjson, "app") {
                 .Some(a) => .Some(a),
                 .None => c.target.app.clone(),
             }
-            let cdp_opt: Option<str> = match json_str_opt(tjson, "cdp_url") {
+            let cdp_opt: Option<str> = match psy_domain.json_str_opt(tjson, "cdp_url") {
                 .Some(u) => .Some(u),
                 .None => c.target.cdp_url.clone(),
             }
@@ -522,28 +319,17 @@ pub fn emit_event(
     }
 }
 
+pub fn clear_cursor_owner(mut c: Coordinator, cursor_id: str) {
+    if find_cursor_idx(c, cursor_id) is .Some(idx) {
+        let next = c.cursors[idx].clone()
+        next.owner = .None
+        let _ = std.mem.replace(mut c.cursors[idx], next)
+    }
+}
+
 pub fn prune_expired_leases(mut c: Coordinator) needs { std.sys.Clock } {
-    let now_ms = psy_storage.wall_timestamp_ms()
-    let kept: Vec<psy_types.CursorLease> = []
-    let expired_ids: Vec<str> = []
-    for i in 0..c.leases.len() {
-        let l = c.leases[i]
-        if l.is_expired(now_ms) {
-            expired_ids.push(l.cursor_id.clone())
-        } else {
-            kept.push(l.clone())
-        }
-    }
-    if expired_ids.len() > 0 {
-        c.leases = kept
-        for ei in 0..expired_ids.len() {
-            if find_cursor_idx(c, expired_ids[ei]) is .Some(idx) {
-                let next = c.cursors[idx].clone()
-                next.owner = .None
-                let _ = std.mem.replace(mut c.cursors[idx], next)
-            }
-        }
-    }
+    let freed = c.leases.expire(psy_storage.wall_timestamp_ms())
+    for i in 0..freed.len() { clear_cursor_owner(mut c, freed[i]) }
 }
 
 pub fn check_lease_access(
@@ -554,29 +340,16 @@ pub fn check_lease_access(
     py_opt: Option<f64>,
 ) needs { std.sys.Clock } fails { psy_types.PsyError } {
     prune_expired_leases(mut c)
-    if !c.enforce_leases {
-        return
+    let who = match owner {
+        .Some(o) => o.trim(),
+        .None => "",
     }
-    for i in 0..c.leases.len() {
-        let l = c.leases[i]
-        if l.cursor_id == cursor_id {
-            let req_owner = match owner {
-                .Some(o) => o.trim(),
-                .None => "",
-            }
-            if req_owner.is_empty() || req_owner != l.owner {
-                fail psy_types.PsyError.lease("cursor '$cursor_id' is leased by '${l.owner}' (got '$req_owner')")
-            }
-            if l.bounds is .Some(b) {
-                if px_opt is .Some(px) && py_opt is .Some(py) {
-                    if !b.contains(px, py) {
-                        fail psy_types.PsyError.permission("coordinates ($px,$py) fall outside lease bounds for cursor '$cursor_id'")
-                    }
-                }
-            }
-            return
-        }
+    let point: Option<psy_types.Point2D> = if px_opt is .Some(x) && py_opt is .Some(y) {
+        .Some(psy_types.Point2D { x, y })
+    } else {
+        .None
     }
+    c.leases.check_access(cursor_id, who, point)?
 }
 
 pub fn set_view_layer(
@@ -707,8 +480,9 @@ pub fn status_json(mut c: Coordinator) -> str needs { std.sys.Clock, std.sys.Env
         c_parts.push(std.json.encode(c.cursors[i]))
     }
     let l_parts: Vec<str> = []
-    for i in 0..c.leases.len() {
-        l_parts.push(std.json.encode(c.leases[i]))
+    let leases = c.leases.all()
+    for i in 0..leases.len() {
+        l_parts.push(std.json.encode(leases[i]))
     }
     let cdp_str = match c.cdp_url {
         .Some(u) => "\"${psy_domain.escape_json_str(u)}\"",
@@ -720,7 +494,7 @@ pub fn status_json(mut c: Coordinator) -> str needs { std.sys.Clock, std.sys.Env
         0.0
     }
     let budget_json = std.json.encode(c.intervention_budget)
-    "{\"version\":\"${psy_types.VERSION}\",\"pool_active\":${c.pool_active},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(c_parts, ",")}],\"leases\":[${std.text.join(l_parts, ",")}],\"enforce_leases\":${c.enforce_leases},\"conflict_policy\":\"${c.conflict_policy.as_str()}\",\"browser_engine\":\"${c.browser_engine.as_str()}\",\"bloodwright_connected\":${c.bw_session.is_some()},\"cdp_url\":$cdp_str,\"cdp_connected\":${c.cdp_session.is_some()},\"cdp_mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"visual_profile\":\"${c.visual_profile.as_str()}\",\"backend_pref\":\"${psy_domain.escape_json_str(c.backend_pref)}\",\"paused\":${c.paused},\"escalation_count\":${c.escalations.len()},\"tool_calls\":${c.tool_calls},\"conformal_residual_count\":${c.conformal_residuals.len()},\"intervention_budget\":$budget_json,\"step_latency_count\":${c.step_latencies_ms.len()},\"last_step_latency_ms\":$last_lat,\"capabilities\":${std.json.encode(caps)}}"
+    "{\"version\":\"${psy_types.VERSION}\",\"pool_active\":${c.pool_active},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(c_parts, ",")}],\"leases\":[${std.text.join(l_parts, ",")}],\"enforce_leases\":${c.leases.enforced},\"conflict_policy\":\"${c.conflict_policy.as_str()}\",\"browser_engine\":\"${c.browser_engine.as_str()}\",\"bloodwright_connected\":${c.bw_session.is_some()},\"cdp_url\":$cdp_str,\"cdp_connected\":${c.cdp_session.is_some()},\"cdp_mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"visual_profile\":\"${c.visual_profile.as_str()}\",\"backend_pref\":\"${psy_domain.escape_json_str(c.backend_pref)}\",\"paused\":${c.control.is_held()},\"holds\":${c.control.holds_json()},\"escalation_count\":${c.control.escalation_count()},\"tool_calls\":${c.tool_calls},\"conformal_residual_count\":${c.conformal_residuals.len()},\"intervention_budget\":$budget_json,\"step_latency_count\":${c.step_latencies_ms.len()},\"last_step_latency_ms\":$last_lat,\"capabilities\":${std.json.encode(caps)}}"
 }
 
 /// Compute a deterministic FNV-1a signature over DOM elements so RAMP `ActionCache`
@@ -825,7 +599,7 @@ pub fn load_png_bytes(
     path_key: str,
     b64_key: str,
 ) -> Vec<u8> needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    if json_str_opt(args_json, path_key) is .Some(p) {
+    if psy_domain.json_str_opt(args_json, path_key) is .Some(p) {
         if !p.trim().is_empty() {
             let safe_p = confine_artifact_path(c.state_dir, p.trim())?
             match psy_storage.read_bytes_safe(safe_p) {
@@ -834,7 +608,7 @@ pub fn load_png_bytes(
             }
         }
     }
-    if json_str_opt(args_json, b64_key) is .Some(b64) {
+    if psy_domain.json_str_opt(args_json, b64_key) is .Some(b64) {
         if !b64.trim().is_empty() {
             return std.enc.base64_decode_vec(std.bytes.of_str(b64.trim()).view_of(), .Standard) catch {
                 std.Malformed { .. } => fail psy_types.PsyError.malformed("invalid base64 image in '$b64_key'")
@@ -896,7 +670,7 @@ pub fn evaluate_optional_expect(
     args_json: str,
     before: psy_domain.PageStateSnapshot,
 ) -> Option<str> needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let raw_opt = json_field_raw(args_json, "expect")
+    let raw_opt = psy_domain.json_field_raw(args_json, "expect")
     let .Some(exp_raw) = raw_opt else { return .None }
     let spec = psy_domain.parse_expect_json(exp_raw)?
     let after = capture_page_state_snapshot(mut c)
@@ -997,58 +771,6 @@ pub fn read_resource(
 // Unified dispatcher for ALL 75 MCP tools
 // ---------------------------------------------------------------------------
 
-priv fn is_mutating_tool(name: str) -> bool {
-    name == "cursor_move"
-        || name == "cursor_click"
-        || name == "cursor_drag"
-        || name == "cursor_scroll"
-        || name == "cursor_type"
-        || name == "cursor_batch"
-        || name == "cursor_parallel_drag"
-        || name == "cdp_new_tab"
-        || name == "cdp_close_tab"
-        || name == "cdp_attach_tabs"
-        || name == "cdp_navigate"
-        || name == "cdp_press_key"
-        || name == "cdp_select_option"
-        || name == "fill_form_parallel"
-        || name == "cdp_upload_files"
-        || name == "cdp_windows"
-        || name == "portal_teleport"
-        || name == "mesh_dispatch"
-        || name == "swarm_step"
-        || name == "swarm_run"
-        || name == "swarm_fork"
-        || name == "swarm_relay"
-        || name == "qa_race_test"
-        || name == "qa_chaos_swarm"
-        || name == "policy_set"
-        || name == "fleet_manage"
-        || name == "memory_manage"
-        || name == "playbook_manage"
-        || name == "reflex_manage"
-}
-
-priv fn is_mutating_tool_call(name: str, args: str) -> bool {
-    if name == "trace_control" {
-        let act = psy_domain.ascii_lower(json_str(args, "action", "status"))
-        if act == "status"
-            || act == "verify_receipts"
-            || act == "receipts"
-            || act == "scan_secrets"
-        {
-            return false
-        }
-        if act == "export_proof" {
-            return match json_str_opt(args, "path") {
-                .Some(p) => !p.trim().is_empty(),
-                .None => false,
-            }
-        }
-        return true
-    }
-    is_mutating_tool(name)
-}
 
 /// Enable opt-in OTLP/HTTP JSON export on this Coordinator (Devour / OTLP collectors).
 pub fn configure_otlp(
@@ -1151,12 +873,9 @@ priv fn dispatch_tool_inner(
     args_json: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     c.tool_calls = c.tool_calls + 1
-    let args = normalize_json_obj(args_json)
+    let args = psy_domain.normalize_json_obj(args_json)
 
-    // Enforce Pawl Catch cage gate on subsequent mutating tool calls.
-    if (c.platform.pawl_caged || c.paused) && is_mutating_tool_call(name, args) {
-        fail psy_types.PsyError.policy("pawl_caged: mutating tool '$name' blocked while coordinator is caged/paused; call swarm_resume to clear")
-    }
+    enforce_control_gate(c, name, args)?
 
     // Pool & cursor actions (15 tools)
     if name == "pool_init" { return tool_pool_init(mut c, args)? }

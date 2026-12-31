@@ -1,0 +1,52 @@
+namespace psy_domain
+
+priv fn lease(cursor_id: str, owner: str, expires_at_ms: Option<i64>) -> psy_types.CursorLease {
+    psy_types.CursorLease { cursor_id: cursor_id.clone(), owner: owner.clone(), window_key: "w", expires_at_ms }
+}
+
+test "a cursor has one lease, which its agent can renew and others cannot take" {
+    let t = LeaseTable.new()
+    t.grant(lease("c1", "a", .Some(10)))?
+    t.grant(lease("c1", "a", .Some(20)))?
+    assert t.len() == 1 && t.all()[0].expires_at_ms == .Some(20)
+    let taken = try t.grant(lease("c1", "b", .None))
+    match taken {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.kind == .LeaseConflict,
+    }
+    assert t.expire(19).is_empty()
+    assert t.expire(20) == ["c1"]
+    t.grant(lease("c1", "b", .None))?
+    assert t.holder("c1") == .Some("b")
+}
+
+test "release needs a filter and frees only what matches all of them" {
+    let t = LeaseTable.new()
+    t.grant(lease("c1", "a", .None))?
+    t.grant(lease("c2", "a", .None))?
+    t.grant(lease("c3", "b", .None))?
+    assert t.release(.None, .None).is_empty()
+    assert t.release(.Some("c1"), .Some("b")).is_empty()
+    assert t.release(.None, .Some("a")).len() == 2
+    assert t.release(.Some("c3"), .None).len() == 1 && t.len() == 0
+}
+
+test "access is checked only while leases are enforced" {
+    let t = LeaseTable.new()
+    let l = lease("c1", "a", .None)
+    l.bounds = .Some(psy_types.RegionBounds.new(0.0, 0.0, 10.0, 10.0))
+    t.grant(l)?
+    let outside: Option<psy_types.Point2D> = .Some(psy_types.Point2D { x: 50.0, y: 5.0 })
+    t.check_access("c1", "b", outside)?
+    t.enforced = true
+    t.check_access("c1", "a", .None)?
+    t.check_access("c2", "b", outside)?
+    match try t.check_access("c1", "b", .None) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.kind == .LeaseConflict,
+    }
+    match try t.check_access("c1", "a", outside) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.kind == .PermissionDenied,
+    }
+}

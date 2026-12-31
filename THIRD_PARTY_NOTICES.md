@@ -6,11 +6,11 @@
 
 | Package | Source | License | `caps` | Pinned `rev` | `package.lock` Hash |
 |---|---|---|---|---|---|
-| `inet` | [`adonm/blood-inet`](https://github.com/adonm/blood-inet) | Apache-2.0 | `[]` | `90bcd21bba2a2b78d6f15814ec408ef609c370a9` | `blake3:4f0624e7bfd6ddd14c8f23c2b058d87eb281dcd69bd1a07c84078b4eb851eb72` |
-| `bm25` | [`adonm/blood-bm25`](https://github.com/adonm/blood-bm25) | Apache-2.0 | `[]` | `48d41c2d009e4bb7f59224abda11af0fd1e08025` | `blake3:66f85887ccd9da43d9ce7b7ef195646235276c103635dfa0e996f02245fbeea7` |
-| `bitmap` | [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, transitive via `bm25`) | Apache-2.0 / MIT | `[]` | `427981f4d5a53da52eaa1f70b75170bd23c2de46` (`v0.0.25`) | `blake3:7600e5606309f59dd59fa4f678a80b28fc21673d99acbc166e5b32b54bf465ba` |
-| `hnsw` | [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) | Apache-2.0 | `[.Scheduler]` | `7bd304ba85d385d1e160ff39ef82299d65bdde99` | `blake3:c46462f73e5fe5ae6dba7095fee3bde5936a8044ea770775889b18a9be74e8ed` |
-| `raft` | [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (`core`) | MIT | `[]` | `3b460e93e25a41509f4935d1b3924e8d1c649d50` (`v0.2.0`) | `blake3:ac8a21a00917af205d516a18d18698393c5b76769aadbdd4e32ada3431c9aff9` |
+| `inet` | [`adonm/blood-inet`](https://github.com/adonm/blood-inet) | Apache-2.0 | `[]` | `7ef0e226cd6de7080156aa8fcfcbb66c4da00389` | `blake3:587926913e47f02f312d175addf9718b566fb9dd55fa86e04a07a349901deb06` |
+| `bm25` | [`adonm/blood-bm25`](https://github.com/adonm/blood-bm25) | Apache-2.0 | `[]` | `dcaea5c02409d3add74d3dfb348b6ec8a770f5f3` | `blake3:329f1d6353cb58488f2003814cd5b17972e2a0ffdf62962c7fe5794b30fdddd6` |
+| `bitmap` | [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, transitive via `bm25`) | Apache-2.0 / MIT | `[]` | `c3b7430d145ebedb7248e0b92a86780d14c8c211` (`v0.0.28`) | `blake3:8e82f79bd3e3570821c5c9a86123cf224414f2e9c7d373b2c42a34643903e0b9` |
+| `hnsw` | [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) | Apache-2.0 | `[.Scheduler]` | `aceadcfaf4a5d582563a25ef18674978c893a7dc` | `blake3:e9e4c340fc75eb499a00150122d654e5771fcd37a931722b9788e1a12b20e6c2` |
+| `raft` | [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (`core`) | MIT | `[]` | `2de70569652158bcdc1c55fd11ed5f23081852b2` (`v0.2.0`) | `blake3:ac8a21a00917af205d516a18d18698393c5b76769aadbdd4e32ada3431c9aff9` |
 | `yamux` | [`AnonJon/blood-yamux`](https://github.com/AnonJon/blood-yamux) (`core`) | MIT | `[]` | `341199ccc72225107a70cfd34cde9787ba595cb0` (`v0.1.0`) | `blake3:40137f696246cf18633f978968d8fefb58860383cfde5270ef68710469b2f4e9` |
 
 ## Integrated External Tools (Wave 0, Phase 2, Phase 3 & Phase 4 Adapters)
@@ -23,7 +23,7 @@ These projects are invoked as external processes/protocols or CI tooling and are
 | [`Thimorrow/bloodwright`](https://github.com/Thimorrow/bloodwright) | Apache-2.0 | Multi-engine browser automation via NDJSON stdio pipe |
 | [`fahmiirsyadk/devour`](https://github.com/fahmiirsyadk/devour) | MIT | Local OTLP/Prometheus observability collector |
 | [`Zero-State-LLC/pawl-blood`](https://github.com/Zero-State-LLC/pawl-blood) | Apache-2.0 | CI ratchet & protected-file tamper guard |
-| [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) | MIT | `v0.8.0` (`341635f144fa0049bc76859ac5d7e3eca64678c3`) — optional branchable versioned DB CLI adapter (`memory_manage branch_*`) |
+| [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) | MIT | `v0.9.0` (`cf041c6ad07fe1f3896c1820984cc6dc4e6d0013`) — optional branchable versioned DB CLI adapter (`memory_manage branch_*`) |
 | [`ribelo/argos`](https://github.com/ribelo/argos) | MIT | `2e6b2188af0c9eba86fdf712c5d9409f7909e9ae` — optional headless Wayland WM & MCP adapter (`bwl` FFI kept external) |
 | [`robzilla1738/blood-computer-use`](https://github.com/robzilla1738/blood-computer-use) | MIT | `235c3af9a2e2d3779826f78eca81b601e44259f5` — optional background macOS app control adapter (ObjC FFI kept external) |
 | [`ryuzcorp/blade`](https://github.com/ryuzcorp/blade) | Apache-2.0 | `1f50511c74fcb0984b67ef1f69b906da46817cde` — optional durable actor runtime adapter (vendored TLS/HTTP kept external) |
