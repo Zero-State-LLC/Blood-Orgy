@@ -25,7 +25,7 @@ pub fn tool_pool_init(
     }
     if psy_domain.json_str_opt(args, "cdp_mode") is .Some(cm) {
         if !cm.trim().is_empty() {
-            c.cdp_mode = cm.trim()
+            c.browser.cdp_mode = cm.trim()
         }
     }
     if psy_domain.json_bool_opt(args, "enable_multitouch") is .Some(mt) {
@@ -37,9 +37,8 @@ pub fn tool_pool_init(
     if psy_domain.json_str_opt(args, "cdp_url") is .Some(u) {
         let trimmed = u.trim()
         if !trimmed.is_empty() {
-            c.cdp_url = .Some(trimmed.clone())
+            c.browser.point_at(trimmed)
             c.target.cdp_url = .Some(trimmed.clone())
-            c.cdp_pool = .Some(psy_net.CdpPool.new(trimmed))
         }
     }
     c.target = parse_target_override(c, args)
@@ -79,7 +78,7 @@ pub fn tool_pool_init(
         }
     }
 
-    if c.cdp_url.is_some() {
+    if c.browser.cdp_url.is_some() {
         let _ = ensure_cdp_connected(mut c)
     }
     c.pool_active = true
@@ -97,22 +96,12 @@ pub fn tool_pool_capabilities(c: Coordinator, args: str) -> str needs { std.sys.
 }
 
 pub fn tool_pool_close(mut c: Coordinator) -> str needs { std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Process } {
-    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-    match move sess_opt {
-        .Some(s) => s.close(),
-        .None => {}
-    }
-    let bw_opt = std.mem.replace(mut c.bw_session, .None)
-    match move bw_opt {
-        .Some(s) => s.close(),
-        .None => {}
-    }
+    c.browser.disconnect()
     let closed_cursors = c.cursors.len()
     let closed_leases = c.leases.len()
     c.cursors = []
     c.leases.clear()
     c.pool_active = false
-    c.overlay_injected = false
     c.control.drop_cursors()
     c.mock_backend.reset()
     let _ = c.mpx_backend.build_cleanup_commands()
@@ -134,28 +123,15 @@ pub fn tool_cursor_move(
 
     let mode = "mock"
     let warn_opt: Option<str> = .None
-    if c.cdp_session.is_some() {
-        check_cdp_available_or_fail(mut c)?
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.move_xy(x, y)
-                let became_closed = !s.is_available()
-                put_cdp_session(mut c, move s)
-                match res {
-                    .Ok(_) => { mode = "cdp" },
-                    .Err(e) => {
-                        if became_closed {
-                            c.last_dom_elements_json = "[]"
-                            c.last_dom_url = ""
-                            fail e
-                        }
-                        warn_opt = .Some(e.message)
-                    },
-                }
+    if c.browser.has_cdp() {
+        check_cdp_available_or_fail(c)?
+        let moved = try { c.browser.with_cdp { mut s => s.move_xy(x, y)? } }
+        match moved {
+            .Ok(_) => { mode = "cdp" },
+            .Err(e) => {
+                if c.browser.cdp_is_closed() { fail e }
+                warn_opt = .Some(e.message)
             },
-            .None => {},
         }
     }
     let mr = c.mock_backend.move_cursor(slot, target, x, y, mode)
@@ -215,23 +191,8 @@ pub fn tool_cursor_click(
     let resolved_y = y_opt
     let smart_json = "null"
     if intent_opt is .Some(intent_str) {
-        let dom_raw = c.last_dom_elements_json.clone()
-        if c.cdp_session.is_some() {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let d_res = try s.snapshot_dom(true, 120)
-                    put_cdp_session(mut c, move s)
-                    if d_res is .Ok(djson) {
-                        dom_raw = djson.clone()
-                        c.last_dom_elements_json = djson
-                    }
-                },
-                .None => {},
-            }
-        }
-        let dom_els = parse_dom_elements_from_json(dom_raw)
+        c.browser.refresh_elements(120)
+        let dom_els = parse_dom_elements_from_json(c.browser.page.elements_json)
         let cands: Vec<psy_domain.IntentCandidate> = []
         for i in 0..dom_els.len() {
             let de = dom_els[i]
@@ -262,16 +223,11 @@ pub fn tool_cursor_click(
     }
 
     // Optional clean pre-click screenshot for SSIM visual critic
-    let before_png: Option<Vec<u8>> = if verify_visual && c.cdp_session.is_some() {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let r = try s.capture_screenshot_png(true)
-                put_cdp_session(mut c, move s)
-                match r { .Ok(b) => .Some(b), .Err(_) => .None }
-            },
-            .None => .None,
+    let before_png: Option<Vec<u8>> = if verify_visual && c.browser.has_cdp() {
+        let shot = c.browser.with_cdp { mut s => try s.capture_screenshot_png(true) }
+        match move shot {
+            .Some(.Ok(png)) => .Some(png),
+            _ => .None,
         }
     } else { .None }
 
@@ -281,39 +237,21 @@ pub fn tool_cursor_click(
     }
 
     let mode = "mock"
-    if c.cdp_session.is_some() {
-        check_cdp_available_or_fail(mut c)?
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let cdp_res = try {
-                    if click_target is .Some(tgt) {
-                        s.click_selector_or_ref(tgt)?
-                        "cdp_ref"
-                    } else if resolved_x is .Some(xv) && resolved_y is .Some(yv) {
-                        s.click_xy(xv, yv, button, clicks)?
-                        "cdp_xy"
-                    } else {
-                        "cdp_skipped"
-                    }
-                }
-                let became_closed = !s.is_available()
-                put_cdp_session(mut c, move s)
-                match cdp_res {
-                    .Ok(m) => { mode = m },
-                    .Err(e) => {
-                        if became_closed {
-                            c.last_dom_elements_json = "[]"
-                            c.last_dom_url = ""
-                        }
-                        fail e
-                    },
-                }
-            },
-            .None => {},
+    if c.browser.has_cdp() {
+        check_cdp_available_or_fail(c)?
+        let clicked = c.browser.with_cdp { mut s =>
+            if click_target is .Some(tgt) {
+                s.click_selector_or_ref(tgt)?
+                "cdp_ref"
+            } else if resolved_x is .Some(xv) && resolved_y is .Some(yv) {
+                s.click_xy(xv, yv, button, clicks)?
+                "cdp_xy"
+            } else {
+                "cdp_skipped"
+            }
         }
-    } else if c.bw_session.is_some() {
+        mode = clicked ?? mode
+    } else if c.browser.has_bloodwright() {
         if click_target is .Some(tgt) {
             let _ = bw_click(mut c, tgt, clicks)?
             mode = "bloodwright"
@@ -327,23 +265,15 @@ pub fn tool_cursor_click(
     c.heatmap.record(hx, hy, 1.0, "click", .Some(slot.cursor_id.clone()))
 
     let ssim_json = "null"
-    if before_png is .Some(b_bytes) && c.cdp_session.is_some() {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let r = try s.capture_screenshot_png(true)
-                put_cdp_session(mut c, move s)
-                if r is .Ok(a_bytes) {
-                    let ia = try psy_vision.decode_png_to_rgb(b_bytes.view_of())
-                    let ib = try psy_vision.decode_png_to_rgb(a_bytes.view_of())
-                    if ia is .Ok(img_a) && ib is .Ok(img_b) {
-                        let sr = psy_vision.ssim_dhash(img_a, img_b, 12)
-                        ssim_json = "{\"ssim\":${sr.ssim},\"dhash_distance\":${sr.dhash_distance}}"
-                    }
-                }
-            },
-            .None => {},
+    if before_png is .Some(b_bytes) && c.browser.has_cdp() {
+        let shot = c.browser.with_cdp { mut s => try s.capture_screenshot_png(true) }
+        if shot is .Some(.Ok(a_bytes)) {
+            let ia = try psy_vision.decode_png_to_rgb(b_bytes.view_of())
+            let ib = try psy_vision.decode_png_to_rgb(a_bytes.view_of())
+            if ia is .Ok(img_a) && ib is .Ok(img_b) {
+                let sr = psy_vision.ssim_dhash(img_a, img_b, 12)
+                ssim_json = "{\"ssim\":${sr.ssim},\"dhash_distance\":${sr.dhash_distance}}"
+            }
         }
     }
 
@@ -375,28 +305,10 @@ pub fn tool_cursor_drag(
     let target = parse_target_override(c, args)
     let spec = psy_types.DragSpec { cursor_id: slot.cursor_id.clone(), from_x, from_y, to_x, to_y, steps, duration_ms, button: button.clone() }
     let mode = "mock"
-    if c.cdp_session.is_some() {
-        check_cdp_available_or_fail(mut c)?
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.drag_xy(from_x, from_y, to_x, to_y, steps, button)
-                let became_closed = !s.is_available()
-                put_cdp_session(mut c, move s)
-                match res {
-                    .Ok(_) => { mode = "cdp" },
-                    .Err(e) => {
-                        if became_closed {
-                            c.last_dom_elements_json = "[]"
-                            c.last_dom_url = ""
-                        }
-                        fail e
-                    },
-                }
-            },
-            .None => {},
-        }
+    if c.browser.has_cdp() {
+        check_cdp_available_or_fail(c)?
+        let _ = c.browser.with_cdp { mut s => s.drag_xy(from_x, from_y, to_x, to_y, steps, button)? }
+        mode = "cdp"
     }
     let mr = c.mock_backend.drag(slot, target, spec, mode)
     update_cursor_pos(mut c, slot.cursor_id, to_x, to_y)
@@ -419,28 +331,10 @@ pub fn tool_cursor_scroll(
     let target = parse_target_override(c, args)
 
     let mode = "mock"
-    if c.cdp_session.is_some() {
-        check_cdp_available_or_fail(mut c)?
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.scroll_xy(x, y, dx, dy)
-                let became_closed = !s.is_available()
-                put_cdp_session(mut c, move s)
-                match res {
-                    .Ok(_) => { mode = "cdp" },
-                    .Err(e) => {
-                        if became_closed {
-                            c.last_dom_elements_json = "[]"
-                            c.last_dom_url = ""
-                        }
-                        fail e
-                    },
-                }
-            },
-            .None => {},
-        }
+    if c.browser.has_cdp() {
+        check_cdp_available_or_fail(c)?
+        let _ = c.browser.with_cdp { mut s => s.scroll_xy(x, y, dx, dy)? }
+        mode = "cdp"
     }
     let mr = c.mock_backend.scroll(slot, target, x, y, dx, dy, mode)
     update_cursor_pos(mut c, slot.cursor_id, x, y)
@@ -472,40 +366,22 @@ pub fn tool_cursor_type(
     }
 
     let mode = "mock"
-    if c.cdp_session.is_some() {
-        check_cdp_available_or_fail(mut c)?
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try {
-                    if ref_opt is .Some(r) {
-                        let _ = s.fill_element(r, text)?
-                        "cdp_fill"
-                    } else {
-                        if x_opt is .Some(xv) && y_opt is .Some(yv) {
-                            s.click_xy(xv, yv, "left", 1)?
-                        }
-                        s.type_text(text)?
-                        "cdp_type"
-                    }
+    if c.browser.has_cdp() {
+        check_cdp_available_or_fail(c)?
+        let typed = c.browser.with_cdp { mut s =>
+            if ref_opt is .Some(r) {
+                let _ = s.fill_element(r, text)?
+                "cdp_fill"
+            } else {
+                if x_opt is .Some(xv) && y_opt is .Some(yv) {
+                    s.click_xy(xv, yv, "left", 1)?
                 }
-                let became_closed = !s.is_available()
-                put_cdp_session(mut c, move s)
-                match res {
-                    .Ok(m) => { mode = m },
-                    .Err(e) => {
-                        if became_closed {
-                            c.last_dom_elements_json = "[]"
-                            c.last_dom_url = ""
-                        }
-                        fail e
-                    },
-                }
-            },
-            .None => {},
+                s.type_text(text)?
+                "cdp_type"
+            }
         }
-    } else if c.bw_session.is_some() {
+        mode = typed ?? mode
+    } else if c.browser.has_bloodwright() {
         if ref_opt is .Some(tgt) {
             let _ = bw_fill(mut c, tgt, text)?
             mode = "bloodwright"
@@ -959,32 +835,19 @@ pub fn tool_cursor_batch(
             let mode = "mock"
             let warn_opt: Option<str> = .None
             let failed_err: Option<psy_types.PsyError> = .None
-            if c.cdp_session.is_some() {
-                let avail = try check_cdp_available_or_fail(mut c)
+            if c.browser.has_cdp() {
+                let avail = try check_cdp_available_or_fail(c)
                 match avail {
                     .Err(e) => { failed_err = .Some(e) },
                     .Ok(_) => {
-                        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-                        match move sess_opt {
-                            .Some(s_val) => {
-                                let s = move s_val
-                                let res = try s.move_batch_xy(move_pts.view_of())
-                                let became_closed = !s.is_available()
-                                put_cdp_session(mut c, move s)
-                                match res {
-                                    .Ok(_) => { mode = "cdp" },
-                                    .Err(e) => {
-                                        if became_closed {
-                                            c.last_dom_elements_json = "[]"
-                                            c.last_dom_url = ""
-                                            failed_err = .Some(e)
-                                        } else {
-                                            warn_opt = .Some(e.message)
-                                        }
-                                    },
-                                }
+                        let moved = try { c.browser.with_cdp { mut s => s.move_batch_xy(move_pts.view_of())? } }
+                        match moved {
+                            .Ok(_) => { mode = "cdp" },
+                            .Err(e) => if c.browser.cdp_is_closed() {
+                                failed_err = .Some(e)
+                            } else {
+                                warn_opt = .Some(e.message)
                             },
-                            .None => {},
                         }
                     },
                 }
@@ -1010,7 +873,7 @@ pub fn tool_cursor_batch(
                 emit_event(mut c, "cursor_batch_move", .None, "{\"count\":${move_slots.len()},\"mode\":\"$mode\"}")
             }
             let obs_json = if observe {
-                "{\"cursor_count\":${c.cursors.len()},\"last_url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\"}"
+                "{\"cursor_count\":${c.cursors.len()},\"last_url\":\"${psy_domain.escape_json_str(c.browser.page.url)}\"}"
             } else {
                 "null"
             }
@@ -1047,17 +910,8 @@ pub fn tool_cursor_batch(
                 if c.policy.block_destructive && !allow_destr && psy_domain.is_webmcp_destructive(wm_tool, targs) {
                     fail psy_types.PsyError.policy("WebMCP tool '$tname' blocked by SecurityPolicy.block_destructive")
                 }
-                if c.cdp_session.is_some() {
-                    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-                    match move sess_opt {
-                        .Some(s_val) => {
-                let s = move s_val
-                            let wr = try s.call_webmcp_tool(tname, targs)
-                            put_cdp_session(mut c, move s)
-                            match wr { .Ok(v) => v, .Err(e) => fail e }
-                        },
-                        .None => "{\"ok\":false,\"error\":\"no_cdp_session\"}",
-                    }
+                if c.browser.has_cdp() {
+                    c.browser.with_cdp { mut s => s.call_webmcp_tool(tname, targs)? } ?? "{\"ok\":false,\"error\":\"no_cdp_session\"}"
                 } else {
                     "{\"ok\":true,\"mode\":\"mock_webmcp\",\"tool_name\":\"${psy_domain.escape_json_str(tname)}\"}"
                 }
@@ -1082,7 +936,7 @@ pub fn tool_cursor_batch(
         }
     }
     let obs_json = if observe {
-        "{\"cursor_count\":${c.cursors.len()},\"last_url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\"}"
+        "{\"cursor_count\":${c.cursors.len()},\"last_url\":\"${psy_domain.escape_json_str(c.browser.page.url)}\"}"
     } else {
         "null"
     }
@@ -1128,58 +982,49 @@ pub fn tool_cursor_parallel_drag(
 
     // Tier 1: live CDP browser parallel drag
     let cdp_warn: Option<str> = .None
-    if c.cdp_session.is_some() && (preferred == "auto" || preferred == "cdp_browser") {
-        if is_cdp_session_closed(mut c) {
+    if c.browser.has_cdp() && (preferred == "auto" || preferred == "cdp_browser") {
+        if c.browser.cdp_is_closed() {
             return "{\"ok\":false,\"tier\":\"cdp_browser\",\"execution_mode\":\"none\",\"reason\":\"no_live_cdp_tab\",\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\",\"count\":0}"
         }
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let used_mode = "cdp_${psy_domain.escape_json_str(c.cdp_mode)}"
-                let res = try {
-                    if should_try_touch_first(c.cdp_mode) {
-                        match try s.parallel_drag_touch(specs) {
-                            .Ok(d) => {
-                                used_mode = "cdp_touch"
-                                d
-                            },
-                            .Err(te) => {
-                                if !s.is_available() {
-                                    fail te
-                                }
-                                let pd = s.parallel_drag_pointer(specs)?
-                                used_mode = "cdp_pointer_fallback"
-                                pd
-                            },
-                        }
-                    } else {
-                        let pd = s.parallel_drag_pointer(specs)?
-                        used_mode = "cdp_pointer"
-                        pd
+        let touch_first = should_try_touch_first(c.browser.cdp_mode)
+        let used_mode = "cdp_pointer"
+        let dragged = try {
+            c.browser.with_cdp { mut s =>
+                let by_touch: Option<u64> = if touch_first {
+                    match try s.parallel_drag_touch(specs) {
+                        .Ok(d) => .Some(d),
+                        .Err(te) => {
+                            if !s.is_available() { fail te }
+                            .None
+                        },
                     }
+                } else {
+                    .None
                 }
-                let became_closed = !s.is_available()
-                put_cdp_session(mut c, move s)
-                match res {
-                    .Ok(dispatched) => {
-                        for i in 0..specs.len() {
-                            update_cursor_pos(mut c, specs[i].cursor_id, specs[i].to_x, specs[i].to_y)
-                        }
-                        emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"cdp_browser\",\"mode\":\"$used_mode\",\"count\":$dispatched}")
-                        return "{\"ok\":true,\"tier\":\"cdp_browser\",\"execution_mode\":\"$used_mode\",\"count\":$dispatched,\"warning\":null}"
-                    },
-                    .Err(e) => {
-                        if became_closed {
-                            c.last_dom_elements_json = "[]"
-                            c.last_dom_url = ""
-                            return "{\"ok\":false,\"tier\":\"cdp_browser\",\"execution_mode\":\"none\",\"reason\":\"no_live_cdp_tab\",\"error\":\"${psy_domain.escape_json_str(e.message)}\",\"count\":0}"
-                        }
-                        cdp_warn = .Some(e.message)
-                    },
+                if by_touch is .Some(d) {
+                    used_mode = "cdp_touch"
+                    d
+                } else {
+                    if touch_first { used_mode = "cdp_pointer_fallback" }
+                    s.parallel_drag_pointer(specs)?
                 }
+            }
+        }
+        match dragged {
+            .Ok(.Some(dispatched)) => {
+                for i in 0..specs.len() {
+                    update_cursor_pos(mut c, specs[i].cursor_id, specs[i].to_x, specs[i].to_y)
+                }
+                emit_event(mut c, "parallel_drag", .None, "{\"tier\":\"cdp_browser\",\"mode\":\"$used_mode\",\"count\":$dispatched}")
+                return "{\"ok\":true,\"tier\":\"cdp_browser\",\"execution_mode\":\"$used_mode\",\"count\":$dispatched,\"warning\":null}"
             },
-            .None => {},
+            .Ok(.None) => {},
+            .Err(e) => {
+                if c.browser.cdp_is_closed() {
+                    return "{\"ok\":false,\"tier\":\"cdp_browser\",\"execution_mode\":\"none\",\"reason\":\"no_live_cdp_tab\",\"error\":\"${psy_domain.escape_json_str(e.message)}\",\"count\":0}"
+                }
+                cdp_warn = .Some(e.message.clone())
+            },
         }
     }
 
@@ -1230,33 +1075,25 @@ pub fn tool_window_state(
     let want_foveated = psy_domain.ascii_lower(psy_domain.json_str(args, "vision", "")) == "foveated"
     let spatial_wid = psy_domain.json_str(args, "window_id", "0")
 
-    if c.cdp_session.is_some() {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.snapshot_dom(true, 120)
-                put_cdp_session(mut c, move s)
-                if res is .Ok(dom_json) {
-                    let prev_els = parse_dom_elements_from_json(c.last_dom_elements_json)
-                    let cur_els = parse_dom_elements_from_json(dom_json)
-                    let ax_diff = psy_domain.diff_snapshots(prev_els.view_of(), cur_els.view_of())
-                    let ax_delta = ax_diff.added.len() + ax_diff.removed.len() + ax_diff.changed.len()
-                    if ax_delta > 0u64 || (want_spatial && cur_els.len() > 0u64) {
-                        c.platform.last_ax_delta_count = c.platform.last_ax_delta_count + (if ax_delta > 0u64 { ax_delta } else { 1u64 })
-                    }
-                    c.last_dom_elements_json = dom_json.clone()
-                    let extra_sp = if want_spatial { ",\"spatial_nodes\":${platform_spatial_nodes_json(dom_json, spatial_wid)}" } else { "" }
-                    let extra_fv = if want_foveated { ",\"foveated\":${platform_foveated_plan_json(mut c, args, dom_json)}" } else { "" }
-                    return "{\"ok\":true,\"mode\":\"cdp\",\"window_key\":\"${psy_domain.escape_json_str(target.window_key())}\",\"elements\":$dom_json$extra_sp$extra_fv}"
-                }
-            },
-            .None => {},
+    if c.browser.has_cdp() {
+        let seen = c.browser.with_cdp { mut s => try s.snapshot_dom(true, 120) }
+        if seen is .Some(.Ok(dom_json)) {
+            let prev_els = parse_dom_elements_from_json(c.browser.page.elements_json)
+            let cur_els = parse_dom_elements_from_json(dom_json)
+            let ax_diff = psy_domain.diff_snapshots(prev_els.view_of(), cur_els.view_of())
+            let ax_delta = ax_diff.added.len() + ax_diff.removed.len() + ax_diff.changed.len()
+            if ax_delta > 0u64 || (want_spatial && cur_els.len() > 0u64) {
+                c.platform.last_ax_delta_count = c.platform.last_ax_delta_count + (if ax_delta > 0u64 { ax_delta } else { 1u64 })
+            }
+            c.browser.saw_elements(dom_json)
+            let extra_sp = if want_spatial { ",\"spatial_nodes\":${platform_spatial_nodes_json(dom_json, spatial_wid)}" } else { "" }
+            let extra_fv = if want_foveated { ",\"foveated\":${platform_foveated_plan_json(mut c, args, dom_json)}" } else { "" }
+            return "{\"ok\":true,\"mode\":\"cdp\",\"window_key\":\"${psy_domain.escape_json_str(target.window_key())}\",\"elements\":$dom_json$extra_sp$extra_fv}"
         }
     }
     let mr = c.mock_backend.get_window_state(slot, target, inc_shot, tree_fmt, since_opt)
-    let extra_sp = if want_spatial { ",\"spatial_nodes\":${platform_spatial_nodes_json(c.last_dom_elements_json, spatial_wid)}" } else { "" }
-    let extra_fv = if want_foveated { ",\"foveated\":${platform_foveated_plan_json(mut c, args, c.last_dom_elements_json)}" } else { "" }
+    let extra_sp = if want_spatial { ",\"spatial_nodes\":${platform_spatial_nodes_json(c.browser.page.elements_json, spatial_wid)}" } else { "" }
+    let extra_fv = if want_foveated { ",\"foveated\":${platform_foveated_plan_json(mut c, args, c.browser.page.elements_json)}" } else { "" }
     "{\"ok\":${mr.ok},\"mode\":\"${mr.mode}\",\"state\":${mr.detail_json}$extra_sp$extra_fv}"
 }
 
@@ -1409,17 +1246,8 @@ pub fn tool_cursor_trajectory_plan(
     if apply && pts.len() > 0 {
         let last = pts[pts.len() - 1]
         update_cursor_pos(mut c, slot.cursor_id, last.x, last.y)
-        if c.cdp_session.is_some() {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let res = try s.move_xy(last.x, last.y)
-                    put_cdp_session(mut c, move s)
-                    if res is .Err(e) { fail e }
-                },
-                .None => {},
-            }
+        if c.browser.has_cdp() {
+            let _ = c.browser.with_cdp { mut s => s.move_xy(last.x, last.y)? }
         }
     }
     let parts: Vec<str> = []

@@ -45,6 +45,7 @@ flowchart TB
 | `CdpSession` | `pkg/psy_net/cdp.blood` | explicit close | Live CDP tab session (closed-tab fail-fast) |
 | `BloodwrightSession` | `pkg/psy_net/bloodwright.blood` | `BloodwrightSession.close(move s)` | Native Bloodwright NDJSON stdio pipe agent session (`chromium`/`firefox`/`webkit`) |
 | `AcpSession` | `pkg/psy_net/acp.blood` | `AcpSession.close(move s)` | Byte-buffered UTF-8 NDJSON session across all 6 providers (`agy`/`opencode`/`grok`/`copilot` ACP, native `claude` stream-json, native `codex app-server`), `blood-mcp`, and `xade --mcp-tools` |
+| `BrowserState` | `pkg/psy_coord/browser_state.blood` | `BrowserState.close(move b)` | Browser sessions, page cache, contexts, and network settings |
 | `Coordinator` | `pkg/psy_coord/coord.blood` | `Coordinator.close(move c)` | Root pool, stores, and backend owner |
 | `ParcelSeal` / `MitosisShard` | `pkg/psy_domain/parcel_sightlines.blood` | `split_mitosis` / `merge_mitosis` / `release_parcel` | Compile-time exclusive zone ownership (`caps: []`) |
 | `CartridgeRuntime` | `pkg/psy_domain/starlark_vm.blood` | `CartridgeRuntime.close(move rt)` | Hermetic VM state, `FuelBudget`, SHA-256, lazy cache flag |

@@ -155,7 +155,7 @@ test "2027 cascade, tx batch, room human bubble, and spatial/foveated metadata" 
                 assert hb.contains("\"room_id\":\"war-room\"") && hb.contains("\"human_id\":\"h1\"") && hb.contains("\"display_name\":\"Grace\"")
 
                 // Spatial + foveated extensions on window_state and cdp_snapshot
-                c.last_dom_elements_json = r#"[{"ref":"1","role":"button","tag":"button","name":"Save","x":10,"y":20,"width":80,"height":30}]"#
+                c.browser.page.elements_json = r#"[{"ref":"1","role":"button","tag":"button","name":"Save","x":10,"y":20,"width":80,"height":30}]"#
                 let ws = dispatch_tool(mut c, "window_state", r#"{"spatial":true,"vision":"foveated","window_id":"7"}"#)?
                 assert ws.contains("@w7:e1") && ws.contains("\"foveated\"") && ws.contains("\"tile_count\":1")
 

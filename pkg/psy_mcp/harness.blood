@@ -120,7 +120,7 @@ pub fn run_doctor_with_cfg(
         .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
         .None => "null",
     }
-    let browser_engines = "{\"active\":\"${coord.browser_engine.as_str()}\",\"blood_browser\":$bb_path,\"bloodwright\":$bw_path,\"chromium\":$ch_path,\"lightpanda\":$lp_path}"
+    let browser_engines = "{\"active\":\"${coord.browser.engine.as_str()}\",\"blood_browser\":$bb_path,\"bloodwright\":$bw_path,\"chromium\":$ch_path,\"lightpanda\":$lp_path}"
     let xade_bin = match psy_net.discover_xade() {
         .Some(p) => "\"${psy_domain.escape_json_str(p)}\"",
         .None => "null",
