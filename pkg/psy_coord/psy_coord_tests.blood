@@ -497,8 +497,8 @@ test "closed CDP session fails fast on cursor actions and clears cached refs" {
         std.test.with_temp_dir("psy_coord_closed_tab_") { root =>
             let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
             let _ = dispatch_tool(mut c, "pool_init", r#"{"count":1}"#) catch { psy_types.PsyError { .. } => "{}" }
-            c.last_dom_elements_json = r#"[{"ref":"e1","x":10,"y":10}]"#
-            c.last_dom_url = "http://example.local"
+            c.browser.page.elements_json = r#"[{"ref":"e1","x":10,"y":10}]"#
+            c.browser.page.url = "http://example.local"
 
             scope {
                 let srv = fork {
@@ -509,7 +509,7 @@ test "closed CDP session fails fast on cursor actions and clears cached refs" {
                     .Ok(sess_val) => {
                         let sess = move sess_val
                         sess.mark_closed(psy_net.CDP_TAB_CLOSED_MSG)
-                        put_cdp_session(mut c, move sess)
+                        c.browser.attach_cdp(move sess)
                         let click_err = try {
                             let _ = tool_cursor_click(mut c, r#"{"cursor_id":"c1","x":10,"y":10}"#)?
                             ""
@@ -517,7 +517,7 @@ test "closed CDP session fails fast on cursor actions and clears cached refs" {
                             psy_types.PsyError { message, .. } => message,
                         }
                         assert click_err.contains("tab was closed")
-                        assert c.last_dom_elements_json == "[]"
+                        assert c.browser.page.elements_json == "[]"
                         let type_err = try {
                             let _ = tool_cursor_type(mut c, r#"{"cursor_id":"c1","text":"hi"}"#)?
                             ""
@@ -597,7 +597,7 @@ test "v9.1.0 depth pass: PBKDF2 120k, RAMP cache invalidation, conformal rolling
             assert bad_pol.is_none() && !bad_pol_chk.allowed
 
             // 5. Rolling conformal residuals, persistent InterventionBudget, and step_latencies_ms
-            c.last_dom_elements_json = r#"[{"ref":"e1","tag":"button","role":"button","name":"Alpha","x":40,"y":40,"width":80,"height":30},{"ref":"e2","tag":"button","role":"button","name":"Beta","x":140,"y":40,"width":80,"height":30}]"#
+            c.browser.page.elements_json = r#"[{"ref":"e1","tag":"button","role":"button","name":"Alpha","x":40,"y":40,"width":80,"height":30},{"ref":"e2","tag":"button","role":"button","name":"Beta","x":140,"y":40,"width":80,"height":30}]"#
             assert c.conformal_residuals.len() == 0u64
             let step1 = tool_swarm_step(mut c, r#"{"goals":[{"cursor_id":"c1","goal":"unrelated nonexistent target"}],"confidence_threshold":0.99}"#)
             assert step1.contains("\"cal_count\":1")
@@ -831,8 +831,8 @@ test "Coordinator tracks browser_engine, bloodwright_connected, and bw_make_targ
         std.test.with_temp_dir("psy_coord_bw_eng_") { dir =>
             let coord = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, dir)
             set_browser_engine(mut coord, .Bloodwright, "firefox")
-            assert coord.browser_engine == .Bloodwright
-            assert coord.bw_sub_engine == "firefox"
+            assert coord.browser.engine == .Bloodwright
+            assert coord.browser.bw_sub_engine == "firefox"
             let st = status_json(mut coord)
             assert st.contains("\"browser_engine\":\"bloodwright\"")
             assert st.contains("\"bloodwright_connected\":false")

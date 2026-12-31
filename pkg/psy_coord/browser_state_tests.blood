@@ -1,0 +1,68 @@
+namespace psy_coord
+
+/// Attach a tab served by a local fake browser, with one page element in the cache.
+priv fn attach_fake_tab(mut c: Coordinator, port: u16) needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    let res = try psy_net.CdpSession.connect("ws://127.0.0.1:$port/devtools/page/1", "t1")
+    match move res {
+        .Ok(s) => c.browser.attach_cdp(move s),
+        .Err(_) => assert false,
+    }
+    c.browser.cdp_url = .Some("http://127.0.0.1:$port")
+    c.browser.page.elements_json = r#"[{"ref":"e1","x":10,"y":10}]"#
+    c.browser.page.url = "http://example.local"
+}
+
+test "browser session goes back after a failure and page elements are forgotten with their browser" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0),
+            std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 4 },
+        ) catch { _ => { assert false; return } }
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener) catch { _ => { assert false; return } }
+        std.test.with_temp_dir("psy_coord_browser_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let failures: Vec<str> = []
+            scope {
+                let srv = fork {
+                    for _ in 0..3 { serve_fake_cdp_handshake(listener) }
+                }
+
+                attach_fake_tab(mut c, port)
+                let refused = try {
+                    c.browser.with_cdp { mut s =>
+                        if s.is_available() { fail psy_types.PsyError.invalid("refused") }
+                    }
+                }
+                if refused is .Ok(_) { failures.push("the failure was lost") }
+                if !c.browser.has_cdp() || c.browser.page.elements_json == "[]" { failures.push("failed call on an open tab") }
+
+                // The fake tab hangs up after a few commands, so one of these fails partway.
+                let died = for _ in 0..8 {
+                    let pressed = try dispatch_tool(mut c, "cdp_press_key", r#"{"key":"Enter"}"#)
+                    if pressed is .Err(_) { break true }
+                } else {
+                    false
+                }
+                if !died { failures.push("the fake tab never closed") }
+                if c.browser.page.elements_json != "[]" { failures.push("tab closed during a call") }
+                if !c.browser.cdp_is_closed() { failures.push("the closed session was not put back") }
+
+                c.browser.drop_closed_cdp()
+                attach_fake_tab(mut c, port)
+                let _ = try dispatch_tool(mut c, "pool_close", "{}")
+                if c.browser.page.elements_json != "[]" { failures.push("pool_close") }
+
+                attach_fake_tab(mut c, port)
+                let _ = try dispatch_tool(mut c, "pool_init", r#"{"count":1,"cdp_url":"http://127.0.0.1:1"}"#)
+                if c.browser.has_cdp() { failures.push("still attached to the old browser") }
+                if c.browser.page.elements_json != "[]" { failures.push("changed browser") }
+
+                let _ = tool_pool_close(mut c)
+                let _ = srv.join_ok()
+            }
+            c.close()
+            assert failures.view_of() == []
+        }?
+    }
+}

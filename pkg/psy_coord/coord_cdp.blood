@@ -1,46 +1,10 @@
 namespace psy_coord
 
-/// Returns `true` if a CDP session is attached and has been marked closed.
-pub fn is_cdp_session_closed(mut c: Coordinator) -> bool needs { std.sys.Net, std.sys.Random } {
-    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-    match move sess_opt {
-        .Some(s_val) => {
-            let closed = !s_val.is_available()
-            put_cdp_session(mut c, move s_val)
-            if closed {
-                c.last_dom_elements_json = "[]"
-                c.last_dom_url = ""
-            }
-            closed
-        },
-        .None => false,
-    }
-}
-
-/// Fail fast with `CDP_TAB_CLOSED_MSG` if the attached CDP tab is closed,
-/// clearing cached DOM refs so stale refs are never reused on another tab or desktop.
-pub fn check_cdp_available_or_fail(
-    mut c: Coordinator,
-) needs { std.sys.Net, std.sys.Random } fails { psy_types.PsyError } {
-    if is_cdp_session_closed(mut c) {
+/// Fail fast with `CDP_TAB_CLOSED_MSG` if the attached CDP tab is closed.
+/// `BrowserState` has already forgotten that tab's elements and URL.
+pub fn check_cdp_available_or_fail(c: Coordinator) fails { psy_types.PsyError } {
+    if c.browser.cdp_is_closed() {
         fail psy_types.PsyError.net(psy_net.CDP_TAB_CLOSED_MSG)
-    }
-}
-
-/// Drop a closed CDP session so a fresh attach can reconnect cleanly.
-pub fn drop_closed_cdp_session(mut c: Coordinator) needs { std.sys.Net, std.sys.Random } {
-    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-    match move sess_opt {
-        .Some(s_val) => {
-            if s_val.is_available() {
-                put_cdp_session(mut c, move s_val)
-            } else {
-                s_val.close()
-                c.last_dom_elements_json = "[]"
-                c.last_dom_url = ""
-            }
-        },
-        .None => {},
     }
 }
 
@@ -49,8 +13,8 @@ pub fn tool_cdp_list_tabs(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
     let url_opt: Option<str> = match psy_domain.json_str_opt(args, "cdp_url") {
-        .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u.trim()) },
-        .None => c.cdp_url.clone(),
+        .Some(u) => if u.trim().is_empty() { c.browser.cdp_url.clone() } else { Option.Some(u.trim()) },
+        .None => c.browser.cdp_url.clone(),
     }
     let .Some(url) = url_opt else {
         return "{\"ok\":true,\"connected\":false,\"tabs\":[],\"note\":\"no cdp_url configured\"}"
@@ -70,8 +34,8 @@ pub fn tool_cdp_new_tab(
     let target_url = psy_domain.json_str(args, "url", "about:blank")
     psy_domain.enforce_url_policy(target_url, c.policy)?
     let cdp_opt: Option<str> = match psy_domain.json_str_opt(args, "cdp_url") {
-        .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u.trim()) },
-        .None => c.cdp_url.clone(),
+        .Some(u) => if u.trim().is_empty() { c.browser.cdp_url.clone() } else { Option.Some(u.trim()) },
+        .None => c.browser.cdp_url.clone(),
     }
     let .Some(cdp_base) = cdp_opt else {
         return "{\"ok\":false,\"error\":\"no cdp_url configured\",\"url\":\"${psy_domain.escape_json_str(target_url)}\"}"
@@ -83,10 +47,10 @@ pub fn tool_cdp_new_tab(
             next.cdp_target_id = .Some(tab.id.clone())
             let _ = std.mem.replace(mut c.cursors[idx], next)
         }
-        if c.cdp_pool is .Some(pool) {
+        if c.browser.cdp_pool is .Some(pool) {
             let p_owned = pool.clone()
             p_owned.assign_cursor(cid, tab.id)
-            c.cdp_pool = .Some(p_owned)
+            c.browser.cdp_pool = .Some(p_owned)
         }
     }
     "{\"ok\":true,\"tab\":${std.json.encode(tab)}}"
@@ -101,8 +65,8 @@ pub fn tool_cdp_close_tab(
         fail psy_types.PsyError.invalid("cdp_close_tab requires 'target_id'")
     }
     let cdp_opt: Option<str> = match psy_domain.json_str_opt(args, "cdp_url") {
-        .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u.trim()) },
-        .None => c.cdp_url.clone(),
+        .Some(u) => if u.trim().is_empty() { c.browser.cdp_url.clone() } else { Option.Some(u.trim()) },
+        .None => c.browser.cdp_url.clone(),
     }
     let .Some(cdp_base) = cdp_opt else {
         return "{\"ok\":false,\"error\":\"no cdp_url configured\",\"target_id\":\"${psy_domain.escape_json_str(tid)}\"}"
@@ -125,18 +89,17 @@ pub fn tool_cdp_attach_tabs(
     if psy_domain.json_str_opt(args, "cdp_url") is .Some(u) {
         let t = u.trim()
         if !t.is_empty() {
-            c.cdp_url = .Some(t.clone())
+            c.browser.point_at(t)
             c.target.cdp_url = .Some(t.clone())
-            c.cdp_pool = .Some(psy_net.CdpPool.new(t))
         }
     }
     if psy_domain.json_str_opt(args, "mode") is .Some(m) {
-        if !m.trim().is_empty() { c.cdp_mode = m.trim() }
+        if !m.trim().is_empty() { c.browser.cdp_mode = m.trim() }
     }
-    let .Some(base_url) = c.cdp_url.clone() else {
+    let .Some(base_url) = c.browser.cdp_url.clone() else {
         return "{\"ok\":false,\"attached\":0,\"error\":\"no cdp_url configured\"}"
     }
-    let pool = match c.cdp_pool {
+    let pool = match c.browser.cdp_pool {
         .Some(p) => p.clone(),
         .None => psy_net.CdpPool.new(base_url),
     }
@@ -165,18 +128,18 @@ pub fn tool_cdp_attach_tabs(
             attached = attached + 1
         }
     }
-    c.cdp_pool = .Some(pool)
-    drop_closed_cdp_session(mut c)
+    c.browser.cdp_pool = .Some(pool)
+    c.browser.drop_closed_cdp()
     let connected = ensure_cdp_connected(mut c)
     emit_event(mut c, "cdp_attach_tabs", .None, "{\"attached\":$attached,\"connected\":$connected}")
-    "{\"ok\":true,\"connected\":$connected,\"attached\":$attached,\"mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"assignments\":{${std.text.join(assign_parts, ",")}}}"
+    "{\"ok\":true,\"connected\":$connected,\"attached\":$attached,\"mode\":\"${psy_domain.escape_json_str(c.browser.cdp_mode)}\",\"assignments\":{${std.text.join(assign_parts, ",")}}}"
 }
 
 pub fn tool_cdp_navigate(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
-    check_cdp_available_or_fail(mut c)?
+    check_cdp_available_or_fail(c)?
     let url = psy_domain.json_str(args, "url", "")
     if url.trim().is_empty() {
         fail psy_types.PsyError.invalid("cdp_navigate requires non-empty 'url'")
@@ -190,37 +153,23 @@ pub fn tool_cdp_navigate(
 
     let mode = "offline_record"
     if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.navigate(url)
-                let injected = false
-                let inject_err = ""
-                if res is .Ok(_) {
-                    match try s.inject_overlay(psy_net.INJECTABLE_OVERLAY_JS) {
-                        .Ok(ok) => { injected = ok },
-                        .Err(ie) => { inject_err = ie.message },
-                    }
-                }
-                put_cdp_session(mut c, move s)
-                if injected {
-                    c.overlay_injected = true
-                } else if !inject_err.is_empty() {
-                    emit_event(mut c, "overlay_inject_failed", .None, "{\"url\":\"${psy_domain.escape_json_str(url)}\",\"error\":\"${psy_domain.escape_json_str(inject_err)}\"}")
-                }
-                match res {
-                    .Ok(_) => { mode = "cdp" },
-                    .Err(e) => fail e,
-                }
-            },
-            .None => {},
+        let inject_err = ""
+        let injected = c.browser.with_cdp { mut s =>
+            let _ = s.navigate(url)?
+            match try s.inject_overlay(psy_net.INJECTABLE_OVERLAY_JS) {
+                .Ok(_) => {},
+                .Err(ie) => { inject_err = ie.message },
+            }
         }
-    } else if c.bw_session.is_some() {
+        if !inject_err.is_empty() {
+            emit_event(mut c, "overlay_inject_failed", .None, "{\"url\":\"${psy_domain.escape_json_str(url)}\",\"error\":\"${psy_domain.escape_json_str(inject_err)}\"}")
+        }
+        if injected.is_some() { mode = "cdp" }
+    } else if c.browser.has_bloodwright() {
         let _ = bw_navigate(mut c, url)?
         mode = "bloodwright"
     }
-    c.last_dom_url = url.clone()
+    if !c.browser.cdp_is_closed() { c.browser.page.url = url.clone() }
     let expect_json = match evaluate_optional_expect(mut c, args, before_snap)? {
         .Some(ej) => ej,
         .None => "null",
@@ -233,7 +182,7 @@ pub fn tool_cdp_snapshot(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
-    check_cdp_available_or_fail(mut c)?
+    check_cdp_available_or_fail(c)?
     let fmt = psy_domain.ascii_lower(psy_domain.json_str(args, "format", "json"))
     let max_els = psy_domain.json_u64(args, "max_elements", c.tuning.max_elements_per_snapshot)
     let interactive_only = psy_domain.json_bool(args, "interactive_only", false)
@@ -248,67 +197,57 @@ pub fn tool_cdp_snapshot(
     let spatial_wid = psy_domain.json_str(args, "window_id", "0")
 
     let mode = "offline"
-    let prev_dom_elements_json = c.last_dom_elements_json.clone()
-    let elements_json = c.last_dom_elements_json.clone()
+    let prev_dom_elements_json = c.browser.page.elements_json.clone()
+    let elements_json = c.browser.page.elements_json.clone()
     let webmcp_json = "[]"
     let ax_text = ""
-    let page_url = c.last_dom_url.clone()
+    let page_url = c.browser.page.url.clone()
     let snap_warnings: Vec<str> = []
 
     if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try {
-                    let djson = s.snapshot_dom(interactive_only, max_els)?
-                    let u = match try s.evaluate_js("location.href", false) {
+        let known_url = c.browser.page.url.clone()
+        let res = try {
+            c.browser.with_cdp { mut s =>
+                let djson = s.snapshot_dom(interactive_only, max_els)?
+                let u = match try s.evaluate_js("location.href", false) {
+                    .Ok(v) => v,
+                    .Err(e) => { snap_warnings.push("location.href: ${e.message}"); known_url.clone() },
+                }
+                let t = match try s.evaluate_js("document.title", false) {
+                    .Ok(v) => v,
+                    .Err(e) => { snap_warnings.push("document.title: ${e.message}"); "" },
+                }
+                let wm = if include_webmcp || fmt == "webmcp" {
+                    match try s.snapshot_webmcp() {
                         .Ok(v) => v,
-                        .Err(e) => { snap_warnings.push("location.href: ${e.message}"); c.last_dom_url.clone() },
+                        .Err(e) => { snap_warnings.push("webmcp: ${e.message}"); "[]" },
                     }
-                    let t = match try s.evaluate_js("document.title", false) {
+                } else {
+                    "[]"
+                }
+                let ax = if fmt == "ax_compact" {
+                    match try s.snapshot_ax_compact(interactive_only, sel_filter) {
                         .Ok(v) => v,
-                        .Err(e) => { snap_warnings.push("document.title: ${e.message}"); "" },
+                        .Err(e) => { snap_warnings.push("ax_compact: ${e.message}"); "" },
                     }
-                    let wm = if include_webmcp || fmt == "webmcp" {
-                        match try s.snapshot_webmcp() {
-                            .Ok(v) => v,
-                            .Err(e) => { snap_warnings.push("webmcp: ${e.message}"); "[]" },
-                        }
-                    } else {
-                        "[]"
-                    }
-                    let ax = if fmt == "ax_compact" {
-                        match try s.snapshot_ax_compact(interactive_only, sel_filter) {
-                            .Ok(v) => v,
-                            .Err(e) => { snap_warnings.push("ax_compact: ${e.message}"); "" },
-                        }
-                    } else {
-                        ""
-                    }
-                    (djson, u, t, wm, ax)
+                } else {
+                    ""
                 }
-                put_cdp_session(mut c, move s)
-                for wi in 0..snap_warnings.len() {
-                    emit_event(mut c, "cdp_snapshot_warning", .None, "{\"warning\":\"${psy_domain.escape_json_str(snap_warnings[wi])}\"}")
-                }
-                match res {
-                    .Ok(tup) => {
-                        elements_json = tup.0.clone()
-                        page_url = tup.1.clone()
-                        let _ = tup.2
-                        webmcp_json = tup.3
-                        ax_text = tup.4
-                        c.last_dom_elements_json = tup.0
-                        c.last_dom_url = tup.1
-                        mode = "cdp"
-                    },
-                    .Err(e) => fail e,
-                }
-            },
-            .None => {},
+                (djson, u, t, wm, ax)
+            }
         }
-    } else if c.bw_session.is_some() {
+        for wi in 0..snap_warnings.len() {
+            emit_event(mut c, "cdp_snapshot_warning", .None, "{\"warning\":\"${psy_domain.escape_json_str(snap_warnings[wi])}\"}")
+        }
+        if move res? is .Some((djson, u, _, wm, ax)) {
+            elements_json = djson.clone()
+            page_url = u.clone()
+            webmcp_json = wm
+            ax_text = ax
+            c.browser.page = PageCache { elements_json: djson, url: u }
+            mode = "cdp"
+        }
+    } else if c.browser.has_bloodwright() {
         let bw_tup = bw_snapshot(mut c, fmt != "delta")?
         elements_json = bw_tup.0
         page_url = bw_tup.1
@@ -367,7 +306,7 @@ pub fn tool_cdp_press_key(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
-    check_cdp_available_or_fail(mut c)?
+    check_cdp_available_or_fail(c)?
     let key = psy_domain.json_str(args, "key", "")
     if key.is_empty() {
         fail psy_types.PsyError.invalid("cdp_press_key requires 'key'")
@@ -379,17 +318,9 @@ pub fn tool_cdp_press_key(
     }
     let mode = "offline"
     if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.press_key(key)
-                put_cdp_session(mut c, move s)
-                match res { .Ok(_) => { mode = "cdp" }, .Err(e) => fail e }
-            },
-            .None => {},
-        }
-    } else if c.bw_session.is_some() {
+        let _ = c.browser.with_cdp { mut s => s.press_key(key)? }
+        mode = "cdp"
+    } else if c.browser.has_bloodwright() {
         let _ = bw_press(mut c, psy_domain.json_str(args, "selector", "body"), key)?
         mode = "bloodwright"
     }
@@ -404,7 +335,7 @@ pub fn tool_cdp_select_option(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    check_cdp_available_or_fail(mut c)?
+    check_cdp_available_or_fail(c)?
     let ref_id = psy_domain.json_str(args, "ref", "")
     let value = psy_domain.json_str(args, "value", "")
     if ref_id.is_empty() {
@@ -418,16 +349,8 @@ pub fn tool_cdp_select_option(
     let mode = "offline"
     let matched = true
     if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.select_option(ref_id, value)
-                put_cdp_session(mut c, move s)
-                match res { .Ok(b) => { matched = b; mode = "cdp" }, .Err(e) => fail e }
-            },
-            .None => {},
-        }
+        matched = c.browser.with_cdp { mut s => s.select_option(ref_id, value)? } ?? matched
+        mode = "cdp"
     }
     let expect_json = match evaluate_optional_expect(mut c, args, before_snap)? {
         .Some(ej) => ej,
@@ -440,7 +363,7 @@ pub fn tool_cdp_wait_for(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process } {
-    if is_cdp_session_closed(mut c) {
+    if c.browser.cdp_is_closed() {
         return "{\"ok\":false,\"found\":false,\"reason\":\"no_live_cdp_tab\",\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\"}"
     }
     let sel = psy_domain.json_str(args, "selector", "")
@@ -453,31 +376,24 @@ pub fn tool_cdp_wait_for(
         let start_ns = psy_storage.monotonic_ns()
         let deadline_ns = start_ns + timeout_ms * 1_000_000
         while true {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            let found = false
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let res = try {
-                        let ok_sel = if sel.is_empty() {
-                            true
-                        } else {
-                            let esc_s = psy_domain.escape_json_str(sel)
-                            s.evaluate_js("Boolean(document.querySelector(\"$esc_s\"))", false)? == "true"
-                        }
-                        let ok_txt = if text.is_empty() {
-                            true
-                        } else {
-                            let body = s.evaluate_js("(document.body ? document.body.innerText : '')", false)?
-                            psy_domain.ascii_lower(body).contains(psy_domain.ascii_lower(text))
-                        }
-                        ok_sel && ok_txt
+            let seen = try {
+                c.browser.with_cdp { mut s =>
+                    let ok_sel = if sel.is_empty() {
+                        true
+                    } else {
+                        let esc_s = psy_domain.escape_json_str(sel)
+                        s.evaluate_js("Boolean(document.querySelector(\"$esc_s\"))", false)? == "true"
                     }
-                    put_cdp_session(mut c, move s)
-                    if res is .Ok(f) { found = f }
-                },
-                .None => {},
+                    let ok_txt = if text.is_empty() {
+                        true
+                    } else {
+                        let body = s.evaluate_js("(document.body ? document.body.innerText : '')", false)?
+                        psy_domain.ascii_lower(body).contains(psy_domain.ascii_lower(text))
+                    }
+                    ok_sel && ok_txt
+                }
             }
+            let found = seen is .Ok(.Some(true))
             if found {
                 let elapsed = (psy_storage.monotonic_ns() - start_ns) / 1_000_000
                 return "{\"ok\":true,\"found\":true,\"elapsed_ms\":$elapsed,\"mode\":\"cdp\"}"
@@ -487,7 +403,7 @@ pub fn tool_cdp_wait_for(
             }
             std.sys.Clock.sleep(std.time.Duration { ns: (safe_poll * 1_000_000).to_i64() })
         }
-    } else if c.bw_session.is_some() {
+    } else if c.browser.has_bloodwright() {
         let found_bw = bw_wait_text(mut c, sel, text, timeout_ms)
         return "{\"ok\":$found_bw,\"found\":$found_bw,\"mode\":\"bloodwright\"}"
     }
@@ -498,22 +414,14 @@ pub fn tool_cdp_extract(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    check_cdp_available_or_fail(mut c)?
+    check_cdp_available_or_fail(c)?
     let mode = psy_domain.json_str(args, "mode", "text")
     let max_chars = psy_domain.json_u64(args, "max_chars", 4000)
     let raw_content = ""
     let exec_mode = "offline"
     if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.extract_content(mode)
-                put_cdp_session(mut c, move s)
-                match res { .Ok(v) => { raw_content = v; exec_mode = "cdp" }, .Err(e) => fail e }
-            },
-            .None => {},
-        }
+        raw_content = c.browser.with_cdp { mut s => s.extract_content(mode)? } ?? raw_content
+        exec_mode = "cdp"
     }
     let clean = if c.policy.redact_secrets {
         psy_domain.redact_sensitive_text(raw_content)
@@ -576,7 +484,7 @@ pub fn tool_cdp_screenshot(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    check_cdp_available_or_fail(mut c)?
+    check_cdp_available_or_fail(c)?
     let out_path_opt = psy_domain.json_str_opt(args, "out_path")
     let hide_overlay = psy_domain.json_bool(args, "hide_overlay", true)
     let annotate = psy_domain.json_bool(args, "annotate", false)
@@ -588,20 +496,15 @@ pub fn tool_cdp_screenshot(
     if !ensure_cdp_connected(mut c) {
         fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first")
     }
-    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-    match move sess_opt {
-        .Some(s_val) => {
-            let s = move s_val
-            let res = try s.capture_screenshot_png(hide_overlay)
-            put_cdp_session(mut c, move s)
-            match res { .Ok(b) => { png_bytes = b }, .Err(e) => fail e }
-        },
+    let shot = c.browser.with_cdp { mut s => s.capture_screenshot_png(hide_overlay)? }
+    match move shot {
+        .Some(b) => { png_bytes = b },
         .None => fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first"),
     }
 
     if annotate && png_bytes.len() > 0 {
         let boxes: Vec<psy_vision.AnnotationBox> = []
-        let dom_els = parse_dom_elements_from_json(c.last_dom_elements_json)
+        let dom_els = parse_dom_elements_from_json(c.browser.page.elements_json)
         let cap = if dom_els.len() > 12 { 12 } else { dom_els.len() }
         for i in 0..cap {
             let el = dom_els[i]
@@ -663,13 +566,13 @@ pub fn tool_fill_form_parallel(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
-    check_cdp_available_or_fail(mut c)?
+    check_cdp_available_or_fail(c)?
     let fields = psy_domain.json_raw_array(args, "fields")
     let observe = psy_domain.json_bool(args, "observe", false)
     let results: Vec<str> = []
     let filled: u64 = 0
     let errors: u64 = 0
-    if c.cdp_session.is_none() && c.bw_session.is_some() {
+    if !c.browser.has_cdp() && c.browser.has_bloodwright() {
         let bw_acts: Vec<psy_net.BloodwrightAction> = []
         let bw_cids: Vec<str> = []
         let bw_chars: Vec<u64> = []
@@ -701,7 +604,7 @@ pub fn tool_fill_form_parallel(
                 results.push("{\"ok\":false,\"cursor_id\":\"${psy_domain.escape_json_str(bw_cids[i])}\",\"mode\":\"bloodwright\",\"error\":\"${psy_domain.escape_json_str(err_msg)}\"}")
             }
         }
-        let obs_bw = if observe { "{\"filled\":$filled,\"url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\"}" } else { "null" }
+        let obs_bw = if observe { "{\"filled\":$filled,\"url\":\"${psy_domain.escape_json_str(c.browser.page.url)}\"}" } else { "null" }
         emit_event(mut c, "fill_form_parallel", .None, "{\"filled\":$filled,\"errors\":$errors,\"mode\":\"bloodwright\"}")
         return "{\"ok\":${errors == 0},\"filled\":$filled,\"errors\":$errors,\"results\":[${std.text.join(results, ",")}],\"observe\":$obs_bw}"
     }
@@ -729,40 +632,35 @@ pub fn tool_fill_form_parallel(
         let mode = "mock"
         let field_ok = true
         let field_err = ""
-        if c.cdp_session.is_some() {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let res = try {
-                        if do_click {
-                            if ref_opt is .Some(r) {
-                                s.click_selector_or_ref(r)?
-                            }
-                            ("cdp_click", true)
-                        } else if ref_opt is .Some(r) {
-                            let ok_fill = s.fill_element(r, val)?
-                            ("cdp_fill", ok_fill)
-                        } else {
-                            s.type_text(val)?
-                            ("cdp_type", true)
+        if c.browser.has_cdp() {
+            let res = try {
+                c.browser.with_cdp { mut s =>
+                    if do_click {
+                        if ref_opt is .Some(r) {
+                            s.click_selector_or_ref(r)?
                         }
+                        ("cdp_click", true)
+                    } else if ref_opt is .Some(r) {
+                        let ok_fill = s.fill_element(r, val)?
+                        ("cdp_fill", ok_fill)
+                    } else {
+                        s.type_text(val)?
+                        ("cdp_type", true)
                     }
-                    put_cdp_session(mut c, move s)
-                    match res {
-                        .Ok(tup) => {
-                            mode = tup.0
-                            field_ok = tup.1
-                            if !field_ok { field_err = "element_not_found" }
-                        },
-                        .Err(e) => {
-                            mode = "cdp_error"
-                            field_ok = false
-                            field_err = e.message
-                        },
-                    }
+                }
+            }
+            match move res {
+                .Ok(.Some((how, ok))) => {
+                    mode = how
+                    field_ok = ok
+                    if !ok { field_err = "element_not_found" }
                 },
-                .None => {},
+                .Ok(.None) => {},
+                .Err(e) => {
+                    mode = "cdp_error"
+                    field_ok = false
+                    field_err = e.message
+                },
             }
         }
         if field_ok {
@@ -775,7 +673,7 @@ pub fn tool_fill_form_parallel(
         }
     }
     let obs_json = if observe {
-        "{\"filled\":$filled,\"url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\"}"
+        "{\"filled\":$filled,\"url\":\"${psy_domain.escape_json_str(c.browser.page.url)}\"}"
     } else {
         "null"
     }
@@ -792,29 +690,20 @@ pub fn tool_cdp_context_manage(
         let label = psy_domain.json_str(args, "label", "ctx")
         let ctx_id = ""
         if ensure_cdp_connected(mut c) {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let res = try s.create_isolated_context()
-                    put_cdp_session(mut c, move s)
-                    match res { .Ok(id) => { ctx_id = id }, .Err(e) => fail e }
-                },
-                .None => {},
-            }
+            ctx_id = c.browser.with_cdp { mut s => s.create_isolated_context()? } ?? ctx_id
         }
         if ctx_id.is_empty() {
             let nonce = psy_storage.random_hex(4u64) catch {
                 psy_types.PsyError { message, .. } => {
                     emit_event(mut c, "cdp_context_nonce_fallback", .None, "{\"error\":\"${psy_domain.escape_json_str(message)}\"}")
-                    "${c.contexts.len() + 1}"
+                    "${c.browser.contexts.len() + 1}"
                 }
             }
             ctx_id = "ctx_${nonce}"
         }
-        c.contexts.insert(ctx_id.clone(), label.clone())
+        c.browser.contexts.insert(ctx_id.clone(), label.clone())
         if psy_domain.json_str_opt(args, "cursor_id") is .Some(cid) {
-            c.contexts.insert("bind:$cid", ctx_id.clone())
+            c.browser.contexts.insert("bind:$cid", ctx_id.clone())
         }
         return "{\"ok\":true,\"action\":\"create\",\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\",\"label\":\"${psy_domain.escape_json_str(label)}\"}"
     }
@@ -824,7 +713,7 @@ pub fn tool_cdp_context_manage(
         if ctx_id.is_empty() {
             fail psy_types.PsyError.invalid("context bind requires 'context_id'")
         }
-        c.contexts.insert("bind:$cid", ctx_id.clone())
+        c.browser.contexts.insert("bind:$cid", ctx_id.clone())
         return "{\"ok\":true,\"action\":\"bind\",\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\",\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\"}"
     }
     if act == "dispose" {
@@ -832,28 +721,20 @@ pub fn tool_cdp_context_manage(
         if ctx_id.is_empty() {
             fail psy_types.PsyError.invalid("context dispose requires 'context_id'")
         }
-        if c.cdp_session.is_some() {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let dispose_res = try s.dispose_context(ctx_id)
-                    put_cdp_session(mut c, move s)
-                    if dispose_res is .Err(e) {
-                        emit_event(mut c, "cdp_context_dispose_failed", .None, "{\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\",\"error\":\"${psy_domain.escape_json_str(e.message)}\"}")
-                    }
-                },
-                .None => {},
+        if c.browser.has_cdp() {
+            let disposed = try { c.browser.with_cdp { mut s => s.dispose_context(ctx_id)? } }
+            if disposed is .Err(e) {
+                emit_event(mut c, "cdp_context_dispose_failed", .None, "{\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\",\"error\":\"${psy_domain.escape_json_str(e.message)}\"}")
             }
         }
-        let _ = c.contexts.remove(ctx_id)
+        let _ = c.browser.contexts.remove(ctx_id)
         return "{\"ok\":true,\"action\":\"dispose\",\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\"}"
     }
-    let keys = c.contexts.keys_view()
+    let keys = c.browser.contexts.keys_view()
     let parts: Vec<str> = []
     for i in 0..keys.len() {
         let k = keys[i]
-        let v = c.contexts.lookup(k) ?? ""
+        let v = c.browser.contexts.lookup(k) ?? ""
         parts.push("{\"id\":\"${psy_domain.escape_json_str(k)}\",\"label\":\"${psy_domain.escape_json_str(v)}\"}")
     }
     "{\"ok\":true,\"action\":\"list\",\"contexts\":[${std.text.join(parts, ",")}]}"
@@ -884,7 +765,7 @@ pub fn tool_cdp_session_vault(
             .Some(o) => o,
             .None => "{}",
         }
-        let sum = c.vault.save(name, c.last_dom_url, cookies, origins_json, redact)?
+        let sum = c.vault.save(name, c.browser.page.url, cookies, origins_json, redact)?
         return "{\"ok\":true,\"action\":\"save\",\"summary\":${std.json.encode(sum)}}"
     }
     if act == "load" {
@@ -915,18 +796,9 @@ pub fn tool_cdp_upload_files(
         fail psy_types.PsyError.invalid("cdp_upload_files requires 'selector' and non-empty 'files'")
     }
     if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.set_file_input_files(selector, files)
-                put_cdp_session(mut c, move s)
-                match res {
-                    .Ok(_) => return "{\"ok\":true,\"mode\":\"cdp\",\"selector\":\"${psy_domain.escape_json_str(selector)}\",\"file_count\":${files.len()}}",
-                    .Err(e) => fail e,
-                }
-            },
-            .None => {},
+        let sent = c.browser.with_cdp { mut s => s.set_file_input_files(selector, files)? }
+        if sent.is_some() {
+            return "{\"ok\":true,\"mode\":\"cdp\",\"selector\":\"${psy_domain.escape_json_str(selector)}\",\"file_count\":${files.len()}}"
         }
     }
     "{\"ok\":false,\"mode\":\"offline\",\"error\":\"no live CDP session connected\",\"file_count\":${files.len()}}"
@@ -977,41 +849,27 @@ pub fn tool_cdp_wait_download(
 pub fn tool_cdp_network_capture(mut c: Coordinator, args: str) -> str needs { std.sys.Net, std.sys.Random } {
     let act = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "list"))
     if act == "start" {
-        c.network_capturing = true
-        c.network_capture_pattern = psy_domain.json_str(args, "url_pattern", "*")
-        return "{\"ok\":true,\"action\":\"start\",\"capturing\":true,\"url_pattern\":\"${psy_domain.escape_json_str(c.network_capture_pattern)}\"}"
+        c.browser.network_capturing = true
+        c.browser.network_capture_pattern = psy_domain.json_str(args, "url_pattern", "*")
+        return "{\"ok\":true,\"action\":\"start\",\"capturing\":true,\"url_pattern\":\"${psy_domain.escape_json_str(c.browser.network_capture_pattern)}\"}"
     }
     if act == "stop" {
-        c.network_capturing = false
+        c.browser.network_capturing = false
         return "{\"ok\":true,\"action\":\"stop\",\"capturing\":false}"
     }
     if act == "clear" {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                s.network_failures = []
-                put_cdp_session(mut c, move s)
-            },
-            .None => {},
-        }
+        let _ = c.browser.with_cdp { mut s => s.network_failures = [] }
         return "{\"ok\":true,\"action\":\"clear\",\"count\":0}"
     }
     let items: Vec<str> = []
-    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-    match move sess_opt {
-        .Some(s_val) => {
-                let s = move s_val
-            let limit = psy_domain.json_u64(args, "limit", 50)
-            let cap = if limit < s.network_failures.len() { limit } else { s.network_failures.len() }
-            for i in 0..cap {
-                items.push(psy_domain.redact_sensitive_text(s.network_failures[i]))
-            }
-            put_cdp_session(mut c, move s)
-        },
-        .None => {},
+    let _ = c.browser.with_cdp { mut s =>
+        let limit = psy_domain.json_u64(args, "limit", 50)
+        let cap = if limit < s.network_failures.len() { limit } else { s.network_failures.len() }
+        for i in 0..cap {
+            items.push(psy_domain.redact_sensitive_text(s.network_failures[i]))
+        }
     }
-    "{\"ok\":true,\"action\":\"list\",\"capturing\":${c.network_capturing},\"count\":${items.len()},\"entries\":${psy_domain.encode_str_array(items)}}"
+    "{\"ok\":true,\"action\":\"list\",\"capturing\":${c.browser.network_capturing},\"count\":${items.len()},\"entries\":${psy_domain.encode_str_array(items)}}"
 }
 
 pub fn tool_cdp_network_mock(
@@ -1026,45 +884,27 @@ pub fn tool_cdp_network_mock(
         let content_type = psy_domain.json_str(args, "content_type", "application/json")
         let delay_ms = psy_domain.json_u64(args, "delay_ms", 0u64)
         let rule = "{\"url_pattern\":\"${psy_domain.escape_json_str(pat)}\",\"status\":$status,\"content_type\":\"${psy_domain.escape_json_str(content_type)}\",\"delay_ms\":$delay_ms}"
-        if c.network_mocks_json.len() >= 128u64 {
+        if c.browser.network_mocks_json.len() >= 128u64 {
             let kept: Vec<str> = []
-            for mi in 1..c.network_mocks_json.len() {
-                kept.push(c.network_mocks_json[mi].clone())
+            for mi in 1..c.browser.network_mocks_json.len() {
+                kept.push(c.browser.network_mocks_json[mi].clone())
             }
-            c.network_mocks_json = kept
+            c.browser.network_mocks_json = kept
         }
-        c.network_mocks_json.push(rule.clone())
+        c.browser.network_mocks_json.push(rule.clone())
         if ensure_cdp_connected(mut c) {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let res = try s.set_mock_rule(pat, status.to_u16(), body, content_type, delay_ms)
-                    put_cdp_session(mut c, move s)
-                    match res { .Ok(_) => {}, .Err(e) => fail e }
-                },
-                .None => {},
-            }
+            let _ = c.browser.with_cdp { mut s => s.set_mock_rule(pat, status.to_u16(), body, content_type, delay_ms)? }
         }
-        return "{\"ok\":true,\"action\":\"add\",\"rule\":$rule,\"count\":${c.network_mocks_json.len()}}"
+        return "{\"ok\":true,\"action\":\"add\",\"rule\":$rule,\"count\":${c.browser.network_mocks_json.len()}}"
     }
     if act == "clear" {
-        c.network_mocks_json = []
-        if c.cdp_session.is_some() {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let res = try s.clear_network_faults()
-                    put_cdp_session(mut c, move s)
-                    match res { .Ok(_) => {}, .Err(e) => fail e }
-                },
-                .None => {},
-            }
+        c.browser.network_mocks_json = []
+        if c.browser.has_cdp() {
+            let _ = c.browser.with_cdp { mut s => s.clear_network_faults()? }
         }
         return "{\"ok\":true,\"action\":\"clear\",\"count\":0}"
     }
-    "{\"ok\":true,\"action\":\"list\",\"rules\":[${std.text.join(c.network_mocks_json, ",")}]}"
+    "{\"ok\":true,\"action\":\"list\",\"rules\":[${std.text.join(c.browser.network_mocks_json, ",")}]}"
 }
 
 pub fn tool_cdp_network_fault(
@@ -1082,45 +922,19 @@ pub fn tool_cdp_network_fault(
             let delay_ms = psy_domain.json_u64(rj, "delay_ms", 0)
             applied.push("{\"url_pattern\":\"${psy_domain.escape_json_str(pat)}\",\"status\":$status,\"delay_ms\":$delay_ms}")
             if ensure_cdp_connected(mut c) {
-                let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-                match move sess_opt {
-                    .Some(s_val) => {
-                let s = move s_val
-                        let res = try s.set_network_fault(pat, status, delay_ms)
-                        put_cdp_session(mut c, move s)
-                        match res { .Ok(_) => {}, .Err(e) => fail e }
-                    },
-                    .None => {},
-                }
+                let _ = c.browser.with_cdp { mut s => s.set_network_fault(pat, status, delay_ms)? }
             }
         }
         return "{\"ok\":true,\"action\":\"set\",\"applied\":[${std.text.join(applied, ",")}]}"
     }
     if act == "clear" {
-        if c.cdp_session.is_some() {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let res = try s.clear_network_faults()
-                    put_cdp_session(mut c, move s)
-                    match res { .Ok(_) => {}, .Err(e) => fail e }
-                },
-                .None => {},
-            }
+        if c.browser.has_cdp() {
+            let _ = c.browser.with_cdp { mut s => s.clear_network_faults()? }
         }
         return "{\"ok\":true,\"action\":\"clear\"}"
     }
     let patterns: Vec<str> = []
-    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-    match move sess_opt {
-        .Some(s_val) => {
-                let s = move s_val
-            patterns = s.fault_patterns.clone()
-            put_cdp_session(mut c, move s)
-        },
-        .None => {},
-    }
+    patterns = c.browser.with_cdp { mut s => s.fault_patterns.clone() } ?? patterns
     "{\"ok\":true,\"action\":\"list\",\"patterns\":${psy_domain.encode_str_array(patterns)}}"
 }
 
@@ -1149,23 +963,8 @@ pub fn tool_cdp_locate_healed(
     let elements_raw = match psy_domain.json_field_raw(args, "elements") {
         .Some(er) => er,
         .None => {
-            let live_raw = c.last_dom_elements_json.clone()
-            if c.cdp_session.is_some() {
-                let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-                match move sess_opt {
-                    .Some(s_val) => {
-                        let s = move s_val
-                        let d_res = try s.snapshot_dom(true, 160)
-                        put_cdp_session(mut c, move s)
-                        if d_res is .Ok(djson) {
-                            live_raw = djson.clone()
-                            c.last_dom_elements_json = djson
-                        }
-                    },
-                    .None => {},
-                }
-            }
-            live_raw
+            c.browser.refresh_elements(160)
+            c.browser.page.elements_json.clone()
         },
     }
     let dom_els = parse_dom_elements_from_json(elements_raw)
@@ -1187,29 +986,11 @@ pub fn tool_cdp_locate_healed(
     if res.found && use_cache && !cache_key.is_empty() {
         let _ = c.action_cache.put_qualified(domain, cache_key, fp.css_path, fp.testid, fp.label, res.healed, dom_sig, policy_ver)?
     }
-    if res.found && act == "click" && c.cdp_session.is_some() {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.click_selector_or_ref(res.ref_id)
-                put_cdp_session(mut c, move s)
-                match res { .Ok(_) => {}, .Err(e) => fail e }
-            },
-            .None => {},
-        }
-    } else if res.found && act == "type" && c.cdp_session.is_some() {
+    if res.found && act == "click" && c.browser.has_cdp() {
+        let _ = c.browser.with_cdp { mut s => s.click_selector_or_ref(res.ref_id)? }
+    } else if res.found && act == "type" && c.browser.has_cdp() {
         let txt = psy_domain.json_str(args, "text", "")
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.fill_element(res.ref_id, txt)
-                put_cdp_session(mut c, move s)
-                match res { .Ok(_) => {}, .Err(e) => fail e }
-            },
-            .None => {},
-        }
+        let _ = c.browser.with_cdp { mut s => s.fill_element(res.ref_id, txt)? }
     }
     std.json.encode(res)
 }
@@ -1232,17 +1013,9 @@ pub fn tool_cdp_state_checkpoint(
             fail psy_types.PsyError.invalid("passphrase required (pass passphrase arg or set SYNORGY_PROFILE_PASSPHRASE / PSYCURSIS_PROFILE_PASSPHRASE)")
         }
         let cookies_json = "[]"
-        if c.cdp_session.is_some() {
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                let s = move s_val
-                    let r = try s.get_cookies()
-                    put_cdp_session(mut c, move s)
-                    if r is .Ok(cj) { cookies_json = cj }
-                },
-                .None => {},
-            }
+        if c.browser.has_cdp() {
+            let read = c.browser.with_cdp { mut s => try s.get_cookies() }
+            if move read is .Some(.Ok(cj)) { cookies_json = cj }
         }
         let cookie_arr = if cookies_json.trim().starts_with("{") {
             match psy_domain.json_field_raw(cookies_json, "cookies") {
@@ -1253,7 +1026,7 @@ pub fn tool_cdp_state_checkpoint(
             cookies_json.clone()
         }
         let cookie_count = psy_domain.json_raw_array("{\"cookies\":$cookie_arr}", "cookies").len()
-        let sum = c.auth_profiles.save_profile(name, c.last_dom_url, cookie_count, [], cookies_json, passphrase)?
+        let sum = c.auth_profiles.save_profile(name, c.browser.page.url, cookie_count, [], cookies_json, passphrase)?
         return "{\"ok\":true,\"action\":\"save_profile\",\"profile\":${std.json.encode(sum)}}"
     }
     if act == "load_profile" {
@@ -1263,7 +1036,7 @@ pub fn tool_cdp_state_checkpoint(
         }
         let payload = c.auth_profiles.load_profile(name, passphrase)?
         let restored = false
-        if c.cdp_session.is_some() {
+        if c.browser.has_cdp() {
             let cookies_arg = if payload.trim().starts_with("{") {
                 match psy_domain.json_field_raw(payload, "cookies") {
                     .Some(carr) => carr,
@@ -1272,19 +1045,7 @@ pub fn tool_cdp_state_checkpoint(
             } else {
                 payload.clone()
             }
-            let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-            match move sess_opt {
-                .Some(s_val) => {
-                    let s = move s_val
-                    let r = try s.set_cookies(cookies_arg)
-                    put_cdp_session(mut c, move s)
-                    match r {
-                        .Ok(_) => { restored = true },
-                        .Err(e) => fail e,
-                    }
-                },
-                .None => {},
-            }
+            restored = c.browser.with_cdp { mut s => s.set_cookies(cookies_arg)? }.is_some()
         }
         return "{\"ok\":true,\"action\":\"load_profile\",\"name\":\"${psy_domain.escape_json_str(name)}\",\"payload_bytes\":${payload.len()},\"restored\":$restored}"
     }
@@ -1301,7 +1062,7 @@ pub fn tool_cdp_state_checkpoint(
     }
     if act == "save" {
         if name.is_empty() { fail psy_types.PsyError.invalid("checkpoint save requires 'name'") }
-        let snap = "{\"url\":\"${psy_domain.escape_json_str(c.last_dom_url)}\",\"elements\":${c.last_dom_elements_json}}"
+        let snap = "{\"url\":\"${psy_domain.escape_json_str(c.browser.page.url)}\",\"elements\":${c.browser.page.elements_json}}"
         c.checkpoints.insert(name.clone(), snap)
         return "{\"ok\":true,\"action\":\"save\",\"name\":\"${psy_domain.escape_json_str(name)}\"}"
     }
@@ -1336,43 +1097,40 @@ pub fn tool_cdp_hotfix_preview(
     let mode = "offline"
     let audit_json = "null"
     if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let audit_err = ""
-                let res = try {
-                    if revert {
-                        let _ = s.evaluate_js("(() => { const el = document.getElementById(\"$esc_id\"); if (el) el.remove(); return true; })()", false)?
-                    } else {
-                        let esc_css = psy_domain.escape_json_str(css)
-                        let _ = s.evaluate_js("(() => { let el = document.getElementById(\"$esc_id\"); if (!el) { el = document.createElement('style'); el.id = \"$esc_id\"; document.head.appendChild(el); } el.textContent = \"$esc_css\"; return true; })()", false)?
-                    }
-                    if verify {
-                        match try s.layout_audit() {
-                            .Ok(aj) => aj,
-                            .Err(e) => {
-                                audit_err = e.message
-                                "null"
-                            },
-                        }
-                    } else {
-                        "null"
-                    }
+        let audit_err = ""
+        let res = try {
+            c.browser.with_cdp { mut s =>
+                if revert {
+                    let _ = s.evaluate_js("(() => { const el = document.getElementById(\"$esc_id\"); if (el) el.remove(); return true; })()", false)?
+                } else {
+                    let esc_css = psy_domain.escape_json_str(css)
+                    let _ = s.evaluate_js("(() => { let el = document.getElementById(\"$esc_id\"); if (!el) { el = document.createElement('style'); el.id = \"$esc_id\"; document.head.appendChild(el); } el.textContent = \"$esc_css\"; return true; })()", false)?
                 }
-                put_cdp_session(mut c, move s)
-                if !audit_err.is_empty() {
-                    emit_event(mut c, "cdp_hotfix_audit_failed", .None, "{\"hotfix_id\":\"${psy_domain.escape_json_str(hid)}\",\"error\":\"${psy_domain.escape_json_str(audit_err)}\"}")
+                if verify {
+                    match try s.layout_audit() {
+                        .Ok(aj) => aj,
+                        .Err(e) => {
+                            audit_err = e.message
+                            "null"
+                        },
+                    }
+                } else {
+                    "null"
                 }
-                match res { .Ok(aj) => { audit_json = aj; mode = "cdp" }, .Err(e) => fail e }
-            },
-            .None => {},
+            }
+        }
+        if !audit_err.is_empty() {
+            emit_event(mut c, "cdp_hotfix_audit_failed", .None, "{\"hotfix_id\":\"${psy_domain.escape_json_str(hid)}\",\"error\":\"${psy_domain.escape_json_str(audit_err)}\"}")
+        }
+        if move res? is .Some(aj) {
+            audit_json = aj
+            mode = "cdp"
         }
     }
     if revert {
-        let _ = c.hotfixes.remove(hid)
+        let _ = c.browser.hotfixes.remove(hid)
     } else {
-        c.hotfixes.insert(hid.clone(), css)
+        c.browser.hotfixes.insert(hid.clone(), css)
     }
     "{\"ok\":true,\"hotfix_id\":\"${psy_domain.escape_json_str(hid)}\",\"reverted\":$revert,\"mode\":\"$mode\",\"layout_audit\":$audit_json}"
 }
@@ -1386,14 +1144,9 @@ pub fn tool_cdp_a11y_audit(
         fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first")
     }
     let audit_json = "{}"
-    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-    match move sess_opt {
-        .Some(s_val) => {
-            let s = move s_val
-            let res = try s.a11y_audit()
-            put_cdp_session(mut c, move s)
-            match res { .Ok(aj) => { audit_json = aj }, .Err(e) => fail e }
-        },
+    let audited = c.browser.with_cdp { mut s => s.a11y_audit()? }
+    match move audited {
+        .Some(aj) => { audit_json = aj },
         .None => fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first"),
     }
     let hm_json = if inc_hm {
@@ -1413,22 +1166,11 @@ pub fn tool_cdp_layout_audit(
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     let _ = args
     if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.layout_audit()
-                put_cdp_session(mut c, move s)
-                match res {
-                    .Ok(aj) => return "{\"ok\":true,\"mode\":\"cdp\",\"layout\":$aj}",
-                    .Err(e) => fail e,
-                }
-            },
-            .None => {},
-        }
+        let audited = c.browser.with_cdp { mut s => s.layout_audit()? }
+        if audited is .Some(aj) { return "{\"ok\":true,\"mode\":\"cdp\",\"layout\":$aj}" }
     }
     // Run real sweep-line detector against last known DOM snapshot
-    let els = parse_dom_elements_from_json(c.last_dom_elements_json)
+    let els = parse_dom_elements_from_json(c.browser.page.elements_json)
     let rects: Vec<psy_types.RegionBounds> = []
     for i in 0..els.len() {
         let e = els[i]
@@ -1446,17 +1188,9 @@ pub fn tool_cdp_perf_audit(
     if !ensure_cdp_connected(mut c) {
         fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first")
     }
-    let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-    match move sess_opt {
-        .Some(s_val) => {
-            let s = move s_val
-            let res = try s.perf_audit(inc_findings)
-            put_cdp_session(mut c, move s)
-            match res {
-                .Ok(pj) => return "{\"ok\":true,\"mode\":\"cdp\",\"perf\":$pj}",
-                .Err(e) => fail e,
-            }
-        },
+    let audited = c.browser.with_cdp { mut s => s.perf_audit(inc_findings)? }
+    match audited {
+        .Some(pj) => return "{\"ok\":true,\"mode\":\"cdp\",\"perf\":$pj}",
         .None => fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first"),
     }
 }
@@ -1480,7 +1214,7 @@ pub fn tool_cdp_windows(
             .Some(u) => {
                 let trimmed_cdp = u.trim()
                 if trimmed_cdp.is_empty() {
-                    c.cdp_url.clone()
+                    c.browser.cdp_url.clone()
                 } else {
                     let cdp_scheme = psy_domain.extract_url_scheme(trimmed_cdp)
                     if cdp_scheme != "http" && cdp_scheme != "https" {
@@ -1496,7 +1230,7 @@ pub fn tool_cdp_windows(
                     Option.Some(trimmed_cdp)
                 }
             },
-            .None => c.cdp_url.clone(),
+            .None => c.browser.cdp_url.clone(),
         }
         let rects = psy_domain.compute_window_layout(layout, count, sw, sh, 8.0)
         let out_wins: Vec<str> = []

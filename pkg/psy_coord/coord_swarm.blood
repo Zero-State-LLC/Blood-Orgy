@@ -27,7 +27,7 @@ pub fn tool_swarm_step(
     let allow_destr = psy_domain.json_bool(args, "allow_destructive", false)
     let step_idx = psy_domain.json_u64(args, "step_index", 0)
     let coherence_dispersion = psy_domain.json_bool(args, "coherence_dispersion", false)
-    let dom_els = parse_dom_elements_from_json(c.last_dom_elements_json)
+    let dom_els = parse_dom_elements_from_json(c.browser.page.elements_json)
     let cands: Vec<psy_domain.IntentCandidate> = []
     for i in 0..dom_els.len() {
         let de = dom_els[i]
@@ -491,17 +491,15 @@ pub fn tool_qa_race_test(
     let dispatches: u64 = 0
     let errors: u64 = 0
     let anomalies: Vec<str> = []
-    let use_cdp = c.cdp_session.is_some()
+    let use_cdp = c.browser.has_cdp()
     let console_before: u64 = 0
     let net_before: u64 = 0
     if use_cdp {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                console_before = s.console_errors.len()
-                net_before = s.network_failures.len()
-                put_cdp_session(mut c, move s)
+        let before = c.browser.with_cdp { mut s => (s.console_errors.len(), s.network_failures.len()) }
+        match before {
+            .Some((console, network)) => {
+                console_before = console
+                net_before = network
             },
             .None => { use_cdp = false },
         }
@@ -519,30 +517,16 @@ pub fn tool_qa_race_test(
                 .Some(r) => if r.trim().is_empty() { psy_domain.json_str_opt(tj, "selector") } else { .Some(r) },
                 .None => psy_domain.json_str_opt(tj, "selector"),
             }
-            if use_cdp && c.cdp_session.is_some() {
-                let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-                match move sess_opt {
-                    .Some(s_val) => {
-                        let s = move s_val
-                        let res = try {
-                            match sel_opt {
-                                .Some(tgt) => {
-                                    if !tgt.trim().is_empty() {
-                                        s.click_selector_or_ref(tgt)?
-                                    } else {
-                                        s.click_xy(x, y, button, 1)?
-                                    }
-                                },
-                                .None => s.click_xy(x, y, button, 1)?,
-                            }
-                        }
-                        put_cdp_session(mut c, move s)
-                        if res is .Err(e) {
-                            errors = errors + 1
-                            anomalies.push("click_error: ${e.message}")
-                        }
-                    },
-                    .None => {},
+            if use_cdp && c.browser.has_cdp() {
+                let clicked = try {
+                    c.browser.with_cdp { mut s =>
+                        let tgt = sel_opt ?? ""
+                        if tgt.trim().is_empty() { s.click_xy(x, y, button, 1)? } else { s.click_selector_or_ref(tgt)? }
+                    }
+                }
+                if clicked is .Err(e) {
+                    errors = errors + 1
+                    anomalies.push("click_error: ${e.message}")
                 }
             } else {
                 let _ = c.mock_backend.click(slot, target, .Some(x), .Some(y), button, 1, .None, "race")
@@ -550,30 +534,24 @@ pub fn tool_qa_race_test(
             dispatches = dispatches + 1
         }
     }
-    if use_cdp && c.cdp_session.is_some() {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                for ci in console_before..s.console_errors.len() {
-                    let msg = if c.policy.redact_secrets {
-                        psy_domain.redact_sensitive_text(s.console_errors[ci])
-                    } else {
-                        s.console_errors[ci].clone()
-                    }
-                    anomalies.push("console_error: $msg")
+    if use_cdp && c.browser.has_cdp() {
+        let _ = c.browser.with_cdp { mut s =>
+            for ci in console_before..s.console_errors.len() {
+                let msg = if c.policy.redact_secrets {
+                    psy_domain.redact_sensitive_text(s.console_errors[ci])
+                } else {
+                    s.console_errors[ci].clone()
                 }
-                for ni in net_before..s.network_failures.len() {
-                    let msg = if c.policy.redact_secrets {
-                        psy_domain.redact_sensitive_text(s.network_failures[ni])
-                    } else {
-                        s.network_failures[ni].clone()
-                    }
-                    anomalies.push("network_failure: $msg")
+                anomalies.push("console_error: $msg")
+            }
+            for ni in net_before..s.network_failures.len() {
+                let msg = if c.policy.redact_secrets {
+                    psy_domain.redact_sensitive_text(s.network_failures[ni])
+                } else {
+                    s.network_failures[ni].clone()
                 }
-                put_cdp_session(mut c, move s)
-            },
-            .None => {},
+                anomalies.push("network_failure: $msg")
+            }
         }
     }
     let interference_mode = psy_domain.interference_mode_tag(
@@ -1206,8 +1184,8 @@ pub fn tool_mission_control_status(mut c: Coordinator) -> str needs { std.sys.Fs
     }
     let view_layer_json = "{\"aperture\":${c.view_aperture},\"finish\":\"${psy_domain.escape_json_str(c.view_finish)}\",\"polarity\":\"${psy_domain.escape_json_str(c.view_polarity)}\"}"
     let clearance_json = "{\"pure_packages\":3,\"mode\":\"page\",\"ratchet\":\"pawl-blood\"}"
-    let vp_w = if c.viewport_width > 0 { c.viewport_width } else { 640u64 }
-    let vp_h = if c.viewport_height > 0 { c.viewport_height } else { 360u64 }
+    let vp_w = if c.browser.viewport_width > 0 { c.browser.viewport_width } else { 640u64 }
+    let vp_h = if c.browser.viewport_height > 0 { c.browser.viewport_height } else { 360u64 }
     let otlp_json = "{\"enabled\":${c.otlp.config.enabled},\"endpoint\":\"${psy_domain.escape_json_str(c.otlp.config.endpoint)}\",\"exported_spans\":${c.otlp.exported_spans},\"dropped_spans\":${c.otlp.dropped_spans},\"export_errors\":${c.otlp.export_errors}}"
     let vp_json = "{\"width\":$vp_w,\"height\":$vp_h}"
     "{\"ok\":true,\"events_published\":${c.event_bus.seq},\"sketch_rev\":${c.sketch.rev},\"checkpoints\":$cp_count,\"playbooks\":$pb_count,\"heatmap_points\":${c.heatmap.points.len()},\"paused\":${c.control.is_held()},\"holds\":${c.control.holds_json()},\"escalation_count\":${c.control.escalation_count()},\"tool_calls\":${c.tool_calls},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(cursor_parts, ",")}],\"human_bubble\":$bubble_json,\"leases\":[${std.text.join(lease_parts, ",")}],\"view_layer\":$view_layer_json,\"clearance\":$clearance_json,\"coherence\":$coherence_json,\"viewport\":$vp_json,\"otlp\":$otlp_json}"

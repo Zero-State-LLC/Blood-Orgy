@@ -1,0 +1,185 @@
+namespace psy_coord
+
+/// The page elements and URL from the last look at the browser.
+pub struct PageCache {
+    pub elements_json: str = "[]",
+    pub url: str = "",
+}
+
+/// The browser being driven: where it is, its live sessions, and what was last seen there.
+///
+/// | Event                          | CDP session            | Page cache |
+/// |--------------------------------|------------------------|------------|
+/// | `attach_cdp`                   | replaced, old one closed | kept     |
+/// | tab found closed after a call  | kept, so tools can say why they fail | cleared |
+/// | `drop_closed_cdp`              | removed if closed      | cleared if removed |
+/// | `point_at` a different URL     | closed and removed     | cleared    |
+/// | `disconnect`                   | closed and removed     | cleared    |
+///
+/// A Bloodwright session can be attached at the same time; tools use CDP first. One that has
+/// ended is removed after the call, and the page cache is cleared.
+pub linear struct BrowserState {
+    pub engine: psy_types.BrowserEngine,
+    pub bw_sub_engine: str,
+    pub cdp_url: Option<str>,
+    pub cdp_mode: str,
+    pub cdp_pool: Option<psy_net.CdpPool>,
+    pub viewport_width: u64,
+    pub viewport_height: u64,
+    pub page: PageCache,
+    priv cdp: Option<psy_net.CdpSession>,
+    priv bloodwright: Option<psy_net.BloodwrightSession>,
+    priv contexts: Map<str, str>,
+    priv hotfixes: Map<str, str>,
+    priv network_capturing: bool,
+    priv network_capture_pattern: str,
+    priv network_mocks_json: Vec<str>,
+}
+
+pub fn BrowserState.new(cdp_url: Option<str>, cdp_mode: str) -> BrowserState {
+    let pool: Option<psy_net.CdpPool> = match cdp_url {
+        .Some(u) => if u.trim().is_empty() { .None } else { .Some(psy_net.CdpPool.new(u.trim())) },
+        .None => .None,
+    }
+    BrowserState {
+        engine: .Chromium,
+        bw_sub_engine: "chromium",
+        cdp_url: cdp_url.clone(),
+        cdp_mode: cdp_mode.clone(),
+        cdp_pool: pool,
+        viewport_width: 0u64,
+        viewport_height: 0u64,
+        page: PageCache {},
+        cdp: .None,
+        bloodwright: .None,
+        contexts: Map.new(),
+        hotfixes: Map.new(),
+        network_capturing: false,
+        network_capture_pattern: "*",
+        network_mocks_json: [],
+    }
+}
+
+pub fn BrowserState.has_cdp(b: BrowserState) -> bool { b.cdp.is_some() }
+
+pub fn BrowserState.has_bloodwright(b: BrowserState) -> bool { b.bloodwright.is_some() }
+
+/// True when a CDP session is attached but its tab is gone.
+pub fn BrowserState.cdp_is_closed(b: BrowserState) -> bool {
+    match b.cdp {
+        .Some(s) => !s.is_available(),
+        .None => false,
+    }
+}
+
+/// Attach a CDP session, closing any earlier one.
+pub fn BrowserState.attach_cdp(mut b: BrowserState, move s: psy_net.CdpSession) needs { std.sys.Net, std.sys.Random } {
+    if s.viewport_width > 0 && s.viewport_height > 0 {
+        b.viewport_width = s.viewport_width
+        b.viewport_height = s.viewport_height
+    }
+    if !s.is_available() { b.page = PageCache {} }
+    let old = std.mem.replace(mut b.cdp, .Some(s))
+    match move old {
+        .Some(prev) => prev.close(),
+        .None => {},
+    }
+}
+
+/// Attach a Bloodwright session, closing any earlier one.
+pub fn BrowserState.attach_bloodwright(mut b: BrowserState, move s: psy_net.BloodwrightSession) needs { std.sys.Process } {
+    let old = std.mem.replace(mut b.bloodwright, .Some(s))
+    match move old {
+        .Some(prev) => prev.close(),
+        .None => {},
+    }
+}
+
+/// Lend the CDP session to `body`, and return `None` when none is attached. The session goes
+/// back on every exit, also when `body` fails.
+@inline
+pub fn BrowserState.with_cdp<T>(
+    mut b: BrowserState,
+    body: |mut psy_net.CdpSession| -> T from { body } fails E,
+) -> Option<T> needs { std.sys.Net, std.sys.Random } fails E {
+    let .Some(s) = std.mem.replace(mut b.cdp, .None) else { return .None }
+    defer b.attach_cdp(move s)
+    .Some(body(mut s)?)
+}
+
+priv fn BrowserState.return_bloodwright(mut b: BrowserState, move s: psy_net.BloodwrightSession) needs { std.sys.Process } {
+    if s.is_available() {
+        b.attach_bloodwright(move s)
+    } else {
+        s.close()
+        b.page = PageCache {}
+    }
+}
+
+/// Lend the Bloodwright session to `body`, like `with_cdp`. A session that has ended is dropped.
+@inline
+pub fn BrowserState.with_bloodwright<T>(
+    mut b: BrowserState,
+    body: |mut psy_net.BloodwrightSession| -> T from { body } fails E,
+) -> Option<T> needs { std.sys.Process } fails E {
+    let .Some(s) = std.mem.replace(mut b.bloodwright, .None) else { return .None }
+    defer b.return_bloodwright(move s)
+    .Some(body(mut s)?)
+}
+
+/// Keep what a CDP snapshot returned, unless the tab closed in the meantime.
+pub fn BrowserState.saw_elements(mut b: BrowserState, elements_json: str) {
+    if !b.cdp_is_closed() { b.page.elements_json = elements_json.clone() }
+}
+
+/// Read the page's interactive elements again. When that fails on an open tab, the cache is kept.
+pub fn BrowserState.refresh_elements(mut b: BrowserState, limit: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let seen = b.with_cdp { mut s => try s.snapshot_dom(true, limit) }
+    if seen is .Some(.Ok(json)) { b.saw_elements(json) }
+}
+
+/// Use the browser at `url`. A session with a different browser is closed first.
+pub fn BrowserState.point_at(mut b: BrowserState, url: str) needs { std.sys.Net, std.sys.Random } {
+    if b.cdp_url != .Some(url.clone()) { b.close_cdp() }
+    b.cdp_url = .Some(url.clone())
+    b.cdp_pool = .Some(psy_net.CdpPool.new(url))
+}
+
+priv fn BrowserState.close_cdp(mut b: BrowserState) needs { std.sys.Net, std.sys.Random } {
+    let old = std.mem.replace(mut b.cdp, .None)
+    match move old {
+        .Some(s) => {
+            s.close()
+            b.page = PageCache {}
+        },
+        .None => {},
+    }
+}
+
+/// Remove a CDP session whose tab is gone, so the next attach can reconnect.
+pub fn BrowserState.drop_closed_cdp(mut b: BrowserState) needs { std.sys.Net, std.sys.Random } {
+    if b.cdp_is_closed() { b.close_cdp() }
+}
+
+/// Close every session. The configured URL stays, so a later attach can reconnect.
+pub fn BrowserState.disconnect(mut b: BrowserState) needs { std.sys.Net, std.sys.Random, std.sys.Process } {
+    b.close_cdp()
+    let old = std.mem.replace(mut b.bloodwright, .None)
+    match move old {
+        .Some(s) => s.close(),
+        .None => {},
+    }
+    b.page = PageCache {}
+}
+
+pub fn BrowserState.close(move b: BrowserState) needs { std.sys.Net, std.sys.Random, std.sys.Process } {
+    let BrowserState { cdp, bloodwright, .. } = move b
+    match move cdp {
+        .Some(s) => s.close(),
+        .None => {},
+    }
+    match move bloodwright {
+        .Some(s) => s.close(),
+        .None => {},
+    }
+}

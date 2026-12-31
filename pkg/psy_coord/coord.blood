@@ -13,13 +13,7 @@ pub linear struct Coordinator {
     pub label_prefix: str,
     pub policy: psy_domain.SecurityPolicy,
     pub mock_backend: psy_backends.MockBackend,
-    pub cdp_url: Option<str>,
-    pub cdp_mode: str,
-    pub cdp_pool: Option<psy_net.CdpPool>,
-    pub cdp_session: Option<psy_net.CdpSession>,
-    pub browser_engine: psy_types.BrowserEngine,
-    pub bw_sub_engine: str,
-    pub bw_session: Option<psy_net.BloodwrightSession>,
+    pub browser: BrowserState,
     pub event_bus: psy_domain.EventBus,
     pub blackboard: psy_domain.SwarmBlackboard,
     pub human_bubble: psy_domain.HumanBubble,
@@ -50,24 +44,14 @@ pub linear struct Coordinator {
     pub cua_backend: psy_backends.CuaDriverBackend,
     pub noca_backend: psy_backends.NocaLiteBackend,
     pub pool_active: bool,
-    pub overlay_injected: bool,
     pub view_aperture: u8 = 2u8,
     pub view_finish: str = "glass",
     pub view_polarity: str = "light",
-    pub viewport_width: u64 = 0u64,
-    pub viewport_height: u64 = 0u64,
     pub conformal_residuals: Vec<f64>,
     pub intervention_budget: psy_domain.InterventionBudget,
     pub step_latencies_ms: Vec<f64>,
     pub platform: PlatformState,
     pub otlp: psy_net.OtlpExporter,
-    priv contexts: Map<str, str>,
-    priv hotfixes: Map<str, str>,
-    priv network_capturing: bool,
-    priv network_capture_pattern: str,
-    priv network_mocks_json: Vec<str>,
-    priv last_dom_elements_json: str,
-    priv last_dom_url: str,
     priv watchers_list: Vec<str>,
     priv cached_playbook_count: Option<u64>,
     priv cached_coherence_sig: str,
@@ -106,13 +90,6 @@ pub fn Coordinator.new(
     let target = psy_types.TargetWindow {
         cdp_url: cdp_url.clone(),
     }
-    let pool_opt: Option<psy_net.CdpPool> = match cdp_url {
-        .Some(u) => {
-            let t = u.trim()
-            if t.is_empty() { .None } else { .Some(psy_net.CdpPool.new(t)) }
-        },
-        .None => .None,
-    }
     let auth_store = psy_storage.AuthProfileStore.with_iterations(
         psy_storage.join_path(dir, "auth_profiles"),
         psy_storage.DEFAULT_PBKDF2_ITERS,
@@ -126,13 +103,7 @@ pub fn Coordinator.new(
         label_prefix: "AI-",
         policy: policy.clone(),
         mock_backend: psy_backends.MockBackend.default(),
-        cdp_url: cdp_url.clone(),
-        cdp_mode: clean_mode,
-        cdp_pool: pool_opt,
-        cdp_session: .None,
-        browser_engine: .Chromium,
-        bw_sub_engine: "chromium",
-        bw_session: .None,
+        browser: BrowserState.new(cdp_url, clean_mode),
         event_bus: psy_domain.EventBus.new(256),
         blackboard: psy_domain.SwarmBlackboard.new(128),
         human_bubble: psy_domain.HumanBubble {},
@@ -163,7 +134,6 @@ pub fn Coordinator.new(
         cua_backend: psy_backends.CuaDriverBackend.default(),
         noca_backend: psy_backends.NocaLiteBackend.default(),
         pool_active: false,
-        overlay_injected: false,
         conformal_residuals: [],
         intervention_budget: psy_domain.InterventionBudget {
             max_interventions: 16u64,
@@ -173,13 +143,6 @@ pub fn Coordinator.new(
         step_latencies_ms: [],
         platform: PlatformState.new(),
         otlp: psy_net.OtlpExporter.disabled(),
-        contexts: Map.new(),
-        hotfixes: Map.new(),
-        network_capturing: false,
-        network_capture_pattern: "*",
-        network_mocks_json: [],
-        last_dom_elements_json: "[]",
-        last_dom_url: "",
         watchers_list: [],
         cached_playbook_count: .None,
         cached_coherence_sig: "",
@@ -189,15 +152,8 @@ pub fn Coordinator.new(
 
 /// Cleanly consume the linear Coordinator and close any open CDP/Bloodwright sessions.
 pub fn Coordinator.close(move c: Coordinator) needs { std.sys.Net, std.sys.Random, std.sys.Process } {
-    let Coordinator { cdp_session, bw_session, .. } = move c
-    match move cdp_session {
-        .Some(s) => s.close(),
-        .None => {}
-    }
-    match move bw_session {
-        .Some(s) => s.close(),
-        .None => {}
-    }
+    let Coordinator { browser, .. } = move c
+    browser.close()
 }
 
 // ---------------------------------------------------------------------------
@@ -366,25 +322,13 @@ pub fn set_view_layer(
     cfg
 }
 
-pub fn put_cdp_session(mut c: Coordinator, move s: psy_net.CdpSession) needs { std.sys.Net, std.sys.Random } {
-    if s.viewport_width > 0 && s.viewport_height > 0 {
-        c.viewport_width = s.viewport_width
-        c.viewport_height = s.viewport_height
-    }
-    let old = std.mem.replace(mut c.cdp_session, .Some(s))
-    match move old {
-        .Some(prev) => prev.close(),
-        .None => {}
-    }
-}
-
 pub fn ensure_cdp_connected(
     mut c: Coordinator,
 ) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } {
-    if c.cdp_session.is_some() {
+    if c.browser.has_cdp() {
         return true
     }
-    let url = match c.cdp_url {
+    let url = match c.browser.cdp_url {
         .Some(u) => {
             let t = u.trim()
             if t.is_empty() { return false }
@@ -392,7 +336,7 @@ pub fn ensure_cdp_connected(
         },
         .None => return false,
     }
-    let pool = match c.cdp_pool {
+    let pool = match c.browser.cdp_pool {
         .Some(p) => p.clone(),
         .None => psy_net.CdpPool.new(url),
     }
@@ -414,18 +358,18 @@ pub fn ensure_cdp_connected(
         chosen_id = pool.targets[0].id.clone()
     }
     if chosen_id.is_empty() {
-        c.cdp_pool = .Some(pool)
+        c.browser.cdp_pool = .Some(pool)
         return false
     }
     let sess = pool.connect_target(chosen_id) catch {
         psy_types.PsyError { message, .. } => {
-            c.cdp_pool = .Some(pool)
+            c.browser.cdp_pool = .Some(pool)
             emit_event(mut c, "cdp_connect_failed", .None, "{\"stage\":\"connect_target\",\"target_id\":\"${psy_domain.escape_json_str(chosen_id)}\",\"error\":\"${psy_domain.escape_json_str(message)}\"}")
             return false
         }
     }
-    c.cdp_pool = .Some(pool)
-    put_cdp_session(mut c, move sess)
+    c.browser.cdp_pool = .Some(pool)
+    c.browser.attach_cdp(move sess)
     true
 }
 
@@ -460,15 +404,15 @@ pub fn capabilities_now(c: Coordinator) -> psy_types.Capabilities needs { std.sy
         c.mock_backend.has_parallel_drag() || c.cua_backend.has_parallel_drag(),
         c.mpx_backend.is_available(),
         c.touch_backend.is_available(),
-        c.cdp_session.is_some() || c.bw_session.is_some(),
-        c.cdp_mode,
-        c.cdp_url,
+        c.browser.has_cdp() || c.browser.has_bloodwright(),
+        c.browser.cdp_mode,
+        c.browser.cdp_url,
         c.conflict_policy,
         psy_types.MAX_CURSORS,
     )
     let engines = psy_net.discover_available_engines()
     let eng_list = if engines.is_empty() { "none" } else { std.text.join(engines, ",") }
-    caps.notes.push("browser_engine=${c.browser_engine.as_str()} available_engines=[$eng_list]")
+    caps.notes.push("browser_engine=${c.browser.engine.as_str()} available_engines=[$eng_list]")
     caps
 }
 
@@ -484,7 +428,7 @@ pub fn status_json(mut c: Coordinator) -> str needs { std.sys.Clock, std.sys.Env
     for i in 0..leases.len() {
         l_parts.push(std.json.encode(leases[i]))
     }
-    let cdp_str = match c.cdp_url {
+    let cdp_str = match c.browser.cdp_url {
         .Some(u) => "\"${psy_domain.escape_json_str(u)}\"",
         .None => "null",
     }
@@ -494,7 +438,7 @@ pub fn status_json(mut c: Coordinator) -> str needs { std.sys.Clock, std.sys.Env
         0.0
     }
     let budget_json = std.json.encode(c.intervention_budget)
-    "{\"version\":\"${psy_types.VERSION}\",\"pool_active\":${c.pool_active},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(c_parts, ",")}],\"leases\":[${std.text.join(l_parts, ",")}],\"enforce_leases\":${c.leases.enforced},\"conflict_policy\":\"${c.conflict_policy.as_str()}\",\"browser_engine\":\"${c.browser_engine.as_str()}\",\"bloodwright_connected\":${c.bw_session.is_some()},\"cdp_url\":$cdp_str,\"cdp_connected\":${c.cdp_session.is_some()},\"cdp_mode\":\"${psy_domain.escape_json_str(c.cdp_mode)}\",\"visual_profile\":\"${c.visual_profile.as_str()}\",\"backend_pref\":\"${psy_domain.escape_json_str(c.backend_pref)}\",\"paused\":${c.control.is_held()},\"holds\":${c.control.holds_json()},\"escalation_count\":${c.control.escalation_count()},\"tool_calls\":${c.tool_calls},\"conformal_residual_count\":${c.conformal_residuals.len()},\"intervention_budget\":$budget_json,\"step_latency_count\":${c.step_latencies_ms.len()},\"last_step_latency_ms\":$last_lat,\"capabilities\":${std.json.encode(caps)}}"
+    "{\"version\":\"${psy_types.VERSION}\",\"pool_active\":${c.pool_active},\"cursor_count\":${c.cursors.len()},\"cursors\":[${std.text.join(c_parts, ",")}],\"leases\":[${std.text.join(l_parts, ",")}],\"enforce_leases\":${c.leases.enforced},\"conflict_policy\":\"${c.conflict_policy.as_str()}\",\"browser_engine\":\"${c.browser.engine.as_str()}\",\"bloodwright_connected\":${c.browser.has_bloodwright()},\"cdp_url\":$cdp_str,\"cdp_connected\":${c.browser.has_cdp()},\"cdp_mode\":\"${psy_domain.escape_json_str(c.browser.cdp_mode)}\",\"visual_profile\":\"${c.visual_profile.as_str()}\",\"backend_pref\":\"${psy_domain.escape_json_str(c.backend_pref)}\",\"paused\":${c.control.is_held()},\"holds\":${c.control.holds_json()},\"escalation_count\":${c.control.escalation_count()},\"tool_calls\":${c.tool_calls},\"conformal_residual_count\":${c.conformal_residuals.len()},\"intervention_budget\":$budget_json,\"step_latency_count\":${c.step_latencies_ms.len()},\"last_step_latency_ms\":$last_lat,\"capabilities\":${std.json.encode(caps)}}"
 }
 
 /// Compute a deterministic FNV-1a signature over DOM elements so RAMP `ActionCache`
@@ -616,16 +560,8 @@ pub fn load_png_bytes(
         }
     }
     if ensure_cdp_connected(mut c) {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.capture_screenshot_png(true)
-                put_cdp_session(mut c, move s)
-                return res?
-            },
-            .None => {},
-        }
+        let shot = c.browser.with_cdp { mut s => s.capture_screenshot_png(true)? }
+        if move shot is .Some(png) { return png }
     }
     fail psy_types.PsyError.invalid("missing image input ('$path_key' or '$b64_key') and no live CDP session connected")
 }
@@ -633,19 +569,9 @@ pub fn load_png_bytes(
 pub fn capture_page_state_snapshot(
     mut c: Coordinator,
 ) -> psy_domain.PageStateSnapshot needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
-    if c.cdp_session.is_some() {
-        let sess_opt = std.mem.replace(mut c.cdp_session, .None)
-        match move sess_opt {
-            .Some(s_val) => {
-                let s = move s_val
-                let res = try s.get_page_state_for_expect()
-                put_cdp_session(mut c, move s)
-                if res is .Ok(snap) {
-                    return snap
-                }
-            },
-            .None => {},
-        }
+    if c.browser.has_cdp() {
+        let seen = c.browser.with_cdp { mut s => try s.get_page_state_for_expect() }
+        if move seen is .Some(.Ok(snap)) { return snap }
     }
     let last_vals: Vec<str> = []
     for i in 0..c.cursors.len() {
@@ -657,7 +583,7 @@ pub fn capture_page_state_snapshot(
     }
     let joined = std.text.join(last_vals, "\n")
     psy_domain.PageStateSnapshot {
-        url: c.last_dom_url.clone(),
+        url: c.browser.page.url.clone(),
         visible_text: joined.clone(),
         raw_text: joined.clone(),
         control_values: last_vals,

@@ -1596,8 +1596,8 @@ pub fn platform_spatial_nodes_json(elements_json: str, window_id: str) -> str {
 }
 
 pub fn platform_foveated_plan_json(mut c: Coordinator, args: str, elements_json: str) -> str {
-    let img_w = if c.viewport_width > 0u64 { c.viewport_width.to_f64() } else { 1280.0 }
-    let img_h = if c.viewport_height > 0u64 { c.viewport_height.to_f64() } else { 720.0 }
+    let img_w = if c.browser.viewport_width > 0u64 { c.browser.viewport_width.to_f64() } else { 1280.0 }
+    let img_h = if c.browser.viewport_height > 0u64 { c.browser.viewport_height.to_f64() } else { 720.0 }
     let rects: Vec<psy_domain.FoveatedRect> = []
     let raw_regions = psy_domain.json_raw_array(args, "regions")
     if !raw_regions.is_empty() {

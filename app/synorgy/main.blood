@@ -1469,7 +1469,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Dn
                 return 2
             },
         }
-    } else if engine == .Bloodwright && opts.auto_connect && coord.bw_session.is_none() {
+    } else if engine == .Bloodwright && opts.auto_connect && !coord.browser.has_bloodwright() {
         if psy_net.discover_browser(.Bloodwright).is_some() {
             match try psy_coord.attach_bloodwright(mut coord, bw_sub, .None) {
                 .Ok(_) => {},

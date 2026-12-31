@@ -12,6 +12,9 @@ All notable changes to `Synorgy` are documented here.
 - Fixed colleague status: a colleague with an open escalation or question stays `waiting_human` after a new task or after leaving a call, and a full inbox no longer drops open questions. Receipts record the real status before and after.
 - Fixed Seat limits: a full snapshot table no longer stops a Seat from retiring, and forking respects the 1,024-Seat limit. A full fabric reuses its oldest retired Seat's slot.
 - Fixed expired leases that still showed in `mission_control_status` and still set the bounds of a `swarm_fork`. Lease rules now live in one pure type, `psy_domain.LeaseTable`.
+- Fixed a pool that kept driving the old browser after `pool_init` or `cdp_attach_tabs` named another `cdp_url`. The old session is now closed first.
+- Fixed page elements and URLs that stayed cached after their tab closed during a call, after `pool_close`, and after a change of browser, so tools could act on a page that was gone.
+- Moved browser sessions, page cache, contexts and network settings out of `Coordinator` into `psy_coord.BrowserState`. Tools borrow a session through `with_cdp` or `with_bloodwright`, which always puts it back.
 - Moved the JSON argument readers from `psy_coord` to `psy_domain` (`json_args.blood`), so other packages can use them without the coordinator.
 - Upgraded Blood `0.0.25` → `0.0.28`, now the minimum version. Updated the linked packages `inet`, `bm25`, `hnsw`, `raft` and transitive `bitmap`, and the external BloodDB adapter to `v0.9.0`.
 

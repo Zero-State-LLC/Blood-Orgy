@@ -22,8 +22,8 @@ Pure packages (`psy_types`, `psy_vision`, `psy_domain`) declare `caps: []` in `p
 ## Ownership & Linearity
 
 - **`WsClient` (`pkg/psy_net/ws.blood`)**, **`CdpSession` (`pkg/psy_net/cdp.blood`)**, and **`Coordinator` (`pkg/psy_coord/coord.blood`)** are `linear struct`s.
-- Sockets cannot be silently leaked: `Coordinator.close(move c)` explicitly closes any active `CdpSession` and `WsClient`.
-- In-place CDP session calls temporarily extract `Option<CdpSession>` via `std.mem.replace`, execute, and restore via `put_cdp_session`.
+- Sockets cannot be silently leaked: `Coordinator.close(move c)` closes its `BrowserState`, which closes any active `CdpSession` and `BloodwrightSession`.
+- **`BrowserState` (`pkg/psy_coord/browser_state.blood`)** owns the browser sessions and what was last seen in them. Tools borrow a session with `with_cdp` or `with_bloodwright`; it goes back on every exit, also after a failure. Cached elements and URL are cleared when their tab closes, when the browser changes, and on `pool_close`.
 - **Pure Linear Parcel Ownership (`pkg/psy_domain/parcel_sightlines.blood`, `caps: []`):**
   - `ParcelSeal` and `MitosisShard` are pure `linear struct`s enforcing compile-time exclusive zone ownership.
   - `split_mitosis` consumes a parent `ParcelSeal` into left/right `MitosisShard`s preserving `epoch`; `merge_mitosis` consumes two shards into their bounding union advancing `epoch`; `release_parcel` consumes a seal to emit a redacted `parcel.release` JSON payload.
