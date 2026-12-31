@@ -1,0 +1,23 @@
+namespace psy_coord
+
+test "an expired lease is gone from mission control and does not shape a fork" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_coord_lease_expiry_") { root =>
+            let c = Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let _ = dispatch_tool(mut c, "pool_init", r#"{"count":2,"enforce_leases":true}"#)?
+                c.policy.default_lease_ttl_s = .Some(0.0)
+                let lease = r#"{"owner":"agent_a","cursor_id":"c1","bounds":{"x":7,"y":7,"width":111,"height":111}}"#
+                let _ = dispatch_tool(mut c, "cursor_lease", lease)?
+                let status = tool_mission_control_status(mut c)
+                assert !status.contains("agent_a")
+
+                let _ = dispatch_tool(mut c, "cursor_lease", lease)?
+                let fork = dispatch_tool(mut c, "swarm_fork", r#"{"branches":[{"label":"a"},{"label":"b"}],"split_lease":true}"#)?
+                assert !fork.contains("111")
+            }
+            c.close()
+            r?
+        }?
+    }
+}

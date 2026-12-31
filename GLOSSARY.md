@@ -158,6 +158,10 @@ _Avoid_: memory copy, temp folder
 A serializable, approval-gated state snapshot allowing a long-running room or agent task to pause and resume without losing Parcel leases.
 _Avoid_: session dump, pause flag
 
+**Control Hold**:
+A reason acting tools are refused: an operator pause, a firewall cage, or a cursor waiting for a decision. The swarm is paused while any hold remains.
+_Avoid_: paused flag, lock
+
 **Visual Benchmark Plate**:
 A canonical concept art reference paired with measurable contrast, density, layout, and motion rules used to evaluate UI quality.
 _Avoid_: moodboard, inspiration pic

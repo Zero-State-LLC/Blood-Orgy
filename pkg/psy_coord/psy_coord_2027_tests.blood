@@ -75,7 +75,7 @@ test "2027 taint firewall blocks untrusted privileged sink and receipt chain det
                 // Untrusted taint into privileged shell sink must be blocked and trigger Pawl Catch
                 let blk = dispatch_tool(mut c, "trace_control", r#"{"action":"receipts","action_class":"shell","origin":"example.com","input_trust":"untrusted_web"}"#)?
                 assert blk.contains("\"ok\":false") && blk.contains("\"taint_violation\":true") && blk.contains("\"trigger_pawl_catch\":true")
-                assert c.platform.pawl_caged
+                assert c.control.is_caged()
 
                 // Verify intact receipt chain
                 let vr = dispatch_tool(mut c, "trace_control", r#"{"action":"verify_receipts"}"#)?
@@ -290,7 +290,7 @@ test "2027 audit hardening: pawl cage blocks mutating tools, manifest auto-enabl
                 assert jc.contains("\"pipewiresink\"") && jc.contains("\"available\":true")
 
                 // Pawl cage blocks subsequent mutating tools until swarm_resume clears it
-                c.platform.pawl_caged = true
+                c.control.engage_cage()
                 let caged_err = try {
                     let _ = dispatch_tool(mut c, "cursor_click", r#"{"cursor_id":"c1","x":10,"y":10}"#)?
                     false
@@ -299,7 +299,7 @@ test "2027 audit hardening: pawl cage blocks mutating tools, manifest auto-enabl
                 }
                 assert caged_err
                 let _ = dispatch_tool(mut c, "swarm_resume", r#"{"cursor_id":"c1","decision":"approve"}"#)?
-                assert !c.platform.pawl_caged
+                assert !c.control.is_caged()
 
                 // desktop_sort rejects escaping store_dir and path-traversal plan_id
                 let ds_esc = dispatch_tool(mut c, "cursor_batch", r#"{"actions":[{"action":"desktop_sort","mode":"clear","store_dir":"/tmp/evil_dir"}]}"#)?
@@ -329,8 +329,8 @@ test "reflex slice 2: lazy frame cache, governed taint block, and do run|eval|go
                 let taint_src = "ground.verify(\"ok\")\ndesktop.key(\"ctrl+q\")\n"
                 let tsum = run_starlark_cartridge(mut c, "taint_test", taint_src, params, psy_domain.FuelBudget {}, ReflexConfig { execution_mode: "governed" }, .None)?
                 assert !tsum.ok && tsum.taint_blocked && tsum.trap_code == "taint_blocked"
-                assert c.platform.pawl_caged
-                c.platform.pawl_caged = false
+                assert c.control.is_caged()
+                c.control.resume_by_operator()
 
                 // do run, do eval, do goal
                 let vars: Map<str, str> = Map.new()

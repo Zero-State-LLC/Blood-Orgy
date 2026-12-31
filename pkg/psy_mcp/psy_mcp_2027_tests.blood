@@ -233,11 +233,11 @@ test "2027 HTTP rooms return 404 on unknown room, enforce 5s default ttl, and bl
             assert results[10].0 == 403u16
             assert results[11].0 == 200u16
             assert results[12].0 == 200u16
-            let t_raw = match psy_coord.json_field_raw(results[12].1, "takeover") {
+            let t_raw = match psy_domain.json_field_raw(results[12].1, "takeover") {
                 .Some(s) => s,
                 .None => "{}",
             }
-            let expires_at = psy_coord.json_i64(t_raw, "expires_at_ms", 0)
+            let expires_at = psy_domain.json_i64(t_raw, "expires_at_ms", 0)
             assert expires_at >= before_ms + 5000i64 && expires_at <= after_ms + 5000i64
         }?
     }

@@ -6,6 +6,14 @@ All notable changes to `Synorgy` are documented here.
 
 - Renamed Blood-Orgy to Synorgy. Build `synorgy.main` and run `synorgy`. The operator console remains Swarmsight.
 - Added `SYNORGY_*` configuration with fallback to existing settings. Existing state directories remain in place.
+- Fixed operator pause: `swarm_resume` and `pool_close` no longer lift it. Only `POST /control/resume` does, and it now lifts every hold, including the firewall cage, so its `"paused":false` is accurate.
+- Fixed tools that could still act while paused: `cdp_locate_healed` (`click`, `type`), `vision_locate_template` (`click`), `cursor_trajectory_plan` and `swarm_physics_plan` (`apply`), `cdp_hotfix_preview`, and the state-changing actions of `cdp_context_manage`, `cdp_session_vault`, `cdp_state_checkpoint`, `cdp_network_mock` and `cdp_network_fault`. `pool_init`, `tuning_set` and `trace_compile_playbook` are now refused as well.
+- Added `holds` to `pool_status` and `/control/telemetry`. Refusals now name the hold: `operator_paused`, `pawl_caged` or `escalation_pending`.
+- Fixed colleague status: a colleague with an open escalation or question stays `waiting_human` after a new task or after leaving a call, and a full inbox no longer drops open questions. Receipts record the real status before and after.
+- Fixed Seat limits: a full snapshot table no longer stops a Seat from retiring, and forking respects the 1,024-Seat limit. A full fabric reuses its oldest retired Seat's slot.
+- Fixed expired leases that still showed in `mission_control_status` and still set the bounds of a `swarm_fork`. Lease rules now live in one pure type, `psy_domain.LeaseTable`.
+- Moved the JSON argument readers from `psy_coord` to `psy_domain` (`json_args.blood`), so other packages can use them without the coordinator.
+- Upgraded Blood `0.0.25` → `0.0.28`, now the minimum version. Updated the linked packages `inet`, `bm25`, `hnsw`, `raft` and transitive `bitmap`, and the external BloodDB adapter to `v0.9.0`.
 
 ## [10.0.0] - 2026-12-27 — Blood-Orgy GA: Pure Raft/Yamux, Proof Reels, TUI, Local GGUF & Security Sandbox
 

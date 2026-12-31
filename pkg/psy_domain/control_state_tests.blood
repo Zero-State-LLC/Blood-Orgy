@@ -1,0 +1,35 @@
+namespace psy_domain
+
+test "only the operator lifts an operator pause" {
+    let s = ControlState.new()
+    assert !s.is_held()
+    s.pause_by_operator()
+    s.escalate_cursor("c1", "delete project")
+    s.engage_cage()
+    s.resolve_cursor("c1")
+    s.drop_cursors()
+    assert s.is_held() && s.holds_json() == "[\"operator\"]"
+    s.resume_by_operator()
+    assert !s.is_held() && s.holds_json() == "[]"
+}
+
+test "resolving one cursor leaves other cursors and the cage held" {
+    let s = ControlState.new()
+    s.escalate_cursor("a", "g1")
+    s.escalate_cursor("a:b", "g2")
+    s.engage_cage()
+    s.resolve_cursor("a")
+    assert s.escalation_count() == 1u64 && s.is_caged()
+    assert s.holds_json() == "[\"cage\",\"escalation\"]"
+    s.resolve_cursor("a:b")
+    assert !s.is_held()
+}
+
+test "closing the pool drops escalations but not the cage" {
+    let s = ControlState.new()
+    s.escalate_cursor("c1", "g")
+    s.engage_cage()
+    s.drop_cursors()
+    assert s.escalation_count() == 0u64 && s.is_caged()
+    assert s.strongest_hold() == .Some(.Cage)
+}

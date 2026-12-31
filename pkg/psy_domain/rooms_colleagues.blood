@@ -424,30 +424,22 @@ pub fn new_colleague(
     }
 }
 
-priv fn clone_inbox(items: [ColleagueInboxItem]) -> Vec<ColleagueInboxItem> {
-    let out: Vec<ColleagueInboxItem> = Vec.with_capacity<ColleagueInboxItem>(items.len())
-    for i in 0..items.len() {
-        let item = items[i]
-        out.push(ColleagueInboxItem {
-            item_id: item.item_id.clone(),
-            kind: item.kind.clone(),
-            summary: item.summary.clone(),
-            created_at_ms: item.created_at_ms,
-            resolved: item.resolved,
-        })
-    }
-    out
+priv fn is_open_question(item: ColleagueInboxItem) -> bool {
+    !item.resolved && (item.kind == "escalation" || item.kind == "question")
 }
 
-priv fn clone_opt_str(opt: Option<str>) -> Option<str> {
-    match opt {
-        .Some(s) => .Some(s.clone()),
-        .None => .None,
+/// The one rule for a Colleague's status. A cage or a call stands until it ends.
+/// Otherwise an open question means waiting, then a task means working.
+priv fn settled_status(seat: ColleagueSeat) -> ColleagueStatus {
+    if seat.status == .Caged || seat.status == .InCall { return seat.status }
+    for i in 0..seat.inbox.len() {
+        if is_open_question(seat.inbox[i]) { return .WaitingHuman }
     }
+    if seat.current_task.is_empty() { .Idle } else { .Working }
 }
 
 /// Assign a task to a Colleague, redacting secrets in the task text.
-/// Rejects assignment while the Colleague is `.Caged`.
+/// Rejects assignment while the Colleague is `.Caged`. An open question keeps it waiting.
 pub fn assign_colleague_task(
     seat: ColleagueSeat,
     task: str,
@@ -456,25 +448,15 @@ pub fn assign_colleague_task(
     if seat.status == .Caged {
         fail psy_types.PsyError.policy("cannot assign task to caged colleague '${seat.colleague_id}'")
     }
-    let clean_task = redact_sensitive_text(task.trim())
-    let next_status = if seat.status == .InCall { ColleagueStatus.InCall } else { ColleagueStatus.Working }
-    ColleagueSeat {
-        colleague_id: seat.colleague_id.clone(),
-        name: seat.name.clone(),
-        role: seat.role.clone(),
-        seat_id: seat.seat_id.clone(),
-        auth_profile_name: seat.auth_profile_name.clone(),
-        memory_namespace: seat.memory_namespace.clone(),
-        status: next_status,
-        current_task: clean_task,
-        inbox: clone_inbox(seat.inbox.view_of()),
-        active_call_id: clone_opt_str(seat.active_call_id),
-        updated_at_ms: now_ms,
-    }
+    let next = seat.clone()
+    next.current_task = redact_sensitive_text(task.trim())
+    next.status = settled_status(next)
+    next.updated_at_ms = now_ms
+    next
 }
 
 /// Append a secret-redacted item to a Colleague's async inbox (bounded to `MAX_INBOX_ITEMS`).
-/// Escalation or question items transition `.Idle` / `.Working` to `.WaitingHuman`.
+/// A full inbox drops its oldest item that is not an open question.
 pub fn post_colleague_inbox(
     seat: ColleagueSeat,
     item_id: str,
@@ -482,97 +464,45 @@ pub fn post_colleague_inbox(
     summary: str,
     now_ms: i64,
 ) -> ColleagueSeat {
-    let norm_kind = ascii_lower(kind.trim())
-    let raw_inbox = clone_inbox(seat.inbox.view_of())
-    raw_inbox.push(ColleagueInboxItem {
+    let next = seat.clone()
+    next.inbox.push(ColleagueInboxItem {
         item_id: item_id.trim(),
-        kind: norm_kind.clone(),
+        kind: ascii_lower(kind.trim()),
         summary: redact_sensitive_text(summary),
         created_at_ms: now_ms,
         resolved: false,
     })
-    let next_inbox: Vec<ColleagueInboxItem> = if raw_inbox.len() > MAX_INBOX_ITEMS {
-        let kept: Vec<ColleagueInboxItem> = []
-        let start = raw_inbox.len() - MAX_INBOX_ITEMS
-        for i in start..raw_inbox.len() {
-            let item = raw_inbox[i]
-            kept.push(ColleagueInboxItem {
-                item_id: item.item_id.clone(),
-                kind: item.kind.clone(),
-                summary: item.summary.clone(),
-                created_at_ms: item.created_at_ms,
-                resolved: item.resolved,
-            })
+    while next.inbox.len() > MAX_INBOX_ITEMS {
+        let drop: u64 = 0u64
+        for i in 0..next.inbox.len() {
+            if !is_open_question(next.inbox[i]) {
+                drop = i
+                break
+            }
         }
-        kept
-    } else {
-        raw_inbox
+        let _ = next.inbox.remove(drop) catch { std.NotFound { .. } => break }
     }
-    let needs_human = norm_kind == "escalation" || norm_kind == "question"
-    let next_status = if needs_human && seat.status != .Caged && seat.status != .InCall {
-        ColleagueStatus.WaitingHuman
-    } else {
-        seat.status
-    }
-    ColleagueSeat {
-        colleague_id: seat.colleague_id.clone(),
-        name: seat.name.clone(),
-        role: seat.role.clone(),
-        seat_id: seat.seat_id.clone(),
-        auth_profile_name: seat.auth_profile_name.clone(),
-        memory_namespace: seat.memory_namespace.clone(),
-        status: next_status,
-        current_task: seat.current_task.clone(),
-        inbox: next_inbox,
-        active_call_id: clone_opt_str(seat.active_call_id),
-        updated_at_ms: now_ms,
-    }
+    next.status = settled_status(next)
+    next.updated_at_ms = now_ms
+    next
 }
 
-/// Mark a Colleague inbox item resolved. When no unresolved blocking items
-/// (`"escalation"` or `"question"`) remain and status was `.WaitingHuman`,
-/// transition back to `.Working` (if tasked) or `.Idle`.
+/// Mark a Colleague inbox item resolved.
 pub fn resolve_colleague_inbox(
     seat: ColleagueSeat,
     item_id: str,
     now_ms: i64,
 ) -> ColleagueSeat {
     let target = item_id.trim()
-    let updated_inbox: Vec<ColleagueInboxItem> = Vec.with_capacity<ColleagueInboxItem>(seat.inbox.len())
-    let blocking_count: u64 = 0u64
-    for i in 0..seat.inbox.len() {
-        let item = seat.inbox[i]
-        let is_resolved = item.resolved || item.item_id == target
-        let is_blocking = item.kind == "escalation" || item.kind == "question"
-        if !is_resolved && is_blocking {
-            blocking_count += 1u64
+    let next = seat.clone()
+    for i in 0..next.inbox.len() {
+        if next.inbox[i].item_id == target {
+            next.inbox[i].resolved = true
         }
-        updated_inbox.push(ColleagueInboxItem {
-            item_id: item.item_id.clone(),
-            kind: item.kind.clone(),
-            summary: item.summary.clone(),
-            created_at_ms: item.created_at_ms,
-            resolved: is_resolved,
-        })
     }
-    let next_status = if seat.status == .WaitingHuman && blocking_count == 0u64 {
-        if seat.current_task.is_empty() { ColleagueStatus.Idle } else { ColleagueStatus.Working }
-    } else {
-        seat.status
-    }
-    ColleagueSeat {
-        colleague_id: seat.colleague_id.clone(),
-        name: seat.name.clone(),
-        role: seat.role.clone(),
-        seat_id: seat.seat_id.clone(),
-        auth_profile_name: seat.auth_profile_name.clone(),
-        memory_namespace: seat.memory_namespace.clone(),
-        status: next_status,
-        current_task: seat.current_task.clone(),
-        inbox: updated_inbox,
-        active_call_id: clone_opt_str(seat.active_call_id),
-        updated_at_ms: now_ms,
-    }
+    next.status = settled_status(next)
+    next.updated_at_ms = now_ms
+    next
 }
 
 /// Join a virtual A/V call with a Colleague. Rejects empty `call_id` or `.Caged` state.
@@ -588,41 +518,21 @@ pub fn colleague_join_call(
     if cid.is_empty() {
         fail psy_types.PsyError.invalid("call_id must be non-empty")
     }
-    ColleagueSeat {
-        colleague_id: seat.colleague_id.clone(),
-        name: seat.name.clone(),
-        role: seat.role.clone(),
-        seat_id: seat.seat_id.clone(),
-        auth_profile_name: seat.auth_profile_name.clone(),
-        memory_namespace: seat.memory_namespace.clone(),
-        status: .InCall,
-        current_task: seat.current_task.clone(),
-        inbox: clone_inbox(seat.inbox.view_of()),
-        active_call_id: .Some(cid),
-        updated_at_ms: now_ms,
-    }
+    let next = seat.clone()
+    next.status = .InCall
+    next.active_call_id = .Some(cid)
+    next.updated_at_ms = now_ms
+    next
 }
 
-/// Leave any active virtual A/V call, restoring `.Working` (if tasked) or `.Idle`.
+/// Leave any active virtual A/V call.
 pub fn colleague_leave_call(seat: ColleagueSeat, now_ms: i64) -> ColleagueSeat {
-    let next_status = if seat.status == .InCall {
-        if seat.current_task.is_empty() { ColleagueStatus.Idle } else { ColleagueStatus.Working }
-    } else {
-        seat.status
-    }
-    ColleagueSeat {
-        colleague_id: seat.colleague_id.clone(),
-        name: seat.name.clone(),
-        role: seat.role.clone(),
-        seat_id: seat.seat_id.clone(),
-        auth_profile_name: seat.auth_profile_name.clone(),
-        memory_namespace: seat.memory_namespace.clone(),
-        status: next_status,
-        current_task: seat.current_task.clone(),
-        inbox: clone_inbox(seat.inbox.view_of()),
-        active_call_id: .None,
-        updated_at_ms: now_ms,
-    }
+    let next = seat.clone()
+    if next.status == .InCall { next.status = .Idle }
+    next.status = settled_status(next)
+    next.active_call_id = .None
+    next.updated_at_ms = now_ms
+    next
 }
 
 /// Honest virtual A/V loopback hardware probe descriptor.

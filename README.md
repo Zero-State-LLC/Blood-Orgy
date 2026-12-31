@@ -14,7 +14,7 @@ The repository is now [Zero-State-LLC/Synorgy](https://github.com/Zero-State-LLC
 
 ## Quickstart
 
-Requires Blood `0.0.25+` and Clang `16+` (verified with LLVM/Clang `23.1.8` on Linux x86-64).
+Requires Blood `0.0.28+` and Clang `16+` (verified with LLVM/Clang `23.1.8` on Linux x86-64).
 
 ```bash
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
@@ -56,7 +56,7 @@ blood bench pkg/psy_vision -k psy_
 |---|---|---|---|---|
 | `inet` | [`adonm/blood-inet`](https://github.com/adonm/blood-inet) | Apache-2.0 | `[]` | IPv4/IPv6 CIDR parsing, RFC 5952 canonicalization & SSRF guards |
 | `bm25` | [`adonm/blood-bm25`](https://github.com/adonm/blood-bm25) | Apache-2.0 | `[]` | Pure BM25 lexical retrieval (`pkg/psy_domain/hybrid_retrieval.blood`) |
-| `bitmap` | [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, transitive) | Apache-2.0 / MIT | `[]` | Transitive bitmap dependency via `bm25` (plus Blood `0.0.25` toolchain) |
+| `bitmap` | [`anomalyco/blood`](https://github.com/anomalyco/blood) (`pkg/bitmap`, transitive) | Apache-2.0 / MIT | `[]` | Transitive bitmap dependency via `bm25` (plus Blood `0.0.28` toolchain) |
 | `hnsw` | [`adonm/blood-hnsw`](https://github.com/adonm/blood-hnsw) | Apache-2.0 | `[.Scheduler]` | SIMD cosine vector index fused via RRF (`pkg/psy_storage/hybrid_memory.blood`) |
 | `raft` | [`AnonJon/blood-raft`](https://github.com/AnonJon/blood-raft) (`core`) | MIT | `[]` | Deterministic Raft lease quorum (`mesh_dispatch raft_elect`) |
 | `yamux` | [`AnonJon/blood-yamux`](https://github.com/AnonJon/blood-yamux) (`core`) | MIT | `[]` | HashiCorp-compatible stream multiplexing (`mesh_dispatch yamux_loopback`) |
@@ -64,7 +64,7 @@ blood bench pkg/psy_vision -k psy_
 ### External Ecosystem Adapters (22 MIT / Apache-2.0, Optional Out-of-Process)
 
 - **Wave 0:** [`context-dot-dev/blood-browser`](https://github.com/context-dot-dev/blood-browser) (MIT), [`Thimorrow/bloodwright`](https://github.com/Thimorrow/bloodwright) (Apache-2.0), [`fahmiirsyadk/devour`](https://github.com/fahmiirsyadk/devour) (MIT), [`Zero-State-LLC/pawl-blood`](https://github.com/Zero-State-LLC/pawl-blood) (Apache-2.0)
-- **Phase 2:** [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) (MIT, `v0.8.0`)
+- **Phase 2:** [`0xkernveil/BloodDB`](https://github.com/0xkernveil/BloodDB) (MIT, `v0.9.0`)
 - **Phase 3:** [`ribelo/argos`](https://github.com/ribelo/argos) (MIT), [`robzilla1738/blood-computer-use`](https://github.com/robzilla1738/blood-computer-use) (MIT), [`ryuzcorp/blade`](https://github.com/ryuzcorp/blade) (Apache-2.0), [`danieljvdm/dracula`](https://github.com/danieljvdm/dracula) (MIT), [`phil65/acp-blood`](https://github.com/phil65/acp-blood) (MIT, ACP schema `507bb6e`), [`jimmystridh/claude-agents-sdk-blood`](https://github.com/jimmystridh/claude-agents-sdk-blood) (MIT), [`jimmystridh/codex-sdk-blood`](https://github.com/jimmystridh/codex-sdk-blood) (Apache-2.0), [`AndreaGriffiths11/blood-mcp`](https://github.com/AndreaGriffiths11/blood-mcp) (MIT, `v0.3.0`)
 - **Phase 4:** [`bikinmotion/bloodmotion`](https://github.com/bikinmotion/bloodmotion) (Apache-2.0), [`anomalyco/bloodshot`](https://github.com/anomalyco/bloodshot) (MIT), [`orhun/batatui`](https://github.com/orhun/batatui) (MIT), [`CapacityLove/blood-rtc`](https://github.com/CapacityLove/blood-rtc) (MIT, *opt-in experimental/unaudited*), [`robzilla1738/blood-transfusion`](https://github.com/robzilla1738/blood-transfusion) (MIT), [`socialitehermit/blood-infer`](https://github.com/socialitehermit/blood-infer) (MIT), [`Traves-Theberge/llama.blood`](https://github.com/Traves-Theberge/llama.blood) (MIT), [`betterleaks/bloodleaks`](https://github.com/betterleaks/bloodleaks) (MIT), [`everruns/bashkit`](https://github.com/everruns/bashkit) (MIT)
 

@@ -4,39 +4,39 @@ Lock {
       name: "bitmap"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.25"
-      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
-      hash: "blake3:7600e5606309f59dd59fa4f678a80b28fc21673d99acbc166e5b32b54bf465ba"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:8e82f79bd3e3570821c5c9a86123cf224414f2e9c7d373b2c42a34643903e0b9"
       path: "pkg/bitmap"
     }
     LockedDep {
       name: "bm25"
       url: "https://github.com/adonm/blood-bm25.git"
       version: "0.1.0"
-      commit: "48d41c2d009e4bb7f59224abda11af0fd1e08025"
-      hash: "blake3:66f85887ccd9da43d9ce7b7ef195646235276c103635dfa0e996f02245fbeea7"
+      commit: "dcaea5c02409d3add74d3dfb348b6ec8a770f5f3"
+      hash: "blake3:329f1d6353cb58488f2003814cd5b17972e2a0ffdf62962c7fe5794b30fdddd6"
       deps: ["bitmap"]
     }
     LockedDep {
       name: "hnsw"
       url: "https://github.com/adonm/blood-hnsw.git"
       version: "0.2.2"
-      commit: "7bd304ba85d385d1e160ff39ef82299d65bdde99"
-      hash: "blake3:c46462f73e5fe5ae6dba7095fee3bde5936a8044ea770775889b18a9be74e8ed"
+      commit: "aceadcfaf4a5d582563a25ef18674978c893a7dc"
+      hash: "blake3:e9e4c340fc75eb499a00150122d654e5771fcd37a931722b9788e1a12b20e6c2"
       caps: [.Scheduler]
     }
     LockedDep {
       name: "inet"
       url: "https://github.com/adonm/blood-inet.git"
       version: "0.1.0"
-      commit: "90bcd21bba2a2b78d6f15814ec408ef609c370a9"
-      hash: "blake3:4f0624e7bfd6ddd14c8f23c2b058d87eb281dcd69bd1a07c84078b4eb851eb72"
+      commit: "7ef0e226cd6de7080156aa8fcfcbb66c4da00389"
+      hash: "blake3:587926913e47f02f312d175addf9718b566fb9dd55fa86e04a07a349901deb06"
     }
     LockedDep {
       name: "raft"
       url: "https://github.com/AnonJon/blood-raft.git"
       version: "0.2.0"
-      commit: "3b460e93e25a41509f4935d1b3924e8d1c649d50"
+      commit: "2de70569652158bcdc1c55fd11ed5f23081852b2"
       hash: "blake3:ac8a21a00917af205d516a18d18698393c5b76769aadbdd4e32ada3431c9aff9"
       path: "core"
     }

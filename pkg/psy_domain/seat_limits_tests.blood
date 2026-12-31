@@ -1,0 +1,26 @@
+namespace psy_domain
+
+test "a full snapshot table does not stop a seat from retiring" {
+    let f = new_seat_fabric()
+    assert provision_seat(mut f, "s1", .InMemory, "", "", "") is .Ok(_)
+    for _ in 0..MAX_SNAPSHOTS {
+        assert snapshot_seat(mut f, "s1", "") is .Ok(_)
+    }
+    assert snapshot_seat(mut f, "s1", "") is .Err(_)
+    assert retire_seat(mut f, "s1") is .Ok(_)
+}
+
+test "forking respects the seat limit and reuses a retired seat's slot" {
+    let f = new_seat_fabric()
+    for i in 0..MAX_SEATS {
+        assert provision_seat(mut f, "s$i", .InMemory, "", "", "") is .Ok(_)
+    }
+    assert snapshot_seat(mut f, "s0", "snap") is .Ok(_)
+    assert fork_seat(mut f, "snap", "forked", "", "", "") is .Err("seat_limit_reached")
+
+    assert retire_seat(mut f, "s7") is .Ok(_)
+    assert fork_seat(mut f, "snap", "forked", "", "", "") is .Ok(_)
+    assert f.seats.len() == MAX_SEATS
+    assert find_seat(f, "s7").is_none() && find_seat(f, "forked").is_some()
+    assert provision_seat(mut f, "over", .InMemory, "", "", "") is .Err("seat_limit_reached")
+}

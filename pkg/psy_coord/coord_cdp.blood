@@ -48,7 +48,7 @@ pub fn tool_cdp_list_tabs(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
-    let url_opt: Option<str> = match json_str_opt(args, "cdp_url") {
+    let url_opt: Option<str> = match psy_domain.json_str_opt(args, "cdp_url") {
         .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u.trim()) },
         .None => c.cdp_url.clone(),
     }
@@ -67,9 +67,9 @@ pub fn tool_cdp_new_tab(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
-    let target_url = json_str(args, "url", "about:blank")
+    let target_url = psy_domain.json_str(args, "url", "about:blank")
     psy_domain.enforce_url_policy(target_url, c.policy)?
-    let cdp_opt: Option<str> = match json_str_opt(args, "cdp_url") {
+    let cdp_opt: Option<str> = match psy_domain.json_str_opt(args, "cdp_url") {
         .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u.trim()) },
         .None => c.cdp_url.clone(),
     }
@@ -77,7 +77,7 @@ pub fn tool_cdp_new_tab(
         return "{\"ok\":false,\"error\":\"no cdp_url configured\",\"url\":\"${psy_domain.escape_json_str(target_url)}\"}"
     }
     let tab = psy_net.new_cdp_tab(cdp_base, target_url)?
-    if json_str_opt(args, "cursor_id") is .Some(cid) {
+    if psy_domain.json_str_opt(args, "cursor_id") is .Some(cid) {
         if find_cursor_idx(c, cid) is .Some(idx) {
             let next = c.cursors[idx].clone()
             next.cdp_target_id = .Some(tab.id.clone())
@@ -96,11 +96,11 @@ pub fn tool_cdp_close_tab(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns } fails { psy_types.PsyError } {
-    let tid = json_str(args, "target_id", "")
+    let tid = psy_domain.json_str(args, "target_id", "")
     if tid.is_empty() {
         fail psy_types.PsyError.invalid("cdp_close_tab requires 'target_id'")
     }
-    let cdp_opt: Option<str> = match json_str_opt(args, "cdp_url") {
+    let cdp_opt: Option<str> = match psy_domain.json_str_opt(args, "cdp_url") {
         .Some(u) => if u.trim().is_empty() { c.cdp_url.clone() } else { Option.Some(u.trim()) },
         .None => c.cdp_url.clone(),
     }
@@ -122,7 +122,7 @@ pub fn tool_cdp_attach_tabs(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock } fails { psy_types.PsyError } {
-    if json_str_opt(args, "cdp_url") is .Some(u) {
+    if psy_domain.json_str_opt(args, "cdp_url") is .Some(u) {
         let t = u.trim()
         if !t.is_empty() {
             c.cdp_url = .Some(t.clone())
@@ -130,7 +130,7 @@ pub fn tool_cdp_attach_tabs(
             c.cdp_pool = .Some(psy_net.CdpPool.new(t))
         }
     }
-    if json_str_opt(args, "mode") is .Some(m) {
+    if psy_domain.json_str_opt(args, "mode") is .Some(m) {
         if !m.trim().is_empty() { c.cdp_mode = m.trim() }
     }
     let .Some(base_url) = c.cdp_url.clone() else {
@@ -177,12 +177,12 @@ pub fn tool_cdp_navigate(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
     check_cdp_available_or_fail(mut c)?
-    let url = json_str(args, "url", "")
+    let url = psy_domain.json_str(args, "url", "")
     if url.trim().is_empty() {
         fail psy_types.PsyError.invalid("cdp_navigate requires non-empty 'url'")
     }
     psy_domain.enforce_url_policy(url, c.policy)?
-    let before_snap = if json_field_raw(args, "expect").is_some() {
+    let before_snap = if psy_domain.json_field_raw(args, "expect").is_some() {
         capture_page_state_snapshot(mut c)
     } else {
         psy_domain.PageStateSnapshot {}
@@ -225,7 +225,7 @@ pub fn tool_cdp_navigate(
         .Some(ej) => ej,
         .None => "null",
     }
-    emit_event(mut c, "cdp_navigate", json_str_opt(args, "cursor_id"), "{\"url\":\"${psy_domain.escape_json_str(url)}\",\"mode\":\"$mode\"}")
+    emit_event(mut c, "cdp_navigate", psy_domain.json_str_opt(args, "cursor_id"), "{\"url\":\"${psy_domain.escape_json_str(url)}\",\"mode\":\"$mode\"}")
     "{\"ok\":true,\"url\":\"${psy_domain.escape_json_str(url)}\",\"mode\":\"$mode\",\"check\":$expect_json}"
 }
 
@@ -234,18 +234,18 @@ pub fn tool_cdp_snapshot(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
     check_cdp_available_or_fail(mut c)?
-    let fmt = psy_domain.ascii_lower(json_str(args, "format", "json"))
-    let max_els = json_u64(args, "max_elements", c.tuning.max_elements_per_snapshot)
-    let interactive_only = json_bool(args, "interactive_only", false)
-    let compact = json_bool(args, "compact", false)
-    let sel_filter = json_str(args, "selector", "")
-    let include_webmcp = json_bool(args, "include_webmcp", false)
-    let all_tabs = json_bool(args, "all_tabs", false)
-    let save_base = json_str_opt(args, "save_baseline")
-    let diff_base = json_str_opt(args, "diff_baseline")
-    let want_spatial = json_bool(args, "spatial", false)
-    let want_foveated = psy_domain.ascii_lower(json_str(args, "vision", "")) == "foveated"
-    let spatial_wid = json_str(args, "window_id", "0")
+    let fmt = psy_domain.ascii_lower(psy_domain.json_str(args, "format", "json"))
+    let max_els = psy_domain.json_u64(args, "max_elements", c.tuning.max_elements_per_snapshot)
+    let interactive_only = psy_domain.json_bool(args, "interactive_only", false)
+    let compact = psy_domain.json_bool(args, "compact", false)
+    let sel_filter = psy_domain.json_str(args, "selector", "")
+    let include_webmcp = psy_domain.json_bool(args, "include_webmcp", false)
+    let all_tabs = psy_domain.json_bool(args, "all_tabs", false)
+    let save_base = psy_domain.json_str_opt(args, "save_baseline")
+    let diff_base = psy_domain.json_str_opt(args, "diff_baseline")
+    let want_spatial = psy_domain.json_bool(args, "spatial", false)
+    let want_foveated = psy_domain.ascii_lower(psy_domain.json_str(args, "vision", "")) == "foveated"
+    let spatial_wid = psy_domain.json_str(args, "window_id", "0")
 
     let mode = "offline"
     let prev_dom_elements_json = c.last_dom_elements_json.clone()
@@ -368,11 +368,11 @@ pub fn tool_cdp_press_key(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
     check_cdp_available_or_fail(mut c)?
-    let key = json_str(args, "key", "")
+    let key = psy_domain.json_str(args, "key", "")
     if key.is_empty() {
         fail psy_types.PsyError.invalid("cdp_press_key requires 'key'")
     }
-    let before_snap = if json_field_raw(args, "expect").is_some() {
+    let before_snap = if psy_domain.json_field_raw(args, "expect").is_some() {
         capture_page_state_snapshot(mut c)
     } else {
         psy_domain.PageStateSnapshot {}
@@ -390,7 +390,7 @@ pub fn tool_cdp_press_key(
             .None => {},
         }
     } else if c.bw_session.is_some() {
-        let _ = bw_press(mut c, json_str(args, "selector", "body"), key)?
+        let _ = bw_press(mut c, psy_domain.json_str(args, "selector", "body"), key)?
         mode = "bloodwright"
     }
     let expect_json = match evaluate_optional_expect(mut c, args, before_snap)? {
@@ -405,12 +405,12 @@ pub fn tool_cdp_select_option(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     check_cdp_available_or_fail(mut c)?
-    let ref_id = json_str(args, "ref", "")
-    let value = json_str(args, "value", "")
+    let ref_id = psy_domain.json_str(args, "ref", "")
+    let value = psy_domain.json_str(args, "value", "")
     if ref_id.is_empty() {
         fail psy_types.PsyError.invalid("cdp_select_option requires 'ref'")
     }
-    let before_snap = if json_field_raw(args, "expect").is_some() {
+    let before_snap = if psy_domain.json_field_raw(args, "expect").is_some() {
         capture_page_state_snapshot(mut c)
     } else {
         psy_domain.PageStateSnapshot {}
@@ -443,10 +443,10 @@ pub fn tool_cdp_wait_for(
     if is_cdp_session_closed(mut c) {
         return "{\"ok\":false,\"found\":false,\"reason\":\"no_live_cdp_tab\",\"error\":\"${psy_net.CDP_TAB_CLOSED_MSG}\"}"
     }
-    let sel = json_str(args, "selector", "")
-    let text = json_str(args, "text", "")
-    let timeout_ms = json_u64(args, "timeout_ms", 5000)
-    let poll_ms = json_u64(args, "poll_ms", c.tuning.wait_poll_ms)
+    let sel = psy_domain.json_str(args, "selector", "")
+    let text = psy_domain.json_str(args, "text", "")
+    let timeout_ms = psy_domain.json_u64(args, "timeout_ms", 5000)
+    let poll_ms = psy_domain.json_u64(args, "poll_ms", c.tuning.wait_poll_ms)
     let safe_poll = if poll_ms < 20 { 20 } else { poll_ms }
 
     if ensure_cdp_connected(mut c) {
@@ -499,8 +499,8 @@ pub fn tool_cdp_extract(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     check_cdp_available_or_fail(mut c)?
-    let mode = json_str(args, "mode", "text")
-    let max_chars = json_u64(args, "max_chars", 4000)
+    let mode = psy_domain.json_str(args, "mode", "text")
+    let max_chars = psy_domain.json_u64(args, "max_chars", 4000)
     let raw_content = ""
     let exec_mode = "offline"
     if ensure_cdp_connected(mut c) {
@@ -529,7 +529,7 @@ pub fn tool_cdp_extract(
 
     // Optional typed schema validation via psy_domain.extract_with_schema_json
     let schema_json = "null"
-    if json_field_raw(args, "schema") is .Some(sraw) {
+    if psy_domain.json_field_raw(args, "schema") is .Some(sraw) {
         let fields: Vec<psy_domain.SchemaField> = []
         let bytes = std.bytes.of_str(sraw)
         let cur = std.json.Cursor.new(bytes.view_of())
@@ -577,11 +577,11 @@ pub fn tool_cdp_screenshot(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
     check_cdp_available_or_fail(mut c)?
-    let out_path_opt = json_str_opt(args, "out_path")
-    let hide_overlay = json_bool(args, "hide_overlay", true)
-    let annotate = json_bool(args, "annotate", false)
-    let save_base = json_str_opt(args, "save_baseline")
-    let diff_base = json_str_opt(args, "diff_baseline")
+    let out_path_opt = psy_domain.json_str_opt(args, "out_path")
+    let hide_overlay = psy_domain.json_bool(args, "hide_overlay", true)
+    let annotate = psy_domain.json_bool(args, "annotate", false)
+    let save_base = psy_domain.json_str_opt(args, "save_baseline")
+    let diff_base = psy_domain.json_str_opt(args, "diff_baseline")
 
     let png_bytes: Vec<u8> = []
     let mode = "cdp"
@@ -664,8 +664,8 @@ pub fn tool_fill_form_parallel(
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process } fails { psy_types.PsyError } {
     check_cdp_available_or_fail(mut c)?
-    let fields = json_raw_array(args, "fields")
-    let observe = json_bool(args, "observe", false)
+    let fields = psy_domain.json_raw_array(args, "fields")
+    let observe = psy_domain.json_bool(args, "observe", false)
     let results: Vec<str> = []
     let filled: u64 = 0
     let errors: u64 = 0
@@ -676,12 +676,12 @@ pub fn tool_fill_form_parallel(
         for i in 0..fields.len() {
             let fj = fields[i]
             let default_cid = if c.cursors.len() > 0 { c.cursors[i % c.cursors.len()].cursor_id } else { "c1" }
-            let cid = json_str(fj, "cursor_id", default_cid)
+            let cid = psy_domain.json_str(fj, "cursor_id", default_cid)
             let slot = ensure_cursor_slot(mut c, cid)
-            check_lease_access(mut c, slot.cursor_id, json_str_opt(fj, "owner"), json_f64_opt(fj, "x"), json_f64_opt(fj, "y"))?
-            let val = match json_str_opt(fj, "value") { .Some(v) => v, .None => json_str(fj, "text", "") }
-            let do_click = json_bool(fj, "click", false)
-            let raw_t = match json_str_opt(fj, "ref") { .Some(r) => r, .None => json_str(fj, "selector", "") }
+            check_lease_access(mut c, slot.cursor_id, psy_domain.json_str_opt(fj, "owner"), psy_domain.json_f64_opt(fj, "x"), psy_domain.json_f64_opt(fj, "y"))?
+            let val = match psy_domain.json_str_opt(fj, "value") { .Some(v) => v, .None => psy_domain.json_str(fj, "text", "") }
+            let do_click = psy_domain.json_bool(fj, "click", false)
+            let raw_t = match psy_domain.json_str_opt(fj, "ref") { .Some(r) => r, .None => psy_domain.json_str(fj, "selector", "") }
             let pair = bw_make_target(raw_t)
             bw_acts.push(psy_net.BloodwrightAction { op: if do_click { "click" } else { "fill" }, target_ref: pair.0, selector: pair.1, value: if do_click { "" } else { val.clone() } })
             bw_cids.push(slot.cursor_id.clone())
@@ -712,18 +712,18 @@ pub fn tool_fill_form_parallel(
         } else {
             "c1"
         }
-        let cid = json_str(fj, "cursor_id", default_cid)
+        let cid = psy_domain.json_str(fj, "cursor_id", default_cid)
         let slot = ensure_cursor_slot(mut c, cid)
-        let owner = json_str_opt(fj, "owner")
-        check_lease_access(mut c, slot.cursor_id, owner, json_f64_opt(fj, "x"), json_f64_opt(fj, "y"))?
-        let val = match json_str_opt(fj, "value") {
+        let owner = psy_domain.json_str_opt(fj, "owner")
+        check_lease_access(mut c, slot.cursor_id, owner, psy_domain.json_f64_opt(fj, "x"), psy_domain.json_f64_opt(fj, "y"))?
+        let val = match psy_domain.json_str_opt(fj, "value") {
             .Some(v) => v,
-            .None => json_str(fj, "text", ""),
+            .None => psy_domain.json_str(fj, "text", ""),
         }
-        let do_click = json_bool(fj, "click", false)
-        let ref_opt: Option<str> = match json_str_opt(fj, "ref") {
+        let do_click = psy_domain.json_bool(fj, "click", false)
+        let ref_opt: Option<str> = match psy_domain.json_str_opt(fj, "ref") {
             .Some(r) => .Some(r),
-            .None => json_str_opt(fj, "selector"),
+            .None => psy_domain.json_str_opt(fj, "selector"),
         }
         let target = parse_target_override(c, fj)
         let mode = "mock"
@@ -766,7 +766,7 @@ pub fn tool_fill_form_parallel(
             }
         }
         if field_ok {
-            let _ = c.mock_backend.type_text(slot, target, val, json_str_opt(fj, "element_token"), mode)
+            let _ = c.mock_backend.type_text(slot, target, val, psy_domain.json_str_opt(fj, "element_token"), mode)
             filled = filled + 1
             results.push("{\"ok\":true,\"cursor_id\":\"${psy_domain.escape_json_str(slot.cursor_id)}\",\"mode\":\"$mode\",\"redacted\":true,\"chars\":${val.len()}}")
         } else {
@@ -787,9 +787,9 @@ pub fn tool_cdp_context_manage(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let act = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "list"))
     if act == "create" {
-        let label = json_str(args, "label", "ctx")
+        let label = psy_domain.json_str(args, "label", "ctx")
         let ctx_id = ""
         if ensure_cdp_connected(mut c) {
             let sess_opt = std.mem.replace(mut c.cdp_session, .None)
@@ -813,14 +813,14 @@ pub fn tool_cdp_context_manage(
             ctx_id = "ctx_${nonce}"
         }
         c.contexts.insert(ctx_id.clone(), label.clone())
-        if json_str_opt(args, "cursor_id") is .Some(cid) {
+        if psy_domain.json_str_opt(args, "cursor_id") is .Some(cid) {
             c.contexts.insert("bind:$cid", ctx_id.clone())
         }
         return "{\"ok\":true,\"action\":\"create\",\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\",\"label\":\"${psy_domain.escape_json_str(label)}\"}"
     }
     if act == "bind" {
-        let ctx_id = json_str(args, "context_id", "")
-        let cid = json_str(args, "cursor_id", "c1")
+        let ctx_id = psy_domain.json_str(args, "context_id", "")
+        let cid = psy_domain.json_str(args, "cursor_id", "c1")
         if ctx_id.is_empty() {
             fail psy_types.PsyError.invalid("context bind requires 'context_id'")
         }
@@ -828,7 +828,7 @@ pub fn tool_cdp_context_manage(
         return "{\"ok\":true,\"action\":\"bind\",\"context_id\":\"${psy_domain.escape_json_str(ctx_id)}\",\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\"}"
     }
     if act == "dispose" {
-        let ctx_id = json_str(args, "context_id", "")
+        let ctx_id = psy_domain.json_str(args, "context_id", "")
         if ctx_id.is_empty() {
             fail psy_types.PsyError.invalid("context dispose requires 'context_id'")
         }
@@ -863,24 +863,24 @@ pub fn tool_cdp_session_vault(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let act = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "list"))
     if act == "save" {
-        let name = json_str(args, "name", "")
-        let redact = json_bool(args, "redact", true)
-        let cookies_raw = json_raw_array(args, "cookies")
+        let name = psy_domain.json_str(args, "name", "")
+        let redact = psy_domain.json_bool(args, "redact", true)
+        let cookies_raw = psy_domain.json_raw_array(args, "cookies")
         let cookies: Vec<psy_storage.VaultCookie> = []
         for i in 0..cookies_raw.len() {
             let cj = cookies_raw[i]
             cookies.push(psy_storage.VaultCookie {
-                name: json_str(cj, "name", ""),
-                value: json_str(cj, "value", ""),
-                domain: json_str(cj, "domain", ""),
-                path: json_str(cj, "path", "/"),
-                http_only: json_bool(cj, "http_only", false),
-                secure: json_bool(cj, "secure", false),
+                name: psy_domain.json_str(cj, "name", ""),
+                value: psy_domain.json_str(cj, "value", ""),
+                domain: psy_domain.json_str(cj, "domain", ""),
+                path: psy_domain.json_str(cj, "path", "/"),
+                http_only: psy_domain.json_bool(cj, "http_only", false),
+                secure: psy_domain.json_bool(cj, "secure", false),
             })
         }
-        let origins_json = match json_field_raw(args, "origins") {
+        let origins_json = match psy_domain.json_field_raw(args, "origins") {
             .Some(o) => o,
             .None => "{}",
         }
@@ -888,14 +888,14 @@ pub fn tool_cdp_session_vault(
         return "{\"ok\":true,\"action\":\"save\",\"summary\":${std.json.encode(sum)}}"
     }
     if act == "load" {
-        let name = json_str(args, "name", "")
+        let name = psy_domain.json_str(args, "name", "")
         match c.vault.load(name)? {
             .Some(sess) => return "{\"ok\":true,\"action\":\"load\",\"session\":${std.json.encode(sess)}}",
             .None => fail psy_types.PsyError.not_found("vault session not found: '$name'"),
         }
     }
     if act == "delete" {
-        let name = json_str(args, "name", "")
+        let name = psy_domain.json_str(args, "name", "")
         let deleted = c.vault.delete(name)?
         return "{\"ok\":true,\"action\":\"delete\",\"deleted\":$deleted}"
     }
@@ -909,8 +909,8 @@ pub fn tool_cdp_upload_files(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let selector = json_str(args, "selector", "")
-    let files = json_str_array(args, "files")
+    let selector = psy_domain.json_str(args, "selector", "")
+    let files = psy_domain.json_str_array(args, "files")
     if selector.is_empty() || files.is_empty() {
         fail psy_types.PsyError.invalid("cdp_upload_files requires 'selector' and non-empty 'files'")
     }
@@ -947,9 +947,9 @@ pub fn tool_cdp_wait_download(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let dir = json_str(args, "download_dir", c.state_dir)
-    let timeout_s = json_f64(args, "timeout_s", 10.0)
-    let before = json_str_array(args, "before_files")
+    let dir = psy_domain.json_str(args, "download_dir", c.state_dir)
+    let timeout_s = psy_domain.json_f64(args, "timeout_s", 10.0)
+    let before = psy_domain.json_str_array(args, "before_files")
     let start_ns = psy_storage.monotonic_ns()
     let capped_wait = clamp_download_wait_ns(timeout_s)
     while true {
@@ -975,10 +975,10 @@ pub fn tool_cdp_wait_download(
 }
 
 pub fn tool_cdp_network_capture(mut c: Coordinator, args: str) -> str needs { std.sys.Net, std.sys.Random } {
-    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let act = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "list"))
     if act == "start" {
         c.network_capturing = true
-        c.network_capture_pattern = json_str(args, "url_pattern", "*")
+        c.network_capture_pattern = psy_domain.json_str(args, "url_pattern", "*")
         return "{\"ok\":true,\"action\":\"start\",\"capturing\":true,\"url_pattern\":\"${psy_domain.escape_json_str(c.network_capture_pattern)}\"}"
     }
     if act == "stop" {
@@ -1002,7 +1002,7 @@ pub fn tool_cdp_network_capture(mut c: Coordinator, args: str) -> str needs { st
     match move sess_opt {
         .Some(s_val) => {
                 let s = move s_val
-            let limit = json_u64(args, "limit", 50)
+            let limit = psy_domain.json_u64(args, "limit", 50)
             let cap = if limit < s.network_failures.len() { limit } else { s.network_failures.len() }
             for i in 0..cap {
                 items.push(psy_domain.redact_sensitive_text(s.network_failures[i]))
@@ -1011,20 +1011,20 @@ pub fn tool_cdp_network_capture(mut c: Coordinator, args: str) -> str needs { st
         },
         .None => {},
     }
-    "{\"ok\":true,\"action\":\"list\",\"capturing\":${c.network_capturing},\"count\":${items.len()},\"entries\":${encode_str_array(items)}}"
+    "{\"ok\":true,\"action\":\"list\",\"capturing\":${c.network_capturing},\"count\":${items.len()},\"entries\":${psy_domain.encode_str_array(items)}}"
 }
 
 pub fn tool_cdp_network_mock(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let act = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "list"))
     if act == "add" {
-        let pat = json_str(args, "url_pattern", "*")
-        let status = json_u64(args, "status", 200)
-        let body = json_str(args, "body", "")
-        let content_type = json_str(args, "content_type", "application/json")
-        let delay_ms = json_u64(args, "delay_ms", 0u64)
+        let pat = psy_domain.json_str(args, "url_pattern", "*")
+        let status = psy_domain.json_u64(args, "status", 200)
+        let body = psy_domain.json_str(args, "body", "")
+        let content_type = psy_domain.json_str(args, "content_type", "application/json")
+        let delay_ms = psy_domain.json_u64(args, "delay_ms", 0u64)
         let rule = "{\"url_pattern\":\"${psy_domain.escape_json_str(pat)}\",\"status\":$status,\"content_type\":\"${psy_domain.escape_json_str(content_type)}\",\"delay_ms\":$delay_ms}"
         if c.network_mocks_json.len() >= 128u64 {
             let kept: Vec<str> = []
@@ -1071,15 +1071,15 @@ pub fn tool_cdp_network_fault(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let act = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "list"))
     if act == "set" {
-        let rules = json_raw_array(args, "rules")
+        let rules = psy_domain.json_raw_array(args, "rules")
         let applied: Vec<str> = []
         for i in 0..rules.len() {
             let rj = rules[i]
-            let pat = json_str(rj, "url_pattern", "*")
-            let status = json_u64(rj, "status", 503).to_u16()
-            let delay_ms = json_u64(rj, "delay_ms", 0)
+            let pat = psy_domain.json_str(rj, "url_pattern", "*")
+            let status = psy_domain.json_u64(rj, "status", 503).to_u16()
+            let delay_ms = psy_domain.json_u64(rj, "delay_ms", 0)
             applied.push("{\"url_pattern\":\"${psy_domain.escape_json_str(pat)}\",\"status\":$status,\"delay_ms\":$delay_ms}")
             if ensure_cdp_connected(mut c) {
                 let sess_opt = std.mem.replace(mut c.cdp_session, .None)
@@ -1121,32 +1121,32 @@ pub fn tool_cdp_network_fault(
         },
         .None => {},
     }
-    "{\"ok\":true,\"action\":\"list\",\"patterns\":${encode_str_array(patterns)}}"
+    "{\"ok\":true,\"action\":\"list\",\"patterns\":${psy_domain.encode_str_array(patterns)}}"
 }
 
 pub fn tool_cdp_locate_healed(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let anchors_raw = match json_field_raw(args, "anchors") {
+    let anchors_raw = match psy_domain.json_field_raw(args, "anchors") {
         .Some(a) => a,
         .None => "{}",
     }
-    let domain = json_str(args, "domain", "default")
-    let cache_key = json_str(args, "cache_key", "")
-    let use_cache = json_bool(args, "use_cache", true)
-    let act = psy_domain.ascii_lower(json_str(args, "action", "locate"))
+    let domain = psy_domain.json_str(args, "domain", "default")
+    let cache_key = psy_domain.json_str(args, "cache_key", "")
+    let use_cache = psy_domain.json_bool(args, "use_cache", true)
+    let act = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "locate"))
 
     let fp = psy_domain.ElementFingerprint {
-        ref_id: json_str(anchors_raw, "ref", json_str(anchors_raw, "ref_id", "")),
-        testid: json_str(anchors_raw, "testid", ""),
-        role: json_str(anchors_raw, "role", ""),
-        label: json_str(anchors_raw, "label", json_str(anchors_raw, "name", json_str(anchors_raw, "text", ""))),
-        css_path: json_str(anchors_raw, "css_path", json_str(anchors_raw, "selector", "")),
-        rel_x: json_f64(anchors_raw, "rel_x", -1.0),
-        rel_y: json_f64(anchors_raw, "rel_y", -1.0),
+        ref_id: psy_domain.json_str(anchors_raw, "ref", psy_domain.json_str(anchors_raw, "ref_id", "")),
+        testid: psy_domain.json_str(anchors_raw, "testid", ""),
+        role: psy_domain.json_str(anchors_raw, "role", ""),
+        label: psy_domain.json_str(anchors_raw, "label", psy_domain.json_str(anchors_raw, "name", psy_domain.json_str(anchors_raw, "text", ""))),
+        css_path: psy_domain.json_str(anchors_raw, "css_path", psy_domain.json_str(anchors_raw, "selector", "")),
+        rel_x: psy_domain.json_f64(anchors_raw, "rel_x", -1.0),
+        rel_y: psy_domain.json_f64(anchors_raw, "rel_y", -1.0),
     }
-    let elements_raw = match json_field_raw(args, "elements") {
+    let elements_raw = match psy_domain.json_field_raw(args, "elements") {
         .Some(er) => er,
         .None => {
             let live_raw = c.last_dom_elements_json.clone()
@@ -1199,7 +1199,7 @@ pub fn tool_cdp_locate_healed(
             .None => {},
         }
     } else if res.found && act == "type" && c.cdp_session.is_some() {
-        let txt = json_str(args, "text", "")
+        let txt = psy_domain.json_str(args, "text", "")
         let sess_opt = std.mem.replace(mut c.cdp_session, .None)
         match move sess_opt {
             .Some(s_val) => {
@@ -1218,10 +1218,10 @@ pub fn tool_cdp_state_checkpoint(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
-    let name = json_str(args, "name", "")
+    let act = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "list"))
+    let name = psy_domain.json_str(args, "name", "")
     let pass_env = psy_storage.env_with_legacy("SYNORGY_PROFILE_PASSPHRASE", "PSYCURSIS_PROFILE_PASSPHRASE")
-    let pass_opt: Option<str> = match json_str_opt(args, "passphrase") {
+    let pass_opt: Option<str> = match psy_domain.json_str_opt(args, "passphrase") {
         .Some(p) => if p.is_empty() { pass_env } else { .Some(p) },
         .None => pass_env,
     }
@@ -1245,14 +1245,14 @@ pub fn tool_cdp_state_checkpoint(
             }
         }
         let cookie_arr = if cookies_json.trim().starts_with("{") {
-            match json_field_raw(cookies_json, "cookies") {
+            match psy_domain.json_field_raw(cookies_json, "cookies") {
                 .Some(carr) => carr,
                 .None => "[]",
             }
         } else {
             cookies_json.clone()
         }
-        let cookie_count = json_raw_array("{\"cookies\":$cookie_arr}", "cookies").len()
+        let cookie_count = psy_domain.json_raw_array("{\"cookies\":$cookie_arr}", "cookies").len()
         let sum = c.auth_profiles.save_profile(name, c.last_dom_url, cookie_count, [], cookies_json, passphrase)?
         return "{\"ok\":true,\"action\":\"save_profile\",\"profile\":${std.json.encode(sum)}}"
     }
@@ -1265,7 +1265,7 @@ pub fn tool_cdp_state_checkpoint(
         let restored = false
         if c.cdp_session.is_some() {
             let cookies_arg = if payload.trim().starts_with("{") {
-                match json_field_raw(payload, "cookies") {
+                match psy_domain.json_field_raw(payload, "cookies") {
                     .Some(carr) => carr,
                     .None => "[]",
                 }
@@ -1319,18 +1319,18 @@ pub fn tool_cdp_state_checkpoint(
     let keys = c.checkpoints.keys_view()
     let names: Vec<str> = []
     for i in 0..keys.len() { names.push(keys[i].clone()) }
-    "{\"ok\":true,\"action\":\"list\",\"checkpoints\":${encode_str_array(names)}}"
+    "{\"ok\":true,\"action\":\"list\",\"checkpoints\":${psy_domain.encode_str_array(names)}}"
 }
 
 pub fn tool_cdp_hotfix_preview(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let hid = json_str(args, "hotfix_id", "")
+    let hid = psy_domain.json_str(args, "hotfix_id", "")
     if hid.is_empty() { fail psy_types.PsyError.invalid("cdp_hotfix_preview requires 'hotfix_id'") }
-    let revert = json_bool(args, "revert", false)
-    let css = json_str(args, "css", "")
-    let verify = json_bool(args, "verify_audit", true)
+    let revert = psy_domain.json_bool(args, "revert", false)
+    let css = psy_domain.json_str(args, "css", "")
+    let verify = psy_domain.json_bool(args, "verify_audit", true)
     let esc_id = psy_domain.escape_json_str("__psy_hotfix_$hid")
 
     let mode = "offline"
@@ -1381,7 +1381,7 @@ pub fn tool_cdp_a11y_audit(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let inc_hm = json_bool(args, "include_heatmap", true)
+    let inc_hm = psy_domain.json_bool(args, "include_heatmap", true)
     if !ensure_cdp_connected(mut c) {
         fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first")
     }
@@ -1442,7 +1442,7 @@ pub fn tool_cdp_perf_audit(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let inc_findings = json_bool(args, "include_findings", false)
+    let inc_findings = psy_domain.json_bool(args, "include_findings", false)
     if !ensure_cdp_connected(mut c) {
         fail psy_types.PsyError.unsupported("no active CDP browser session; connect via pool_init(cdp_url=...) first")
     }
@@ -1465,18 +1465,18 @@ pub fn tool_cdp_windows(
     mut c: Coordinator,
     args: str,
 ) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } fails { psy_types.PsyError } {
-    let act = psy_domain.ascii_lower(json_str(args, "action", "list"))
+    let act = psy_domain.ascii_lower(psy_domain.json_str(args, "action", "list"))
     if act == "spawn" {
-        let raw_urls = json_raw_array(args, "urls")
+        let raw_urls = psy_domain.json_raw_array(args, "urls")
         let default_count = if raw_urls.len() > 0u64 { raw_urls.len() } else { 2u64 }
-        let raw_count = json_u64(args, "count", default_count)
+        let raw_count = psy_domain.json_u64(args, "count", default_count)
         let count = if raw_count == 0u64 { 1u64 } else if raw_count > 16u64 { 16u64 } else { raw_count }
-        let layout = json_str(args, "layout", "grid")
-        let sw = json_f64(args, "screen_width", 1920.0)
-        let sh = json_f64(args, "screen_height", 1080.0)
-        let isolated = json_bool(args, "isolated", false)
-        let bind_cursors = json_bool(args, "bind_cursors", false)
-        let cdp_url_opt: Option<str> = match json_str_opt(args, "cdp_url") {
+        let layout = psy_domain.json_str(args, "layout", "grid")
+        let sw = psy_domain.json_f64(args, "screen_width", 1920.0)
+        let sh = psy_domain.json_f64(args, "screen_height", 1080.0)
+        let isolated = psy_domain.json_bool(args, "isolated", false)
+        let bind_cursors = psy_domain.json_bool(args, "bind_cursors", false)
+        let cdp_url_opt: Option<str> = match psy_domain.json_str_opt(args, "cdp_url") {
             .Some(u) => {
                 let trimmed_cdp = u.trim()
                 if trimmed_cdp.is_empty() {
@@ -1561,10 +1561,10 @@ pub fn tool_cdp_windows(
         return "{\"ok\":true,\"action\":\"spawn\",\"layout\":\"${psy_domain.escape_json_str(layout)}\",\"isolated\":$isolated,\"count\":$count,\"spawned_live\":$spawned_live,\"windows\":[${std.text.join(out_wins, ",")}]}"
     }
     if act == "arrange" {
-        let count = json_u64(args, "count", 2)
-        let layout = json_str(args, "layout", "grid")
-        let sw = json_f64(args, "screen_width", 1920.0)
-        let sh = json_f64(args, "screen_height", 1080.0)
+        let count = psy_domain.json_u64(args, "count", 2)
+        let layout = psy_domain.json_str(args, "layout", "grid")
+        let sw = psy_domain.json_f64(args, "screen_width", 1920.0)
+        let sh = psy_domain.json_f64(args, "screen_height", 1080.0)
         let rects = psy_domain.compute_window_layout(layout, count, sw, sh, 8.0)
         let parts: Vec<str> = []
         for i in 0..rects.len() { parts.push(std.json.encode(rects[i])) }

@@ -74,7 +74,7 @@ priv fn render_metrics_text(coord: psy_coord.Coordinator, session_count: u64) ->
     for i in 0..coord.platform.rooms.len() {
         takeovers = takeovers + coord.platform.rooms[i].takeovers.len()
     }
-    let caged_val: u64 = if coord.platform.pawl_caged { 1u64 } else { 0u64 }
+    let caged_val: u64 = if coord.control.is_caged() { 1u64 } else { 0u64 }
     let lines: Vec<str> = [
         "# HELP psycursis_tool_calls_total Total MCP tool calls dispatched.",
         "# TYPE psycursis_tool_calls_total counter",
@@ -162,16 +162,14 @@ priv fn handle_control_post(
     path: str,
     body_str: str,
 ) -> psy_net.HttpResponse needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
-    let body = psy_coord.normalize_json_obj(body_str)
+    let body = psy_domain.normalize_json_obj(body_str)
     if path == "/control/pause" {
-        coord.paused = true
-        psy_coord.emit_event(mut coord, "control_pause", .None, "{\"paused\":true}")
+        psy_coord.operator_pause(mut coord)
         return psy_net.HttpResponse.ok_json("{\"ok\":true,\"paused\":true}")
     }
     if path == "/control/resume" {
-        coord.paused = false
-        psy_coord.emit_event(mut coord, "control_resume", .None, "{\"paused\":false}")
-        return psy_net.HttpResponse.ok_json("{\"ok\":true,\"paused\":false}")
+        let released = psy_coord.operator_resume(mut coord)
+        return psy_net.HttpResponse.ok_json("{\"ok\":true,\"paused\":${coord.control.is_held()},\"released\":$released}")
     }
     if path == "/control/approve-esc" {
         if find_tool_spec("swarm_resume") is .Some(spec) {
@@ -179,8 +177,8 @@ priv fn handle_control_post(
                 return psy_net.HttpResponse.error_json(403, "forbidden: tool 'swarm_resume' is not enabled in profile '${cfg_profile_label(cfg)}'")
             }
         }
-        let cid = psy_coord.json_str(body, "cursor_id", "c1")
-        let dec = psy_coord.json_str(body, "decision", "approve")
+        let cid = psy_domain.json_str(body, "cursor_id", "c1")
+        let dec = psy_domain.json_str(body, "decision", "approve")
         let res = try psy_coord.dispatch_tool(mut coord, "swarm_resume", "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"decision\":\"${psy_domain.escape_json_str(dec)}\"}")
         return match res {
             .Ok(j) => psy_net.HttpResponse.ok_json(j),
@@ -206,9 +204,9 @@ priv fn handle_control_post(
             }
         }
         let utt = if path == "/api/smart_act" {
-            psy_coord.json_str(body, "command", psy_coord.json_str(body, "utterance", ""))
+            psy_domain.json_str(body, "command", psy_domain.json_str(body, "utterance", ""))
         } else {
-            psy_coord.json_str(body, "utterance", psy_coord.json_str(body, "command", ""))
+            psy_domain.json_str(body, "utterance", psy_domain.json_str(body, "command", ""))
         }
         if utt.is_empty() {
             return psy_net.HttpResponse.bad_request("missing utterance/command")
@@ -220,7 +218,7 @@ priv fn handle_control_post(
         }
     }
     if path == "/control/act" {
-        let tool = psy_coord.json_str(body, "tool", psy_coord.json_str(body, "name", "cursor_click"))
+        let tool = psy_domain.json_str(body, "tool", psy_domain.json_str(body, "name", "cursor_click"))
         let spec = match find_tool_spec(tool) {
             .Some(s) => s,
             .None => return psy_net.HttpResponse.error_json(404, "unknown tool: $tool"),
@@ -228,8 +226,8 @@ priv fn handle_control_post(
         if !cfg_allows_tool(cfg, spec.name, spec.profile) {
             return psy_net.HttpResponse.error_json(403, "forbidden: tool '$tool' is not enabled in profile '${cfg_profile_label(cfg)}'")
         }
-        let raw_args = match psy_coord.json_field_raw(body, "arguments") {
-            .Some(a) => psy_coord.normalize_json_obj(a),
+        let raw_args = match psy_domain.json_field_raw(body, "arguments") {
+            .Some(a) => psy_domain.normalize_json_obj(a),
             .None => body,
         }
         let norm_args = normalize_tool_args(tool, raw_args)
@@ -246,8 +244,8 @@ priv fn handle_control_post(
         if require_tool_profile(cfg, "cursor_type") is .Some(deny) {
             return deny
         }
-        let text = psy_coord.json_str(body, "text", "")
-        let cid = psy_coord.json_str(body, "cursor_id", "c1")
+        let text = psy_domain.json_str(body, "text", "")
+        let cid = psy_domain.json_str(body, "cursor_id", "c1")
         let res = try psy_coord.dispatch_tool(mut coord, "cursor_type", "{\"cursor_id\":\"${psy_domain.escape_json_str(cid)}\",\"text\":\"${psy_domain.escape_json_str(text)}\"}")
         return match res {
             .Ok(j) => psy_net.HttpResponse.ok_json(j),
@@ -259,7 +257,7 @@ priv fn handle_control_post(
         return psy_net.HttpResponse.ok_json("{\"ok\":true,\"recorded\":true}")
     }
     if path == "/control/pawl" {
-        let cid = psy_coord.json_str(body, "cursor_id", "c1")
+        let cid = psy_domain.json_str(body, "cursor_id", "c1")
         let verdict = psy_domain.normalize_pawl_report(body, cid, 1) catch {
             e => return psy_net.HttpResponse.bad_request(e.message),
         }
@@ -272,10 +270,10 @@ priv fn handle_control_post(
         return psy_net.HttpResponse.ok_json(encoded)
     }
     if path == "/control/view" {
-        let ap_raw = psy_coord.json_u64(body, "aperture", 2)
+        let ap_raw = psy_domain.json_u64(body, "aperture", 2)
         let ap_u8: u8 = if ap_raw > 3u64 { 3u8 } else { ap_raw.to_u8() }
-        let finish = psy_coord.json_str(body, "finish", "glass")
-        let polarity = psy_coord.json_str(body, "polarity", "light")
+        let finish = psy_domain.json_str(body, "finish", "glass")
+        let polarity = psy_domain.json_str(body, "polarity", "light")
         let view_cfg = psy_coord.set_view_layer(mut coord, ap_u8, finish, polarity)
         return psy_net.HttpResponse.ok_json(std.json.encode(view_cfg))
     }
@@ -295,7 +293,7 @@ priv fn handle_control_post(
         if require_tool_profile(cfg, "fleet_manage") is .Some(deny) {
             return deny
         }
-        let act = psy_coord.json_str(body, "action", "colleague_create")
+        let act = psy_domain.json_str(body, "action", "colleague_create")
         let mapped = if act.starts_with("colleague_") { act } else { "colleague_$act" }
         return match psy_coord.handle_fleet_platform_action(mut coord, mapped, body) {
             .Some(.Ok(j)) => psy_net.HttpResponse.ok_json(j),
@@ -307,7 +305,7 @@ priv fn handle_control_post(
         if require_tool_profile(cfg, "fleet_manage") is .Some(deny) {
             return deny
         }
-        let act = psy_coord.json_str(body, "action", "seat_provision")
+        let act = psy_domain.json_str(body, "action", "seat_provision")
         let mapped = if act.starts_with("seat_") { act } else { "seat_$act" }
         return match psy_coord.handle_fleet_platform_action(mut coord, mapped, body) {
             .Some(.Ok(j)) => psy_net.HttpResponse.ok_json(j),
@@ -334,9 +332,9 @@ priv fn handle_platform_http_route(
         if require_tool_profile(cfg, "coop_set_human_bubble") is .Some(deny) {
             return .Some(deny)
         }
-        let body = psy_coord.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
-        let room_id = psy_coord.json_str(body, "room_id", "default")
-        let title = psy_coord.json_str(body, "title", room_id)
+        let body = psy_domain.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
+        let room_id = psy_domain.json_str(body, "room_id", "default")
+        let title = psy_domain.json_str(body, "title", room_id)
         let r_json = psy_coord.platform_create_room(mut coord, room_id, title)
         return .Some(psy_net.HttpResponse.ok_json("{\"ok\":true,\"room\":$r_json}"))
     }
@@ -348,56 +346,56 @@ priv fn handle_platform_http_route(
         let slash = rest.find("/") catch { NotFound => return .None }
         let room_id = psy_net.url_decode(rest[0..slash].clone())
         let sub = rest[(slash + 1)..rest.len()].clone()
-        let body = psy_coord.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
+        let body = psy_domain.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
         if sub == "presence" || sub == "thread" || sub == "takeover" || sub == "approve" {
             if !psy_coord.room_exists(coord, room_id) {
                 return .Some(psy_net.HttpResponse.not_found("unknown room: $room_id"))
             }
         }
         if sub == "presence" {
-            let raw_hid = psy_coord.json_str(body, "human_id", "")
-            let raw_role = psy_coord.json_str(body, "role", "observer")
+            let raw_hid = psy_domain.json_str(body, "human_id", "")
+            let raw_role = psy_domain.json_str(body, "role", "observer")
             let (human_id, role) = match resolve_room_presence_actor(principal, raw_hid, raw_role) {
                 .Ok(pair) => pair,
                 .Err(deny) => return .Some(deny),
             }
-            let display_name = psy_coord.json_str(body, "display_name", human_id)
-            let color = psy_coord.json_str(body, "color", "#1d4ed8")
-            let x = psy_coord.json_f64(body, "cursor_x", psy_coord.json_f64(body, "x", 0.0))
-            let y = psy_coord.json_f64(body, "cursor_y", psy_coord.json_f64(body, "y", 0.0))
-            let radius = psy_coord.json_f64(body, "bubble_radius", psy_coord.json_f64(body, "radius", 60.0))
-            let active = psy_coord.json_bool(body, "active", true)
+            let display_name = psy_domain.json_str(body, "display_name", human_id)
+            let color = psy_domain.json_str(body, "color", "#1d4ed8")
+            let x = psy_domain.json_f64(body, "cursor_x", psy_domain.json_f64(body, "x", 0.0))
+            let y = psy_domain.json_f64(body, "cursor_y", psy_domain.json_f64(body, "y", 0.0))
+            let radius = psy_domain.json_f64(body, "bubble_radius", psy_domain.json_f64(body, "radius", 60.0))
+            let active = psy_domain.json_bool(body, "active", true)
             let out = psy_coord.platform_set_room_human_bubble(mut coord, room_id, human_id, display_name, role, color, x, y, radius, active)
             return .Some(psy_net.HttpResponse.ok_json(out))
         }
         if sub == "thread" {
-            let author_id = psy_coord.json_str(body, "author_id", "human-1")
-            let author_kind = psy_coord.json_str(body, "author_kind", "human")
-            let text = psy_coord.json_str(body, "text", "")
-            let x = psy_coord.json_f64_opt(body, "x")
-            let y = psy_coord.json_f64_opt(body, "y")
-            let ref_id = psy_coord.json_str(body, "ref", psy_coord.json_str(body, "ref_id", ""))
-            let cursor_id = psy_coord.json_str(body, "cursor_id", "")
+            let author_id = psy_domain.json_str(body, "author_id", "human-1")
+            let author_kind = psy_domain.json_str(body, "author_kind", "human")
+            let text = psy_domain.json_str(body, "text", "")
+            let x = psy_domain.json_f64_opt(body, "x")
+            let y = psy_domain.json_f64_opt(body, "y")
+            let ref_id = psy_domain.json_str(body, "ref", psy_domain.json_str(body, "ref_id", ""))
+            let cursor_id = psy_domain.json_str(body, "cursor_id", "")
             let out = psy_coord.platform_room_thread_post(mut coord, room_id, author_id, author_kind, text, x, y, ref_id, cursor_id)
             return .Some(psy_net.HttpResponse.ok_json(out))
         }
         if sub == "takeover" {
-            let cursor_id = psy_coord.json_str(body, "cursor_id", "c1")
-            let raw_hid = psy_coord.json_str(body, "human_id", "")
-            let raw_role = psy_coord.json_str(body, "role", "observer")
+            let cursor_id = psy_domain.json_str(body, "cursor_id", "c1")
+            let raw_hid = psy_domain.json_str(body, "human_id", "")
+            let raw_role = psy_domain.json_str(body, "role", "observer")
             let (human_id, role) = match resolve_room_action_actor(principal, raw_hid, raw_role, 1u64, false) {
                 .Ok(pair) => pair,
                 .Err(deny) => return .Some(deny),
             }
-            let op = if psy_coord.json_bool(body, "release", false) {
+            let op = if psy_domain.json_bool(body, "release", false) {
                 "release"
             } else {
-                psy_coord.json_str(body, "op", psy_coord.json_str(body, "action", "request"))
+                psy_domain.json_str(body, "op", psy_domain.json_str(body, "action", "request"))
             }
-            let raw_ttl_ms: i64 = if psy_coord.json_field_raw(body, "ttl_s").is_some() {
-                (psy_coord.json_f64(body, "ttl_s", 5.0) * 1000.0).to_i64()
+            let raw_ttl_ms: i64 = if psy_domain.json_field_raw(body, "ttl_s").is_some() {
+                (psy_domain.json_f64(body, "ttl_s", 5.0) * 1000.0).to_i64()
             } else {
-                psy_coord.json_i64(body, "ttl_ms", 5000)
+                psy_domain.json_i64(body, "ttl_ms", 5000)
             }
             let ttl_ms: i64 = if raw_ttl_ms > 300_000i64 {
                 300_000i64
@@ -415,12 +413,12 @@ priv fn handle_platform_http_route(
             })
         }
         if sub == "approve" {
-            let action = psy_domain.ascii_lower(psy_coord.json_str(body, "action", "").trim())
-            let esc_id = psy_coord.json_str(body, "esc_id", "").trim()
-            let raw_hid = psy_coord.json_str(body, "human_id", "")
-            let raw_role = psy_coord.json_str(body, "role", "observer")
-            let summary = psy_coord.json_str(body, "summary", "")
-            let req_k = psy_coord.json_u64(body, "required_k", 2u64)
+            let action = psy_domain.ascii_lower(psy_domain.json_str(body, "action", "").trim())
+            let esc_id = psy_domain.json_str(body, "esc_id", "").trim()
+            let raw_hid = psy_domain.json_str(body, "human_id", "")
+            let raw_role = psy_domain.json_str(body, "role", "observer")
+            let summary = psy_domain.json_str(body, "summary", "")
+            let req_k = psy_domain.json_u64(body, "required_k", 2u64)
             let is_create = action == "create"
             let eff_k = if is_create {
                 req_k
@@ -488,17 +486,17 @@ priv fn handle_platform_http_route(
         if require_tool_profile(cfg, "cursor_click") is .Some(deny) {
             return .Some(deny)
         }
-        let body = psy_coord.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
-        let action_class = psy_coord.json_str(body, "action_class", psy_coord.json_str(body, "action", ""))
+        let body = psy_domain.normalize_json_obj(psy_net.bytes_to_str_lossy(req.body.view_of()))
+        let action_class = psy_domain.json_str(body, "action_class", psy_domain.json_str(body, "action", ""))
         if action_class.trim().is_empty() {
             return .Some(psy_net.HttpResponse.bad_request("missing action_class or action"))
         }
-        let target_origin = psy_coord.json_str(body, "origin", "")
+        let target_origin = psy_domain.json_str(body, "origin", "")
         // Never trust caller-supplied input_trust on /guest/act.
         let trust = psy_domain.TrustLevel.UntrustedWeb
-        let seat_id = psy_coord.json_str(body, "seat_id", "seat-local")
-        let fo_opt: Option<u32> = if psy_coord.json_field_raw(body, "parallel_fanout").is_some() {
-            let raw_fo = psy_coord.json_u64(body, "parallel_fanout", 1u64)
+        let seat_id = psy_domain.json_str(body, "seat_id", "seat-local")
+        let fo_opt: Option<u32> = if psy_domain.json_field_raw(body, "parallel_fanout").is_some() {
+            let raw_fo = psy_domain.json_u64(body, "parallel_fanout", 1u64)
             let clamped_fo = if raw_fo > 4_294_967_295u64 { 4_294_967_295u64 } else { raw_fo }
             .Some(clamped_fo.to_u32())
         } else {
@@ -739,7 +737,7 @@ priv fn handle_single_http_request(
 
     if req.method == "POST" && req.path == "/ag-ui" {
         let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
-        let b = psy_coord.normalize_json_obj(body_str)
+        let b = psy_domain.normalize_json_obj(body_str)
         psy_coord.emit_event(mut coord, "ag_ui", .None, b)
         let resp = psy_net.HttpResponse.ok_json("{\"ok\":true}")
         return write_resp_conn(fd, mut resp, keep_alive) && keep_alive
@@ -753,7 +751,7 @@ priv fn handle_single_http_request(
             }
         }
         let body_str = psy_net.bytes_to_str_lossy(req.body.view_of())
-        let method = psy_coord.json_str(body_str, "method", "")
+        let method = psy_domain.json_str(body_str, "method", "")
         if method != "initialize" {
             if req.header("mcp-session-id") is .Some(req_sid) {
                 let s_trim = req_sid.trim()

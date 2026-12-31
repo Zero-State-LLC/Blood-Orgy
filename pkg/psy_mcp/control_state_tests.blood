@@ -1,0 +1,124 @@
+namespace psy_mcp
+
+/// Run `name` and report whether the pause gate refused it.
+priv fn gate_refuses(
+    mut c: psy_coord.Coordinator,
+    name: str,
+    args: str,
+) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let res = try psy_coord.dispatch_tool(mut c, name, args)
+    match res {
+        .Ok(_) => false,
+        .Err(e) => e.kind == .PolicyBlocked && e.message.contains("blocked while"),
+    }
+}
+
+test "operator pause survives swarm_resume and pool_close and ends with /control/resume" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_control_pause_") { root =>
+            let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let cfg = McpServerConfig.default()
+                let move_args = r#"{"cursor_id":"c1","x":10,"y":10}"#
+                let _ = psy_coord.dispatch_tool(mut c, "pool_init", r#"{"count":2}"#)?
+                assert !gate_refuses(mut c, "cursor_move", move_args)
+
+                let paused = handle_control_post(mut c, cfg, "/control/pause", "{}")
+                assert paused.status == 200
+                assert gate_refuses(mut c, "cursor_move", move_args)
+
+                let resumed = psy_coord.dispatch_tool(mut c, "swarm_resume", r#"{"cursor_id":"nobody","decision":"approve"}"#)?
+                assert resumed.contains("\"paused\":true")
+                assert gate_refuses(mut c, "cursor_move", move_args)
+
+                let _ = psy_coord.dispatch_tool(mut c, "pool_close", "{}")?
+                assert gate_refuses(mut c, "cursor_move", move_args)
+
+                let lifted = handle_control_post(mut c, cfg, "/control/resume", "{}")
+                assert psy_net.bytes_to_str_lossy(lifted.body.view_of()).contains("\"paused\":false")
+                assert !gate_refuses(mut c, "cursor_move", move_args)
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "/control/resume lifts a firewall cage so its paused:false is true" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_control_cage_") { root =>
+            let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let cfg = McpServerConfig.default()
+                let move_args = r#"{"cursor_id":"c1","x":10,"y":10}"#
+                let _ = psy_coord.dispatch_tool(mut c, "policy_set", r#"{"taint_enforcement":true,"capability_manifest":{"manifest_id":"strict-1","allow_tainted_privileged_sink":false}}"#)?
+                let _ = psy_coord.dispatch_tool(mut c, "trace_control", r#"{"action":"receipts","action_class":"shell","origin":"example.com","input_trust":"untrusted_web"}"#)?
+                assert gate_refuses(mut c, "cursor_move", move_args)
+
+                let lifted = handle_control_post(mut c, cfg, "/control/resume", "{}")
+                assert psy_net.bytes_to_str_lossy(lifted.body.view_of()).contains("\"paused\":false")
+                assert !gate_refuses(mut c, "cursor_move", move_args)
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "tools that can act through an option are refused while paused" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("psy_control_bypass_") { root =>
+            let c = psy_coord.Coordinator.new("mock", .None, "hybrid", .Standard, false, false, root)
+            let r = try {
+                let cfg = McpServerConfig.default()
+                let _ = psy_coord.dispatch_tool(mut c, "pool_init", r#"{"count":2}"#)?
+                let _ = handle_control_post(mut c, cfg, "/control/pause", "{}")
+                let acting: [(str, str); 11] = [
+                    ("cdp_locate_healed", r#"{"action":"click","anchors":{"ref":"e1"}}"#),
+                    ("cdp_locate_healed", r#"{"action":"type","text":"x","anchors":{"ref":"e1"}}"#),
+                    ("vision_locate_template", r#"{"click":true}"#),
+                    ("cursor_trajectory_plan", r#"{"cursor_id":"c1","x":5,"y":5,"apply":true}"#),
+                    ("swarm_physics_plan", r#"{"targets":[],"apply":true}"#),
+                    ("cdp_hotfix_preview", r#"{"hotfix_id":"h1","css":"a{}"}"#),
+                    ("cdp_state_checkpoint", r#"{"action":"load_profile","name":"p"}"#),
+                    ("cdp_context_manage", r#"{"action":"create"}"#),
+                    ("cdp_session_vault", r#"{"action":"delete","name":"s"}"#),
+                    ("cdp_network_mock", r#"{"action":"add","url_pattern":"*"}"#),
+                    ("cdp_network_fault", r#"{"action":"set","rules":[]}"#),
+                ]
+                for i in 0..acting.len() {
+                    assert gate_refuses(mut c, acting[i].0, acting[i].1)
+                }
+                let looking: [(str, str); 8] = [
+                    ("cdp_locate_healed", r#"{"anchors":{"ref":"e1"},"elements":[]}"#),
+                    ("cursor_trajectory_plan", r#"{"cursor_id":"c1","x":5,"y":5}"#),
+                    ("cdp_state_checkpoint", r#"{"action":"list"}"#),
+                    ("cdp_context_manage", "{}"),
+                    ("cdp_session_vault", r#"{"action":"list"}"#),
+                    ("cdp_network_mock", r#"{"action":"list"}"#),
+                    ("cdp_network_fault", "{}"),
+                    ("pool_status", "{}"),
+                ]
+                for i in 0..looking.len() {
+                    assert !gate_refuses(mut c, looking[i].0, looking[i].1)
+                }
+            }
+            c.close()
+            r?
+        }?
+    }
+}
+
+test "every catalog tool declares an effect that matches its read-only hint" {
+    let tools = all_tools()
+    assert tools.len() == 75u64
+    for i in 0..tools.len() {
+        let declared = psy_coord.declared_tool_effect(tools[i].name)
+        assert declared.is_some()
+        if tools[i].read_only_hint {
+            assert declared == .Some(.Observe)
+        }
+    }
+    assert psy_coord.declared_tool_effect("tool_added_later").is_none()
+    assert psy_coord.tool_effect("tool_added_later", "{}") == .Act
+}

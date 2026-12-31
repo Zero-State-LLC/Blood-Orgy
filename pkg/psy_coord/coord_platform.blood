@@ -36,7 +36,6 @@ pub struct PlatformState {
     pub last_tile_count: u64,
     pub last_token_ratio: f64,
     pub last_ax_delta_count: u64,
-    pub pawl_caged: bool,
     pub recent_action_timestamps_ms: Vec<i64>,
     pub active_parallel_fanout: u32,
     pub taint_blocks_total: u64,
@@ -362,7 +361,6 @@ pub fn PlatformState.new() -> PlatformState {
         last_tile_count: 0u64,
         last_token_ratio: 0.0,
         last_ax_delta_count: 0u64,
-        pawl_caged: false,
         recent_action_timestamps_ms: [],
         active_parallel_fanout: 0u32,
         taint_blocks_total: 0u64,
@@ -556,8 +554,7 @@ pub fn platform_eval_firewall(
     if !dec.allowed {
         c.platform.taint_blocks_total = c.platform.taint_blocks_total + 1u64
         if dec.trigger_pawl_catch {
-            c.platform.pawl_caged = true
-            c.paused = true
+            c.control.engage_cage()
         }
     }
     dec
@@ -786,54 +783,54 @@ priv fn ensure_room_idx(mut c: Coordinator, room_id: str, title: str) -> u64 {
 }
 
 pub fn platform_apply_policy(mut c: Coordinator, args: str) {
-    let explicit_te = json_bool_opt(args, "taint_enforcement")
+    let explicit_te = psy_domain.json_bool_opt(args, "taint_enforcement")
     if explicit_te is .Some(te) {
         c.platform.taint_enabled = te
     }
-    if json_field_raw(args, "capability_manifest") is .Some(mraw) {
+    if psy_domain.json_field_raw(args, "capability_manifest") is .Some(mraw) {
         // Auto-enable taint enforcement when a manifest is supplied unless explicitly disabled.
         if explicit_te is .None {
             c.platform.taint_enabled = true
         }
         let cur = c.platform.manifest
-        let manifest_id = json_str(mraw, "manifest_id", cur.manifest_id)
-        let allowed_origins = if json_field_raw(mraw, "allowed_origins").is_some() {
-            json_str_array(mraw, "allowed_origins")
+        let manifest_id = psy_domain.json_str(mraw, "manifest_id", cur.manifest_id)
+        let allowed_origins = if psy_domain.json_field_raw(mraw, "allowed_origins").is_some() {
+            psy_domain.json_str_array(mraw, "allowed_origins")
         } else {
             cur.allowed_origins
         }
-        let denied_origins = if json_field_raw(mraw, "denied_origins").is_some() {
-            json_str_array(mraw, "denied_origins")
+        let denied_origins = if psy_domain.json_field_raw(mraw, "denied_origins").is_some() {
+            psy_domain.json_str_array(mraw, "denied_origins")
         } else {
             cur.denied_origins
         }
-        let allowed_action_classes = if json_field_raw(mraw, "allowed_action_classes").is_some() {
-            json_str_array(mraw, "allowed_action_classes")
+        let allowed_action_classes = if psy_domain.json_field_raw(mraw, "allowed_action_classes").is_some() {
+            psy_domain.json_str_array(mraw, "allowed_action_classes")
         } else {
             cur.allowed_action_classes
         }
-        let max_actions_per_min = if json_field_raw(mraw, "max_actions_per_min").is_some() {
-            clamp_u32(json_u64(mraw, "max_actions_per_min", cur.max_actions_per_min.to_u64()))
+        let max_actions_per_min = if psy_domain.json_field_raw(mraw, "max_actions_per_min").is_some() {
+            clamp_u32(psy_domain.json_u64(mraw, "max_actions_per_min", cur.max_actions_per_min.to_u64()))
         } else {
             cur.max_actions_per_min
         }
-        let max_parallel_fanout = if json_field_raw(mraw, "max_parallel_fanout").is_some() {
-            clamp_u32(json_u64(mraw, "max_parallel_fanout", cur.max_parallel_fanout.to_u64()))
+        let max_parallel_fanout = if psy_domain.json_field_raw(mraw, "max_parallel_fanout").is_some() {
+            clamp_u32(psy_domain.json_u64(mraw, "max_parallel_fanout", cur.max_parallel_fanout.to_u64()))
         } else {
             cur.max_parallel_fanout
         }
-        let allow_tainted = if json_bool_opt(mraw, "allow_tainted_privileged_sink") is .Some(at) {
+        let allow_tainted = if psy_domain.json_bool_opt(mraw, "allow_tainted_privileged_sink") is .Some(at) {
             at
         } else {
             cur.allow_tainted_privileged_sink
         }
-        let req_human = if json_field_raw(mraw, "require_human_approval_classes").is_some() {
-            json_str_array(mraw, "require_human_approval_classes")
+        let req_human = if psy_domain.json_field_raw(mraw, "require_human_approval_classes").is_some() {
+            psy_domain.json_str_array(mraw, "require_human_approval_classes")
         } else {
             cur.require_human_approval_classes
         }
-        let allowed_apps = if json_field_raw(mraw, "allowed_apps").is_some() {
-            json_str_array(mraw, "allowed_apps")
+        let allowed_apps = if psy_domain.json_field_raw(mraw, "allowed_apps").is_some() {
+            psy_domain.json_str_array(mraw, "allowed_apps")
         } else {
             cur.allowed_apps
         }
@@ -852,14 +849,14 @@ pub fn platform_apply_policy(mut c: Coordinator, args: str) {
 }
 
 pub fn platform_eval_cascade(mut c: Coordinator, args: str) -> str {
-    let cm = psy_domain.ascii_lower(json_str(args, "cascade_mode", "auto"))
-    let threshold = json_f64(args, "confidence_threshold", c.tuning.confidence_threshold)
-    let s0_hit = json_bool(args, "s0_hit", cm == "s0" || cm == "system0" || cm == "reflex")
-    let s0_action = json_str(args, "s0_action", if s0_hit { "reflex_step" } else { "" })
-    let s0_conf = json_f64(args, "s0_conf", if s0_hit { 0.95 } else { 0.0 })
-    let s1_avail = json_bool(args, "s1_available", cm == "s1" || cm == "system1" || cm == "local")
-    let s1_action = json_str(args, "s1_action", if s1_avail { "local_model_step" } else { "" })
-    let s1_conf = json_f64(args, "s1_conf", if s1_avail { 0.90 } else { 0.0 })
+    let cm = psy_domain.ascii_lower(psy_domain.json_str(args, "cascade_mode", "auto"))
+    let threshold = psy_domain.json_f64(args, "confidence_threshold", c.tuning.confidence_threshold)
+    let s0_hit = psy_domain.json_bool(args, "s0_hit", cm == "s0" || cm == "system0" || cm == "reflex")
+    let s0_action = psy_domain.json_str(args, "s0_action", if s0_hit { "reflex_step" } else { "" })
+    let s0_conf = psy_domain.json_f64(args, "s0_conf", if s0_hit { 0.95 } else { 0.0 })
+    let s1_avail = psy_domain.json_bool(args, "s1_available", cm == "s1" || cm == "system1" || cm == "local")
+    let s1_action = psy_domain.json_str(args, "s1_action", if s1_avail { "local_model_step" } else { "" })
+    let s1_conf = psy_domain.json_f64(args, "s1_conf", if s1_avail { 0.90 } else { 0.0 })
     let out = psy_domain.route_cascade(s0_hit, s0_action, s0_conf, s1_avail, s1_action, s1_conf, threshold)
     match out.tier {
         .System0 => { c.platform.cascade_s0_hits = c.platform.cascade_s0_hits + 1u64 },
@@ -881,29 +878,29 @@ pub fn handle_fleet_platform_action(
     args: str,
 ) -> Option<Result<str, psy_types.PsyError>> needs { std.sys.Clock } {
     if act == "seat_provision" {
-        let sid = json_str(args, "seat_id", "seat-${c.platform.seat_fabric.next_seat_seq}")
-        let prov = parse_seat_provider(json_str(args, "provider", "in_memory"))
-        let disp = json_str(args, "display", ":0")
-        let cdp_u = json_str(args, "cdp_url", "")
-        let guest_u = json_str(args, "guest_agent_url", "")
+        let sid = psy_domain.json_str(args, "seat_id", "seat-${c.platform.seat_fabric.next_seat_seq}")
+        let prov = parse_seat_provider(psy_domain.json_str(args, "provider", "in_memory"))
+        let disp = psy_domain.json_str(args, "display", ":0")
+        let cdp_u = psy_domain.json_str(args, "cdp_url", "")
+        let guest_u = psy_domain.json_str(args, "guest_agent_url", "")
         let res = psy_domain.provision_seat(mut c.platform.seat_fabric, sid, prov, disp, cdp_u, guest_u)
         return .Some(match res {
             .Ok(seat) => {
                 let prov_cfg = match prov {
                     .BwrapOverlay => {
-                        let base_d = json_str(args, "base_dir", psy_storage.join_path(c.state_dir, "seats/base"))
-                        let upper_d = json_str(args, "upper_dir", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/upper"))
-                        let work_d = json_str(args, "work_dir", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/work"))
-                        let isolate_net = json_bool(args, "isolate_net", true)
+                        let base_d = psy_domain.json_str(args, "base_dir", psy_storage.join_path(c.state_dir, "seats/base"))
+                        let upper_d = psy_domain.json_str(args, "upper_dir", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/upper"))
+                        let work_d = psy_domain.json_str(args, "work_dir", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/work"))
+                        let isolate_net = psy_domain.json_bool(args, "isolate_net", true)
                         psy_domain.build_bwrap_overlay_json(seat.seat_id, base_d, upper_d, work_d, disp, isolate_net)
                     },
                     .CloudHypervisor => {
-                        let snap_url = json_str(args, "snapshot_url", "file://${psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/snapshot")}")
+                        let snap_url = psy_domain.json_str(args, "snapshot_url", "file://${psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/snapshot")}")
                         "{\"provider\":\"cloud_hypervisor\",\"snapshot\":${psy_domain.build_cloud_hypervisor_snapshot_json(snap_url)},\"restore\":${psy_domain.build_cloud_hypervisor_restore_json(snap_url)}}"
                     },
                     .MicroVm => {
-                        let vm_state = json_str(args, "snapshot_path", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/vm.state"))
-                        let vm_mem = json_str(args, "mem_file_path", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/vm.mem"))
+                        let vm_state = psy_domain.json_str(args, "snapshot_path", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/vm.state"))
+                        let vm_mem = psy_domain.json_str(args, "mem_file_path", psy_storage.join_path(c.state_dir, "seats/${seat.seat_id}/vm.mem"))
                         "{\"provider\":\"micro_vm\",\"snapshot\":${psy_domain.build_firecracker_snapshot_json(vm_state, vm_mem, true)}}"
                     },
                     _ => "null",
@@ -916,8 +913,8 @@ pub fn handle_fleet_platform_action(
         })
     }
     if act == "seat_snapshot" {
-        let sid = json_str(args, "seat_id", "")
-        let snap_id = json_str(args, "snapshot_id", "")
+        let sid = psy_domain.json_str(args, "seat_id", "")
+        let snap_id = psy_domain.json_str(args, "snapshot_id", "")
         let res = psy_domain.snapshot_seat(mut c.platform.seat_fabric, sid, snap_id)
         return .Some(match res {
             .Ok(snap) => {
@@ -929,11 +926,11 @@ pub fn handle_fleet_platform_action(
         })
     }
     if act == "seat_fork" {
-        let snap_id = json_str(args, "snapshot_id", "")
-        let new_sid = json_str(args, "new_seat_id", json_str(args, "seat_id", "seat-${c.platform.seat_fabric.next_seat_seq}"))
-        let disp = json_str(args, "display", ":0")
-        let cdp_u = json_str(args, "cdp_url", "")
-        let guest_u = json_str(args, "guest_agent_url", "")
+        let snap_id = psy_domain.json_str(args, "snapshot_id", "")
+        let new_sid = psy_domain.json_str(args, "new_seat_id", psy_domain.json_str(args, "seat_id", "seat-${c.platform.seat_fabric.next_seat_seq}"))
+        let disp = psy_domain.json_str(args, "display", ":0")
+        let cdp_u = psy_domain.json_str(args, "cdp_url", "")
+        let guest_u = psy_domain.json_str(args, "guest_agent_url", "")
         let res = psy_domain.fork_seat(mut c.platform.seat_fabric, snap_id, new_sid, disp, cdp_u, guest_u)
         return .Some(match res {
             .Ok(seat) => {
@@ -945,11 +942,11 @@ pub fn handle_fleet_platform_action(
         })
     }
     if act == "seat_collapse" {
-        let winner = json_str(args, "winner_seat_id", json_str(args, "seat_id", ""))
-        let siblings = if json_field_raw(args, "sibling_seat_ids").is_some() {
-            json_str_array(args, "sibling_seat_ids")
+        let winner = psy_domain.json_str(args, "winner_seat_id", psy_domain.json_str(args, "seat_id", ""))
+        let siblings = if psy_domain.json_field_raw(args, "sibling_seat_ids").is_some() {
+            psy_domain.json_str_array(args, "sibling_seat_ids")
         } else {
-            json_str_array(args, "siblings")
+            psy_domain.json_str_array(args, "siblings")
         }
         let res = psy_domain.collapse_fork(mut c.platform.seat_fabric, winner, siblings.view_of())
         return .Some(match res {
@@ -962,7 +959,7 @@ pub fn handle_fleet_platform_action(
         })
     }
     if act == "seat_retire" {
-        let sid = json_str(args, "seat_id", "")
+        let sid = psy_domain.json_str(args, "seat_id", "")
         let res = psy_domain.retire_seat(mut c.platform.seat_fabric, sid)
         return .Some(match res {
             .Ok(seat) => {
@@ -977,18 +974,18 @@ pub fn handle_fleet_platform_action(
         return .Some(.Ok(encode_seats_list_json(c)))
     }
     if act == "colleague_create" {
-        let cid = json_str(args, "colleague_id", "").trim()
+        let cid = psy_domain.json_str(args, "colleague_id", "").trim()
         if cid.is_empty() {
             return .Some(.Err(psy_types.PsyError.invalid("colleague_create requires 'colleague_id'")))
         }
         if find_colleague_idx(c, cid).is_some() {
             return .Some(.Err(psy_types.PsyError.invalid("duplicate colleague_id: '$cid'")))
         }
-        let name = json_str(args, "name", cid)
-        let role = json_str(args, "role", "operator")
-        let seat_id = json_str(args, "seat_id", "")
-        let auth_prof = json_str(args, "auth_profile_name", "")
-        let mem_ns = json_str(args, "memory_namespace", "colleague:$cid")
+        let name = psy_domain.json_str(args, "name", cid)
+        let role = psy_domain.json_str(args, "role", "operator")
+        let seat_id = psy_domain.json_str(args, "seat_id", "")
+        let auth_prof = psy_domain.json_str(args, "auth_profile_name", "")
+        let mem_ns = psy_domain.json_str(args, "memory_namespace", "colleague:$cid")
         let now_ms = psy_storage.wall_timestamp_ms()
         let col = psy_domain.new_colleague(cid, name, role, seat_id, auth_prof, mem_ns, now_ms)
         let col_json = encode_colleague_json(col)
@@ -1001,17 +998,17 @@ pub fn handle_fleet_platform_action(
         return .Some(.Ok(encode_colleagues_list_json(c)))
     }
     if act == "colleague_assign" {
-        let cid = json_str(args, "colleague_id", "").trim()
-        let task = json_str(args, "task", "")
+        let cid = psy_domain.json_str(args, "colleague_id", "").trim()
+        let task = psy_domain.json_str(args, "task", "")
         let idx = match find_colleague_idx(c, cid) {
             .Some(i) => i,
             .None => return .Some(.Err(psy_types.PsyError.not_found("unknown colleague: '$cid'"))),
         }
-        if json_str_opt(args, "action_class") is .Some(ac) {
-            let orig = json_str(args, "origin", "")
-            let trust = parse_trust_level(json_str(args, "input_trust", "trusted_local"))
-            let fo_opt: Option<u32> = if json_field_raw(args, "parallel_fanout").is_some() {
-                .Some(clamp_u32(json_u64(args, "parallel_fanout", 1u64)))
+        if psy_domain.json_str_opt(args, "action_class") is .Some(ac) {
+            let orig = psy_domain.json_str(args, "origin", "")
+            let trust = parse_trust_level(psy_domain.json_str(args, "input_trust", "trusted_local"))
+            let fo_opt: Option<u32> = if psy_domain.json_field_raw(args, "parallel_fanout").is_some() {
+                .Some(clamp_u32(psy_domain.json_u64(args, "parallel_fanout", 1u64)))
             } else {
                 .None
             }
@@ -1022,28 +1019,30 @@ pub fn handle_fleet_platform_action(
             }
         }
         let now_ms = psy_storage.wall_timestamp_ms()
+        let before = psy_domain.colleague_status_tag(c.platform.colleagues[idx].status)
         let updated = psy_domain.assign_colleague_task(c.platform.colleagues[idx], task, now_ms) catch {
             e => return .Some(.Err(e)),
         }
         let u_json = encode_colleague_json(updated)
+        let after = psy_domain.colleague_status_tag(updated.status)
         c.platform.colleagues[idx] = updated
-        let rec = platform_record_receipt(mut c, cid, "colleague_assign", task, "idle", "working", true)
+        let rec = platform_record_receipt(mut c, cid, "colleague_assign", task, before, after, true)
         emit_event(mut c, "colleague_assign", .None, u_json)
         return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_assign\",\"colleague\":$u_json,\"receipt_hash\":\"${rec.receipt_hash}\"}"))
     }
     if act == "colleague_inbox" {
-        let cid = json_str(args, "colleague_id", "").trim()
+        let cid = psy_domain.json_str(args, "colleague_id", "").trim()
         let idx = match find_colleague_idx(c, cid) {
             .Some(i) => i,
             .None => return .Some(.Err(psy_types.PsyError.not_found("unknown colleague: '$cid'"))),
         }
-        let op = psy_domain.ascii_lower(json_str(args, "op", if json_str_opt(args, "summary").is_some() { "post" } else { "list" }))
+        let op = psy_domain.ascii_lower(psy_domain.json_str(args, "op", if psy_domain.json_str_opt(args, "summary").is_some() { "post" } else { "list" }))
         let now_ms = psy_storage.wall_timestamp_ms()
         if op == "post" {
-            let item_id = json_str(args, "item_id", "inbox-${c.platform.next_inbox_seq}")
+            let item_id = psy_domain.json_str(args, "item_id", "inbox-${c.platform.next_inbox_seq}")
             c.platform.next_inbox_seq = c.platform.next_inbox_seq + 1u64
-            let kind = json_str(args, "kind", "note")
-            let summary = json_str(args, "summary", "")
+            let kind = psy_domain.json_str(args, "kind", "note")
+            let summary = psy_domain.json_str(args, "summary", "")
             let updated = psy_domain.post_colleague_inbox(c.platform.colleagues[idx], item_id, kind, summary, now_ms)
             let u_json = encode_colleague_json(updated)
             c.platform.colleagues[idx] = updated
@@ -1051,7 +1050,7 @@ pub fn handle_fleet_platform_action(
             return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_inbox\",\"op\":\"post\",\"colleague\":$u_json,\"receipt_hash\":\"${rec.receipt_hash}\"}"))
         }
         if op == "resolve" {
-            let item_id = json_str(args, "item_id", "")
+            let item_id = psy_domain.json_str(args, "item_id", "")
             let updated = psy_domain.resolve_colleague_inbox(c.platform.colleagues[idx], item_id, now_ms)
             let u_json = encode_colleague_json(updated)
             c.platform.colleagues[idx] = updated
@@ -1062,15 +1061,15 @@ pub fn handle_fleet_platform_action(
         return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_inbox\",\"op\":\"list\",\"colleague\":$c_json}"))
     }
     if act == "colleague_call" {
-        let cid = json_str(args, "colleague_id", "").trim()
+        let cid = psy_domain.json_str(args, "colleague_id", "").trim()
         let idx = match find_colleague_idx(c, cid) {
             .Some(i) => i,
             .None => return .Some(.Err(psy_types.PsyError.not_found("unknown colleague: '$cid'"))),
         }
-        let op = psy_domain.ascii_lower(json_str(args, "op", "join"))
-        let platform_name = json_str(args, "platform", "linux")
-        let pipe_name = psy_domain.ascii_lower(json_str(args, "av_pipe", "host"))
-        let pw_avail = json_bool(args, "pipewire_available", false)
+        let op = psy_domain.ascii_lower(psy_domain.json_str(args, "op", "join"))
+        let platform_name = psy_domain.json_str(args, "platform", "linux")
+        let pipe_name = psy_domain.ascii_lower(psy_domain.json_str(args, "av_pipe", "host"))
+        let pw_avail = psy_domain.json_bool(args, "pipewire_available", false)
         let probe = if pipe_name == "webrtc_browser" {
             psy_domain.webrtc_browser_av_probe()
         } else if pipe_name == "pipewire" || pipe_name == "pipewire_userspace" {
@@ -1079,20 +1078,22 @@ pub fn handle_fleet_platform_action(
             psy_domain.unavailable_host_av_pipe(platform_name)
         }
         let now_ms = psy_storage.wall_timestamp_ms()
+        let before = psy_domain.colleague_status_tag(c.platform.colleagues[idx].status)
         if op == "leave" {
             let updated = psy_domain.colleague_leave_call(c.platform.colleagues[idx], now_ms)
             let u_json = encode_colleague_json(updated)
+            let after = psy_domain.colleague_status_tag(updated.status)
             c.platform.colleagues[idx] = updated
-            let rec = platform_record_receipt(mut c, cid, "colleague_call", "leave", "in_call", "left", true)
+            let rec = platform_record_receipt(mut c, cid, "colleague_call", "leave", before, after, true)
             return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_call\",\"op\":\"leave\",\"colleague\":$u_json,\"av_pipe\":${std.json.encode(probe)},\"receipt_hash\":\"${rec.receipt_hash}\"}"))
         }
-        let call_id = json_str(args, "call_id", "call-${now_ms}")
+        let call_id = psy_domain.json_str(args, "call_id", "call-${now_ms}")
         let updated = psy_domain.colleague_join_call(c.platform.colleagues[idx], call_id, now_ms) catch {
             e => return .Some(.Err(e)),
         }
         let u_json = encode_colleague_json(updated)
         c.platform.colleagues[idx] = updated
-        let rec = platform_record_receipt(mut c, cid, "colleague_call", "join:$call_id", "idle", "in_call", true)
+        let rec = platform_record_receipt(mut c, cid, "colleague_call", "join:$call_id", before, "in_call", true)
         return .Some(.Ok("{\"ok\":true,\"action\":\"colleague_call\",\"op\":\"join\",\"colleague\":$u_json,\"av_pipe\":${std.json.encode(probe)},\"receipt_hash\":\"${rec.receipt_hash}\"}"))
     }
     .None
@@ -1104,11 +1105,11 @@ pub fn handle_trace_platform_action(
     args: str,
 ) -> Option<Result<str, psy_types.PsyError>> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if act == "receipts" {
-        if json_str_opt(args, "action_class") is .Some(ac) {
-            let orig = json_str(args, "origin", "")
-            let trust = parse_trust_level(json_str(args, "input_trust", "untrusted_web"))
-            let fo_opt: Option<u32> = if json_field_raw(args, "parallel_fanout").is_some() {
-                .Some(clamp_u32(json_u64(args, "parallel_fanout", 1u64)))
+        if psy_domain.json_str_opt(args, "action_class") is .Some(ac) {
+            let orig = psy_domain.json_str(args, "origin", "")
+            let trust = parse_trust_level(psy_domain.json_str(args, "input_trust", "untrusted_web"))
+            let fo_opt: Option<u32> = if psy_domain.json_field_raw(args, "parallel_fanout").is_some() {
+                .Some(clamp_u32(psy_domain.json_u64(args, "parallel_fanout", 1u64)))
             } else {
                 .None
             }
@@ -1130,7 +1131,7 @@ pub fn handle_trace_platform_action(
     if act == "export_proof" {
         let payload = encode_receipts_json(c)
         let bundle = "{\"ok\":true,\"action\":\"export_proof\",\"proof\":$payload}"
-        if json_str_opt(args, "path") is .Some(raw_path) {
+        if psy_domain.json_str_opt(args, "path") is .Some(raw_path) {
             let p = raw_path.trim()
             if !p.is_empty() {
                 let safe_p = confine_artifact_path(c.state_dir, p) catch {
@@ -1146,13 +1147,13 @@ pub fn handle_trace_platform_action(
     }
     if act == "shadow_start" {
         c.platform.shadow_recording = true
-        if json_field_raw(args, "excluded_apps").is_some() {
-            c.platform.shadow_excluded_apps = json_str_array(args, "excluded_apps")
+        if psy_domain.json_field_raw(args, "excluded_apps").is_some() {
+            c.platform.shadow_excluded_apps = psy_domain.json_str_array(args, "excluded_apps")
         }
-        if json_field_raw(args, "excluded_hosts").is_some() {
-            c.platform.shadow_excluded_hosts = json_str_array(args, "excluded_hosts")
+        if psy_domain.json_field_raw(args, "excluded_hosts").is_some() {
+            c.platform.shadow_excluded_hosts = psy_domain.json_str_array(args, "excluded_hosts")
         }
-        if json_f64_opt(args, "min_change_ssim") is .Some(ms) {
+        if psy_domain.json_f64_opt(args, "min_change_ssim") is .Some(ms) {
             c.platform.shadow_min_change_ssim = ms
         }
         return .Some(.Ok("{\"ok\":true,\"action\":\"shadow_start\",\"recording\":true,\"event_count\":${c.platform.shadow_events.len()}}"))
@@ -1162,14 +1163,14 @@ pub fn handle_trace_platform_action(
             return .Some(.Ok("{\"ok\":true,\"action\":\"shadow_event\",\"accepted\":false,\"status\":\"shadow_not_recording\",\"reason\":\"shadow_not_recording\",\"event_count\":${c.platform.shadow_events.len()}}"))
         }
         let ev = psy_domain.ShadowEvent {
-            app: json_str(args, "app", ""),
-            origin: json_str(args, "origin", ""),
-            action_kind: json_str(args, "action_kind", "click"),
-            target_fp: json_str(args, "target_fp", ""),
-            value: json_str(args, "value", ""),
-            expect_hint: json_str(args, "expect_hint", ""),
-            ssim: json_f64(args, "ssim", 0.0),
-            ts_ms: json_f64(args, "ts_ms", psy_storage.wall_timestamp_ms().to_f64()),
+            app: psy_domain.json_str(args, "app", ""),
+            origin: psy_domain.json_str(args, "origin", ""),
+            action_kind: psy_domain.json_str(args, "action_kind", "click"),
+            target_fp: psy_domain.json_str(args, "target_fp", ""),
+            value: psy_domain.json_str(args, "value", ""),
+            expect_hint: psy_domain.json_str(args, "expect_hint", ""),
+            ssim: psy_domain.json_f64(args, "ssim", 0.0),
+            ts_ms: psy_domain.json_f64(args, "ts_ms", psy_storage.wall_timestamp_ms().to_f64()),
         }
         let filtered = psy_domain.filter_shadow_event(
             ev,
@@ -1198,22 +1199,22 @@ pub fn handle_trace_platform_action(
         return .Some(.Ok("{\"ok\":true,\"action\":\"shadow_stop\",\"recording\":false,\"event_count\":${c.platform.shadow_events.len()}}"))
     }
     if act == "shadow_distill" {
-        let name = json_str(args, "name", "shadow_reflex")
+        let name = psy_domain.json_str(args, "name", "shadow_reflex")
         let (rname, steps, params) = psy_domain.distill_shadow_reflex(name, c.platform.shadow_events.view_of())
         let step_parts: Vec<str> = []
         for i in 0..steps.len() {
             step_parts.push(std.json.encode(steps[i]))
         }
-        return .Some(.Ok("{\"ok\":true,\"action\":\"shadow_distill\",\"name\":\"${psy_domain.escape_json_str(rname)}\",\"step_count\":${steps.len()},\"params\":${encode_str_array(params)},\"steps\":[${std.text.join(step_parts, ",")}]}" ))
+        return .Some(.Ok("{\"ok\":true,\"action\":\"shadow_distill\",\"name\":\"${psy_domain.escape_json_str(rname)}\",\"step_count\":${steps.len()},\"params\":${psy_domain.encode_str_array(params)},\"steps\":[${std.text.join(step_parts, ",")}]}" ))
     }
     if act == "dagger_record" {
-        let state_sig = json_str(args, "state_sig", "")
-        let human_action = json_str(args, "human_action", "")
+        let state_sig = psy_domain.json_str(args, "state_sig", "")
+        let human_action = psy_domain.json_str(args, "human_action", "")
         if human_action.trim().is_empty() {
             return .Some(.Err(psy_types.PsyError.invalid("dagger_record requires 'human_action'")))
         }
-        let cands = if json_field_raw(args, "agent_candidates").is_some() {
-            json_str_array(args, "agent_candidates")
+        let cands = if psy_domain.json_field_raw(args, "agent_candidates").is_some() {
+            psy_domain.json_str_array(args, "agent_candidates")
         } else {
             []
         }
@@ -1221,10 +1222,10 @@ pub fn handle_trace_platform_action(
             state_sig,
             agent_candidates: cands,
             human_action,
-            post_state_verified: json_bool(args, "post_state_verified", false),
-            note: json_str(args, "note", ""),
+            post_state_verified: psy_domain.json_bool(args, "post_state_verified", false),
+            note: psy_domain.json_str(args, "note", ""),
         }
-        let fmt = json_str(args, "format", "sft")
+        let fmt = psy_domain.json_str(args, "format", "sft")
         let entry_json = psy_domain.format_dagger_jsonl(entry, fmt)
         if c.platform.dagger_entries.len() >= MAX_DAGGER_ENTRIES {
             let trimmed: Vec<psy_domain.DaggerEntry> = []
@@ -1237,15 +1238,15 @@ pub fn handle_trace_platform_action(
         return .Some(.Ok("{\"ok\":true,\"action\":\"dagger_record\",\"count\":${c.platform.dagger_entries.len()},\"entry\":$entry_json}"))
     }
     if act == "export_dagger" {
-        let fmt = json_str(args, "format", "sft")
+        let fmt = psy_domain.json_str(args, "format", "sft")
         let lines: Vec<str> = []
-        if json_field_raw(args, "entry") is .Some(eraw) {
+        if psy_domain.json_field_raw(args, "entry") is .Some(eraw) {
             let entry = psy_domain.DaggerEntry {
-                state_sig: json_str(eraw, "state_sig", ""),
-                agent_candidates: json_str_array(eraw, "agent_candidates"),
-                human_action: json_str(eraw, "human_action", ""),
-                post_state_verified: json_bool(eraw, "post_state_verified", false),
-                note: json_str(eraw, "note", ""),
+                state_sig: psy_domain.json_str(eraw, "state_sig", ""),
+                agent_candidates: psy_domain.json_str_array(eraw, "agent_candidates"),
+                human_action: psy_domain.json_str(eraw, "human_action", ""),
+                post_state_verified: psy_domain.json_bool(eraw, "post_state_verified", false),
+                note: psy_domain.json_str(eraw, "note", ""),
             }
             lines.push(psy_domain.format_dagger_jsonl(entry, fmt))
         } else if !c.platform.dagger_entries.is_empty() {
@@ -1598,15 +1599,15 @@ pub fn platform_foveated_plan_json(mut c: Coordinator, args: str, elements_json:
     let img_w = if c.viewport_width > 0u64 { c.viewport_width.to_f64() } else { 1280.0 }
     let img_h = if c.viewport_height > 0u64 { c.viewport_height.to_f64() } else { 720.0 }
     let rects: Vec<psy_domain.FoveatedRect> = []
-    let raw_regions = json_raw_array(args, "regions")
+    let raw_regions = psy_domain.json_raw_array(args, "regions")
     if !raw_regions.is_empty() {
         for i in 0..raw_regions.len() {
             let rj = raw_regions[i]
             rects.push(psy_domain.FoveatedRect {
-                x: json_f64(rj, "x", 0.0),
-                y: json_f64(rj, "y", 0.0),
-                w: json_f64(rj, "w", json_f64(rj, "width", 0.0)),
-                h: json_f64(rj, "h", json_f64(rj, "height", 0.0)),
+                x: psy_domain.json_f64(rj, "x", 0.0),
+                y: psy_domain.json_f64(rj, "y", 0.0),
+                w: psy_domain.json_f64(rj, "w", psy_domain.json_f64(rj, "width", 0.0)),
+                h: psy_domain.json_f64(rj, "h", psy_domain.json_f64(rj, "height", 0.0)),
             })
         }
     } else {
@@ -1618,8 +1619,8 @@ pub fn platform_foveated_plan_json(mut c: Coordinator, args: str, elements_json:
             }
         }
     }
-    let pad = json_f64(args, "pad_px", 12.0)
-    let max_tiles = json_u64(args, "max_tiles", 6u64)
+    let pad = psy_domain.json_f64(args, "pad_px", 12.0)
+    let max_tiles = psy_domain.json_u64(args, "max_tiles", 6u64)
     let (tiles, ratio) = psy_domain.plan_foveated_tiles(rects.view_of(), img_w, img_h, pad, max_tiles)
     c.platform.last_tile_count = tiles.len()
     c.platform.last_token_ratio = ratio
@@ -1637,6 +1638,6 @@ pub fn platform_guest_delta_json(c: Coordinator, seat_id: str) -> str {
         c.platform.last_tile_count,
         c.platform.last_token_ratio,
         c.platform.last_ax_delta_count,
-        c.platform.pawl_caged,
+        c.control.is_caged(),
     )
 }
